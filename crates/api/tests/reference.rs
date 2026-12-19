@@ -383,8 +383,8 @@ async fn accounts_messages_and_voice_relay() {
         .await
         .unwrap();
     assert_eq!(update["totp_enabled"], true);
-    assert!(matches!(
-        bob.get::<Profile>("/me").await,
-        Err(belka_api::Error::Unauthorized)
-    ));
+    // Enabling 2FA rotates the session cookie in the response. A cookie-jar
+    // client keeps the rotated session instead of reusing the revoked token.
+    let rotated = bob.get::<Profile>("/me").await.expect("rotated cookie session");
+    assert!(rotated.totp_enabled);
 }

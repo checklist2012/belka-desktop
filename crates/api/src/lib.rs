@@ -227,15 +227,24 @@ impl Api {
             return Err(Error::Endpoint);
         }
         transport.token = self.token.clone();
-        transport.jar = self.jar.clone();
-        if let Some(token) = &self.token {
-            transport.jar.set("belka_session", token.as_str());
+        // Each session owns its cookie jar; unrelated clones must not leak
+        // one account's session cookie into another client.
+        let jar = Arc::new(Jar::default());
+        if let Ok(cookies) = self.jar.0.lock() {
+            for (name, value) in cookies.iter() {
+                jar.set(name, value);
+            }
         }
+        transport.jar = jar;
         Ok(transport)
     }
 
     pub fn with_token(mut self, token: Zeroizing<String>) -> Self {
-        self.jar.set("belka_session", token.as_str());
+        // A fresh jar prevents session cookies from a pooled transport or
+        // anonymous clone leaking into the authenticated session.
+        let jar = Arc::new(Jar::default());
+        jar.set("belka_session", token.as_str());
+        self.jar = jar;
         self.token = Some(Arc::new(token));
         self
     }
@@ -371,12 +380,14 @@ impl Api {
     }
 
     pub async fn authenticate(
-        self,
+        mut self,
         username: String,
         password: Zeroizing<String>,
         register: bool,
         totp_code: Zeroizing<String>,
     ) -> Result<(Self, Arc<Session>, SavedSession), Error> {
+        // Start authentication without any stale cookie from a reused builder.
+        self.jar = Arc::new(Jar::default());
         let account: Account;
         let login = {
             let username = username.clone();
