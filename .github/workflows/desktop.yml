@@ -183,7 +183,7 @@ jobs:
         with:
           key: native-${{ matrix.target }}
       - run: cargo build --locked --release -p belka-desktop --target ${{ matrix.target }}
-      - name: Package Windows portable ZIP and MSI
+      - name: Package Windows portable ZIP
         if: runner.os == 'Windows'
         shell: bash
         run: |
@@ -191,15 +191,6 @@ jobs:
           cp "target/${{ matrix.target }}/release/belka-desktop.exe" stage/
           cp README.md LICENSE docs/FEATURE_PARITY.md RELEASE_NOTES.md stage/
           powershell.exe -NoProfile -Command "Compress-Archive -Path 'stage\\*' -DestinationPath 'dist-native\\Belka-Windows-x86_64.zip' -Force"
-          choco install wixtoolset -y --no-progress
-          wix_bin=$(ls -d '/c/Program Files (x86)/WiX Toolset v3.'*/bin 2>/dev/null | head -1)
-          if [ -z "$wix_bin" ]; then
-            wix_bin=$(ls -d '/c/Program Files/WiX Toolset v3.'*/bin 2>/dev/null | head -1)
-          fi
-          test -n "$wix_bin"
-          "$wix_bin/candle.exe" packaging/windows/belka.wxs -out dist-native/belka.wixobj
-          "$wix_bin/light.exe" dist-native/belka.wixobj -out dist-native/Belka-Windows-x86_64.msi
-          rm -f dist-native/belka.wixobj
       - name: Package macOS app bundle
         if: runner.os == 'macOS'
         shell: bash
@@ -226,7 +217,6 @@ jobs:
           </plist>
           PLIST
           cp README.md LICENSE docs/FEATURE_PARITY.md RELEASE_NOTES.md stage/
-          codesign --force --deep --sign - stage/Belka.app
           ditto -c -k --sequesterRsrc --keepParent stage/Belka.app "dist-native/Belka-${{ matrix.name }}.zip"
       - uses: actions/upload-artifact@v4
         with:
