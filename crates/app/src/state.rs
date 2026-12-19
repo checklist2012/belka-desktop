@@ -454,6 +454,7 @@ pub enum Ui {
     InviteCreated(u64, i64, Result<belka_protocol::InvitePreview, String>),
     PreviewLoaded(String, Result<belka_protocol::InvitePreview, String>),
     ReactionsLoaded(u64, i64, i64, Result<Vec<belka_protocol::Reaction>, String>),
+    WorkshopInfoLoaded(u64, Result<belka_protocol::AndroidUpdateInfo, String>),
     Copy(String),
     Noop,
 }
@@ -478,6 +479,7 @@ pub struct Lists {
     pub rooms: Vec<Invitation>,
     pub servers: Vec<Server>,
     pub calls: Vec<CallEvent>,
+    pub active_calls: Vec<Value>,
 }
 
 #[derive(Clone)]
@@ -566,6 +568,7 @@ pub struct App {
     pub patch_title: String,
     pub patch_body: String,
     pub donation_url: String,
+    pub android_update: Option<belka_protocol::AndroidUpdateInfo>,
     store: Option<Arc<Store>>,
     generation: u64,
     socket_generation: u64,
@@ -735,6 +738,7 @@ impl App {
             patch_title: String::new(),
             patch_body: String::new(),
             donation_url: String::new(),
+            android_update: None,
             mute_until: None,
             store,
             generation: 0,
@@ -825,6 +829,7 @@ impl App {
                         store.route(&mut self.settings);
                     }
                 }
+                Field::Endpoint => {}
                 Field::Proxy => self.settings.proxy = value,
                 Field::Username => self.username = value,
                 Field::Password => self.password = Zeroizing::new(value),
@@ -1026,6 +1031,17 @@ impl App {
                 let invite = (self.call.is_none())
                     .then(|| lists.calls.first().cloned())
                     .flatten();
+                let active_calls: Vec<(i64, bool)> = lists
+                    .active_calls
+                    .iter()
+                    .filter_map(|row| {
+                        Some((
+                            row.get("id").and_then(Value::as_i64)?,
+                            row.get("group").and_then(Value::as_bool).unwrap_or(false),
+                        ))
+                    })
+                    .collect();
+                self.available_calls = active_calls.into_iter().collect();
                 self.lists = lists;
                 if let Some(invite) = invite {
                     self.incoming(&invite, false);
@@ -1388,6 +1404,7 @@ impl App {
                     Some(Dialog::PublicServers) => return self.load_public_servers(),
                     Some(Dialog::Donation) => return self.load_donation(),
                     Some(Dialog::BadgeRequests) => return self.load_badge_requests(),
+                    Some(Dialog::Workshop) => return self.load_workshop_info(),
                     _ => {}
                 }
             }
@@ -1620,6 +1637,10 @@ impl App {
                     }
                 }
             }
+            Ui::WorkshopInfoLoaded(gen, result) if gen == self.generation => match result {
+                Ok(info) => self.android_update = Some(info),
+                Err(e) => self.status = e,
+            },
             Ui::Copy(text) => {
                 self.status = self.language.get("Copied").into();
                 return iced::clipboard::write(text);
@@ -1985,13 +2006,14 @@ impl App {
         let gen = self.generation;
         Task::perform(
             async move {
-                let (profile, friends, requests, rooms, servers, calls) = tokio::join!(
+                let (profile, friends, requests, rooms, servers, calls, active) = tokio::join!(
                     api.get("/me"),
                     api.get("/friends"),
                     api.get("/friends/requests"),
                     api.get("/room-invites"),
                     api.get("/servers"),
                     api.get("/call-invites"),
+                    api.get::<Vec<Value>>("/calls"),
                 );
                 Arc::new(Lists {
                     profile: profile.ok(),
@@ -2000,6 +2022,7 @@ impl App {
                     rooms: rooms.unwrap_or_default(),
                     servers: servers.unwrap_or_default(),
                     calls: calls.unwrap_or_default(),
+                    active_calls: active.unwrap_or_default(),
                 })
             },
             move |lists| Ui::Lists(gen, lists),
@@ -2966,8 +2989,14 @@ impl App {
                     .server
                     .map_or_else(Task::none, |id| self.load_channels(id));
             }
-            Update::Event(Event::CallIncoming(call)) => return self.incoming(call, true),
-            Update::Event(Event::CallInvite(call)) => return self.incoming(call, false),
+            Update::Event(Event::CallIncoming(call)) => {
+                self.incoming(call, true);
+                return Task::none();
+            }
+            Update::Event(Event::CallInvite(call)) => {
+                self.incoming(call, false);
+                return Task::none();
+            }
             Update::Event(Event::CallAvailable(call)) => {
                 self.available_calls
                     .insert(call.conversation_id, call.group);
@@ -3391,9 +3420,14 @@ impl App {
                         .summary(&format!("{who}: {body}"))
                         .body(&body)
                         .id((conversation as u32) & 0x7fff_ffff)
-                        .hint(notify_rust::Hint::Custom("belka-tag".into(), tag))
-                        .hint(notify_rust::Hint::Category("im.received".into()))
                         .action("default", "Open");
+                    #[cfg(all(unix, not(target_os = "macos")))]
+                    {
+                        note.hint(notify_rust::Hint::Custom("belka-tag".into(), tag))
+                            .hint(notify_rust::Hint::Category("im.received".into()));
+                    }
+                    #[cfg(not(all(unix, not(target_os = "macos"))))]
+                    let _ = tag;
                     if let Ok(handle) = note.show() {
                         handle.wait_for_action(|action| {
                             if action == "default" {
@@ -3960,6 +3994,22 @@ impl App {
                     .map_err(error)
             },
             move |result| Ui::DonationLoaded(gen, result),
+        )
+    }
+
+    fn load_workshop_info(&self) -> Task<Ui> {
+        let Some(online) = &self.online else {
+            return Task::none();
+        };
+        let api = online.api.clone();
+        let gen = self.generation;
+        Task::perform(
+            async move {
+                api.get::<belka_protocol::AndroidUpdateInfo>("/updates/android")
+                    .await
+                    .map_err(error)
+            },
+            move |result| Ui::WorkshopInfoLoaded(gen, result),
         )
     }
 

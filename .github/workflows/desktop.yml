@@ -33,16 +33,20 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: check-${{ matrix.target }}
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libasound2-dev libwayland-dev libxkbcommon-dev libdbus-1-dev libopus-dev \
             libpipewire-0.3-dev libxcb-randr0-dev libclang-dev libgbm-dev libegl-dev
-      - run: cargo check --workspace --locked --target ${{ matrix.target }}
+      - run: cargo check --workspace --locked --all-targets --target ${{ matrix.target }}
       - if: runner.os == 'Linux'
-        run: cargo test --locked -p belka-media
+        run: cargo test --locked -p belka-media -p belka-desktop
+      - if: runner.os == 'Linux'
+        run: python3 scripts/validate_screenshots.py
 
   interoperability:
     runs-on: ubuntu-24.04
@@ -55,6 +59,9 @@ jobs:
           path: reference
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: interoperability
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
@@ -72,7 +79,7 @@ jobs:
           server=$!
           trap 'kill "$server" 2>/dev/null || true' EXIT
           curl --retry 20 --retry-connrefused --retry-delay 1 -fsS "$BELKA_TEST_ORIGIN/stats" >/dev/null
-          cargo test --locked -p belka-api --test reference -- --ignored
+          cargo test --locked -p belka-api --test reference -- --ignored --nocapture
 
   appimage:
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
@@ -80,6 +87,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: appimage
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26.3'
@@ -93,9 +103,10 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libasound2-dev libwayland-dev libxkbcommon-dev libdbus-1-dev libopus-dev \
             libpipewire-0.3-dev libxcb-randr0-dev libclang-dev libgbm-dev libegl-dev \
-            libxkbcommon-x11-0 libxcb-xkb1 \
+            libxkbcommon-x11-0 libxcb-xkb1 libgbm1 libvulkan1 libwayland-egl1 \
             fonts-noto-cjk fonts-noto-core fonts-noto-color-emoji \
-            imagemagick xvfb xauth libegl1 libgl1-mesa-dri squashfs-tools
+            imagemagick xvfb xauth libegl1 libgl1 libgl1-mesa-dri mesa-vulkan-drivers \
+            squashfs-tools
           go install github.com/yggdrasil-network/yggstack/cmd/yggstack@dd5b2b2356da8dd8330ccdf6e9f6a83eef24ff63
           cargo build --locked --release -p belka-desktop
       - name: Package Linux AppImage
@@ -119,30 +130,104 @@ jobs:
           name: Belka-Linux-x86_64
           path: dist/
           if-no-files-found: error
-      - name: Launch AppImage without FUSE
+      - name: Launch AppImage with tiny-skia renderer
         env:
           APPIMAGE_EXTRACT_AND_RUN: '1'
           BELKA_SMOKE_TEST: '1'
           ICED_BACKEND: tiny-skia
-        run: timeout 60s xvfb-run -a ./dist/Belka-x86_64.AppImage
+        run: timeout 60s xvfb-run -a -s "-screen 0 1280x800x24" ./dist/Belka-x86_64.AppImage
+      - name: Launch AppImage with default wgpu renderer
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          BELKA_SMOKE_TEST: '1'
+          WGPU_BACKEND: vulkan
+        run: timeout 60s xvfb-run -a -s "-screen 0 1280x800x24" ./dist/Belka-x86_64.AppImage
+
+  native:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+            name: windows-x86_64
+          - os: macos-15
+            target: aarch64-apple-darwin
+            name: macos-arm64
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            name: macos-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: native-${{ matrix.target }}
+      - run: cargo build --locked --release -p belka-desktop --target ${{ matrix.target }}
+      - name: Package Windows portable ZIP
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir -p stage dist-native
+          cp "target/${{ matrix.target }}/release/belka-desktop.exe" stage/
+          cp README.md LICENSE docs/FEATURE_PARITY.md RELEASE_NOTES.md stage/
+          powershell.exe -NoProfile -Command "Compress-Archive -Path 'stage\\*' -DestinationPath 'dist-native\\Belka-Windows-x86_64.zip' -Force"
+      - name: Package macOS app bundle
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          mkdir -p "stage/Belka.app/Contents/MacOS" "stage/Belka.app/Contents/Resources" dist-native
+          cp "target/${{ matrix.target }}/release/belka-desktop" "stage/Belka.app/Contents/MacOS/belka-desktop"
+          chmod 755 "stage/Belka.app/Contents/MacOS/belka-desktop"
+          cp assets/logo.png "stage/Belka.app/Contents/Resources/belka-logo.png"
+          cat > "stage/Belka.app/Contents/Info.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>Belka</string>
+            <key>CFBundleDisplayName</key><string>Belka</string>
+            <key>CFBundleIdentifier</key><string>space.djparkour.belka.desktop</string>
+            <key>CFBundleExecutable</key><string>belka-desktop</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>0.3.0</string>
+            <key>CFBundleVersion</key><string>0.3.0</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          PLIST
+          cp README.md LICENSE docs/FEATURE_PARITY.md RELEASE_NOTES.md stage/
+          ditto -c -k --sequesterRsrc --keepParent stage/Belka.app "dist-native/Belka-${{ matrix.name }}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Belka-${{ matrix.name }}
+          path: dist-native/
+          if-no-files-found: error
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [interoperability, appimage]
+    needs: [interoperability, appimage, native]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: Belka-Linux-x86_64
+          pattern: Belka-*
           path: dist
-      - name: Publish preview
+          merge-multiple: true
+      - name: Publish release assets
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease --title "Belka Desktop $GITHUB_REF_NAME" \
-            --notes "Native Linux preview with encrypted messaging, WebSocket relay audio and video, receive-only WebRTC, voice messages, optional system-keychain sessions, and two-factor setup." \
-            dist/Belka-x86_64.AppImage dist/SHA256SUMS dist/yggstack.LICENSE dist/THIRD_PARTY_NOTICES \
-            dist/yggstack-source-dd5b2b2.tar.gz
+          cp docs/FEATURE_PARITY.md dist/FEATURE_PARITY.md
+          (cd dist && sha256sum Belka-* > ALL_SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Belka Desktop $GITHUB_REF_NAME" \
+            --notes-file RELEASE_NOTES.md dist/*

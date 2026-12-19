@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>space.djparkour.belka.desktop</id>
+  <name>Belka</name>
+  <summary>Self-hosted end-to-end encrypted messenger and voice chat</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>
+      Belka Desktop is a native Rust client for a self-hosted Belka 2.56 server.
+      It supports Clearnet and Yggdrasil instances, end-to-end encrypted direct
+      and group messages, friends, servers, voice messages and calls.
+    </p>
+    <p>
+      Calls use the WebSocket media relay at /voice-media/{room} as the primary
+      transport, with optional receive-only WebRTC audio signalled through
+      voice_signal and automatic fallback to the relay.
+    </p>
+  </description>
+  <launchable type="desktop-id">belka-desktop.desktop</launchable>
+  <provides>
+    <binary>belka-desktop</binary>
+  </provides>
+  <url type="homepage">https://belka.djparkour.space</url>
+  <url type="bugtracker">https://github.com/checklist2012/belka-linux-rust-client/issues</url>
+  <icon type="stock">belka-desktop</icon>
+  <categories>
+    <category>Network</category>
+    <category>InstantMessaging</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.3.0" date="2026-12-20"/>
+  </releases>
+</component>

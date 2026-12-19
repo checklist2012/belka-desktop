@@ -443,6 +443,19 @@ pub struct ApkVersion {
     pub version_code: u64,
 }
 
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidUpdateInfo {
+    #[serde(default)]
+    pub version_code: u64,
+    #[serde(default)]
+    pub version_name: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub sha256: String,
+}
+
 #[derive(Clone, Deserialize)]
 pub struct Speaking {
     pub conversation_id: i64,

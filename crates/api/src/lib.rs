@@ -598,9 +598,9 @@ impl Api {
     }
 }
 
-fn check(response: reqwest::Response) -> Result<reqwest::Response, Error> {
-    match response.status() {
-        status if status.is_success() => Ok(response),
+fn map_status(status: StatusCode) -> Result<(), Error> {
+    match status {
+        status if status.is_success() => Ok(()),
         StatusCode::UNAUTHORIZED => Err(Error::Unauthorized),
         StatusCode::FORBIDDEN => Err(Error::Forbidden),
         StatusCode::CONFLICT => Err(Error::Conflict),
@@ -608,6 +608,11 @@ fn check(response: reqwest::Response) -> Result<reqwest::Response, Error> {
         StatusCode::PRECONDITION_REQUIRED => Err(Error::Totp),
         status => Err(Error::Http(status)),
     }
+}
+
+fn check(response: reqwest::Response) -> Result<reqwest::Response, Error> {
+    map_status(response.status())?;
+    Ok(response)
 }
 
 #[derive(Clone, Debug)]
@@ -824,4 +829,34 @@ pub async fn upload_file(path: std::path::PathBuf) -> Result<String, String> {
         })
         .ok_or("No download link returned by GoFile")?;
     Ok(format!("📎 Файл: {name} ({size} B)\n{url}"))
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn http_statuses_map_to_typed_errors() {
+        assert!(matches!(map_status(StatusCode::OK), Ok(())));
+        assert!(matches!(map_status(StatusCode::UNAUTHORIZED), Err(Error::Unauthorized)));
+        assert!(matches!(map_status(StatusCode::FORBIDDEN), Err(Error::Forbidden)));
+        assert!(matches!(map_status(StatusCode::CONFLICT), Err(Error::Conflict)));
+        assert!(matches!(map_status(StatusCode::TOO_MANY_REQUESTS), Err(Error::RateLimited)));
+        assert!(matches!(map_status(StatusCode::PRECONDITION_REQUIRED), Err(Error::Totp)));
+        assert!(matches!(map_status(StatusCode::BAD_GATEWAY), Err(Error::Http(StatusCode::BAD_GATEWAY))));
+    }
+
+    #[test]
+    fn cookie_jar_stores_and_expires_session_cookies() {
+        let jar = Jar::default();
+        let mut headers = HeaderMap::new();
+        headers.append(SET_COOKIE, HeaderValue::from_static("belka_session=abc; Path=/; HttpOnly"));
+        jar.store_from(&headers);
+        assert!(jar.header().is_some());
+        let mut cleared = HeaderMap::new();
+        cleared.append(SET_COOKIE, HeaderValue::from_static("belka_session=; Path=/"));
+        jar.store_from(&cleared);
+        assert!(jar.header().is_none());
+    }
 }

@@ -48,8 +48,12 @@ async fn roster(updates: &mut mpsc::Receiver<Update>, room: i64) -> VoiceRoster 
 }
 
 async fn web_reply(endpoint: &str, room: i64, message_id: i64, text: &str) -> bool {
-    let Ok(source) = std::env::var("BELKA_WEB_CRYPTO_JS") else {
-        return false;
+    let source = match std::env::var("BELKA_WEB_CRYPTO_JS") {
+        Ok(source) => source,
+        Err(_) if std::env::var_os("CI").is_some() => {
+            panic!("BELKA_WEB_CRYPTO_JS must point to the reference crypto.js in CI")
+        }
+        Err(_) => return false,
     };
     let endpoint = reqwest::Url::parse(endpoint).unwrap();
     assert_eq!(endpoint.host_str(), Some("127.0.0.1"));

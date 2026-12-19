@@ -479,3 +479,47 @@ impl Language {
         }
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::Language;
+
+    #[test]
+    fn mandatory_strings_are_localized_in_every_language() {
+        let keys = [
+            "Block",
+            "Unblock",
+            "Invisible",
+            "Online",
+            "Do not disturb",
+            "Incoming call",
+            "Voice channel invitation",
+            "Install GitHub update",
+            "Check GitHub updates",
+            "Server update started",
+            "Delete this voice message for everyone?",
+            "Block this user? Friendship will be removed; direct messages and new group invitations will become unavailable.",
+            "Invisible — others see you offline",
+            "Clearnet",
+        ];
+        for key in keys {
+            for language in [Language::Russian, Language::Chinese, Language::Hindi] {
+                let translated = language.get(key);
+                assert!(!translated.is_empty(), "{key} is empty");
+                if key != "Clearnet" {
+                    assert_ne!(translated, key, "{key} is not translated for {:?}", language as u8);
+                }
+            }
+        }
+        assert_eq!(Language::Russian.get("Invisible"), "Невидимка");
+    }
+
+    #[test]
+    fn reply_banner_uses_language_template() {
+        assert_eq!(Language::English.reply_label("bob", "hi"), "Replying to bob: hi");
+        assert_eq!(Language::Russian.reply_label("bob", "hi"), "Ответ bob: hi");
+        assert!(Language::Chinese.reply_label("bob", "hi").contains('b'));
+        assert!(Language::Hindi.reply_label("bob", "hi").contains('b'));
+    }
+}

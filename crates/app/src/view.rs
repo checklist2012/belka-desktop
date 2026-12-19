@@ -863,8 +863,7 @@ fn profile_popover<'a>(app: &'a App, profile: &'a belka_protocol::Profile) -> El
                 ButtonKind::Plain,
             ),
         ]
-        .spacing(8)
-        .wrap();
+        .spacing(8);
         if let Some(public_key) = &profile.crypto_public_key {
             buttons = buttons.push(label_action(
                 app,
@@ -881,7 +880,7 @@ fn profile_popover<'a>(app: &'a App, profile: &'a belka_protocol::Profile) -> El
                 );
             }
         }
-        view = view.push(buttons);
+        view = view.push(buttons.wrap());
     } else {
         view = view.push(label_action(
             app,
@@ -893,7 +892,7 @@ fn profile_popover<'a>(app: &'a App, profile: &'a belka_protocol::Profile) -> El
     if profile.viewer_is_admin {
         view = view.push(label(app, "Administration"));
         let kinds = profile.badge.as_deref().unwrap_or_default().split('+').collect::<Vec<_>>();
-        let mut admin = row![].spacing(7).wrap();
+        let mut admin = row![].spacing(7);
         if kinds.contains(&"artist") {
             admin = admin.push(label_action(
                 app,
@@ -931,7 +930,7 @@ fn profile_popover<'a>(app: &'a App, profile: &'a belka_protocol::Profile) -> El
             Ui::Confirm(Action::AdminDeleteUser(profile.id)),
             ButtonKind::Danger,
         ));
-        view = view.push(admin);
+        view = view.push(admin.wrap());
     }
     view = view.push(action(app, "Close", Ui::Close, ButtonKind::Plain));
     let card = container(scrollable(view))
@@ -1389,7 +1388,7 @@ fn chat(app: &App) -> Element<'_, Ui> {
         let available = app.available_calls.get(id).copied();
         let event = if app.call.is_some() {
             None
-        } else if let Some(group) = available {
+        } else if let Some(_group) = available {
             Some(Ui::JoinAvailableCall(*id, title.clone(), true))
         } else {
             Some(Ui::StartCall(*id, title.clone(), true))
@@ -2123,7 +2122,7 @@ fn call<'a>(app: &'a App) -> Element<'a, Ui> {
 
             // Participant tiles: real avatar/video tiles, per-camera zoom,
             // speaking border, hover overlay and moderator mute state.
-            let mut tiles = row![].spacing(10).wrap();
+            let mut tiles = row![].spacing(10);
             let mut rendered_any = false;
             for user in &call.roster {
                 let display = if user.display_name.is_empty() {
@@ -2198,7 +2197,7 @@ fn call<'a>(app: &'a App) -> Element<'a, Ui> {
                     self_user.is_some_and(|user| user.deafened),
                 ));
             }
-            controls = controls.push(tiles);
+            controls = controls.push(tiles.wrap());
             if !call.reactions.is_empty() {
                 let mut reactions = row![].spacing(8).height(30);
                 for (_, emoji, _) in &call.reactions {
@@ -2252,7 +2251,7 @@ fn call<'a>(app: &'a App) -> Element<'a, Ui> {
                 .and_then(|id| app.lists.servers.iter().find(|server| server.id == id))
             {
                 if server.permissions.kick {
-                    let mut moderation = row![].spacing(6).wrap();
+                    let mut moderation = row![].spacing(6);
                     for user in call.roster.iter().filter(|user| user.user_id != own) {
                         let display = if user.display_name.is_empty() {
                             user.username.clone()
@@ -2278,7 +2277,7 @@ fn call<'a>(app: &'a App) -> Element<'a, Ui> {
                             ButtonKind::Plain,
                         ));
                     }
-                    controls = controls.push(moderation);
+                    controls = controls.push(moderation.wrap());
                 }
             }
             let camera_on = call.captures.contains_key(&Source::Camera);
@@ -2626,7 +2625,7 @@ fn settings(app: &App) -> Element<'_, Ui> {
     settings = settings.push(languages.wrap());
     // Audio output devices.
     settings = settings.push(label(app, "Audio output"));
-    let mut outputs = row![].spacing(8).wrap();
+    let mut outputs = row![].spacing(8);
     outputs = outputs.push(chip(
         app,
         t.get("System default").to_owned(),
@@ -2642,7 +2641,7 @@ fn settings(app: &App) -> Element<'_, Ui> {
         ));
     }
     settings = settings
-        .push(outputs)
+        .push(outputs.wrap())
         .push(action(
             app,
             "Two-factor authentication",
@@ -2693,8 +2692,7 @@ fn settings(app: &App) -> Element<'_, Ui> {
             ButtonKind::Plain
         ),
     ]
-    .spacing(8)
-    .wrap();
+    .spacing(8);
     if profile.is_some_and(|profile| profile.is_admin) {
         badge_actions = badge_actions.push(action(
             app,
@@ -2710,7 +2708,7 @@ fn settings(app: &App) -> Element<'_, Ui> {
             ButtonKind::Plain,
         ));
     }
-    settings = settings.push(badge_actions);
+    settings = settings.push(badge_actions.wrap());
     if profile.is_some_and(|profile| profile.is_admin) {
         settings = settings.push(label(app, "Administration")).push(
             row![
@@ -2989,7 +2987,7 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
                     ));
                 }
                 if let Some(links) = &info.links {
-                    let mut methods = row![].spacing(8).wrap();
+                    let mut methods = row![].spacing(8);
                     let mut any = false;
                     for (key, label_key) in [
                         ("sbp", "SBP"),
@@ -3008,7 +3006,7 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
                         }
                     }
                     if any {
-                        content = content.push(methods);
+                        content = content.push(methods.wrap());
                     }
                 }
                 if info.url.is_empty() && info.links.as_ref().is_none_or(|links| links.as_object().is_none_or(|map| map.is_empty())) {
@@ -3151,6 +3149,19 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
         Dialog::Workshop => {
             let endpoint = app.settings.endpoint.trim_end_matches('/');
             let download = format!("{endpoint}/updates/android/belka.apk");
+            let version_line: Element<'_, Ui> = if let Some(info) = &app.android_update {
+                text(format!(
+                    "{}: {} ({})",
+                    t.get("Android version"),
+                    info.version_name,
+                    info.version_code
+                ))
+                .size(12)
+                .color(c.muted)
+                .into()
+            } else {
+                Space::new(0, 0).into()
+            };
             column![
                 text(t.get("Belka Workshop")).size(20),
                 text(t.get("Native Belka apps: everything on the site, but as a native client without extra installs or a browser."))
@@ -3172,6 +3183,7 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
                     Ui::Link(download),
                     ButtonKind::Primary,
                 ),
+                version_line,
                 text(t.get("The APK installs like a normal app; updates come from inside the app"))
                     .size(11)
                     .color(c.muted),

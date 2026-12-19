@@ -263,3 +263,56 @@ impl Pins for InstancePins {
         transaction.commit().map_err(|_| Error::PinStore)
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn memory_store() -> std::sync::Arc<Store> {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE identity_pins (
+                    instance TEXT NOT NULL, local TEXT NOT NULL, remote_id INTEGER NOT NULL,
+                    remote TEXT NOT NULL, public_key TEXT NOT NULL,
+                    PRIMARY KEY (instance, local, remote_id)
+                 );",
+            )
+            .unwrap();
+        std::sync::Arc::new(Store(Mutex::new(connection)))
+    }
+
+    #[test]
+    fn pins_are_keyed_by_user_id_and_support_explicit_reset() {
+        let pins = InstancePins::new(memory_store(), Network::Clear, "https://belka.example");
+        let peer = Peer {
+            user_id: 42,
+            username: "alice".into(),
+            crypto_public_key: "key-one".into(),
+        };
+        assert!(pins.verify("me", &peer).unwrap());
+        let changed = Peer {
+            user_id: 42,
+            username: "alice-renamed".into(),
+            crypto_public_key: "key-two".into(),
+        };
+        assert!(!pins.verify("me", &changed).unwrap());
+        pins.reset("me", &changed).unwrap();
+        assert!(pins.verify("me", &changed).unwrap());
+        let other = Peer {
+            user_id: 43,
+            username: "alice-renamed".into(),
+            crypto_public_key: "key-three".into(),
+        };
+        assert!(pins.verify("me", &other).unwrap());
+    }
+
+    #[test]
+    fn default_settings_match_web_and_android_defaults() {
+        let settings = Settings::default();
+        assert!(settings.autoplay);
+        assert!(!settings.square);
+        assert_eq!(settings.theme, 0);
+    }
+}

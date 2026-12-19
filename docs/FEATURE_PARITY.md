@@ -1,0 +1,106 @@
+# Belka 2.56 feature parity matrix
+
+This matrix describes the observable behavior of the native Rust desktop client
+relative to the web client (belka-clearnet static assets) and the Android
+reference client at version 2.56. It is kept truthful: items that are still
+limited or platform-dependent are marked as such.
+
+Legend: **Yes** — implemented in the client; **Limited** — implemented with a
+documented platform or library limitation; **No** — not implemented.
+
+## Transport and server contract
+
+| Feature | Web | Android | Rust desktop |
+|---|---|---|---|
+| HTTPS/WSS API, no transmitted password | Yes | Yes | Yes |
+| Cookie session plus Bearer support | Yes | Yes | Yes |
+| P-256 ECDH, PBKDF2 600000, HKDF pair keys | Yes | Yes | Yes |
+| AES-256-GCM messages and media AAD | Yes | Yes | Yes |
+| Key pinning by user id + explicit reset | Yes | Yes | Yes |
+| Primary media relay `/voice-media/{room}` | Yes | Yes | Yes |
+| Optional receive-only WebRTC via `voice_signal` | Yes | Yes | Yes |
+| Relay fallback when WebRTC is unavailable | Yes | Yes | Yes |
+| Local HTTP fallback for loopback tests | Yes | Limited | Yes |
+| Yggdrasil SOCKS routes, peer rotation, failover | Limited | Yes | Yes |
+| Existing system Yggdrasil node autodetection | n/a | Yes | Yes |
+| Bundled yggstack node | n/a | Yes | Yes |
+
+## Calls and media
+
+| Feature | Web | Android | Rust desktop |
+|---|---|---|---|
+| Direct and group call invitations | Yes | Yes | Yes |
+| Server voice-channel invitations | Yes | Yes | Yes |
+| 24 kHz 480-sample Opus/PCM frames | Yes | Yes | Yes |
+| Jitter queue: prime 5, max 10, 150 ms age | Yes | Yes | Yes |
+| Fractional resampling | Yes | Yes | Yes |
+| VAD speaking edge and silence keepalive | Yes | Yes | Yes |
+| Deafen stops microphone transmission | Yes | Yes | Yes |
+| Reconnecting peers excluded from sends | Yes | Yes | Yes |
+| Admin mute enforcement and moderation | Yes | Yes | Yes |
+| Per-person local mute and volume | Yes | Yes | Yes |
+| Camera and screen video over relay | Yes | Yes | Yes |
+| Screen audio (media kind 3) | Yes | Yes | Limited (system monitor input device) |
+| Camera switching | Yes | Yes | Yes (right-click tile or button) |
+| WebRTC receive and relay duplicate muting | Yes | Yes | Yes |
+| ICE restart watchdog | Yes | Yes | Yes |
+| Real participant tiles, hover overlay, per-camera zoom | Yes | Yes | Yes |
+| Output-device selection | Yes | Yes | Yes |
+| Voice reactions (`voice_reaction`) | Yes | Yes | Yes |
+
+## Messaging and social features
+
+| Feature | Web | Android | Rust desktop |
+|---|---|---|---|
+| E2E direct, group and server channel text | Yes | Yes | Yes |
+| Replies, jump to original, flash highlight | Yes | Yes | Yes |
+| Reactions and empty-state heart affordance | Yes | Yes | Yes |
+| Stacked author grouping | Yes | Yes | Yes |
+| Unread pill with `99+` from server state | Yes | Yes | Yes |
+| Read receipts throttled to 700 ms while visible | Yes | Yes | Yes |
+| File cards with full external-host warning | Yes | Yes | Yes |
+| GoFile upload (not end-to-end encrypted) | Yes | Yes | Yes |
+| Voice messages, waveform, listened state, autoplay chain | Yes | Yes | Yes |
+| Own voice-message replay | Yes | Yes | Yes |
+| Revoke voice message | Yes | Yes | Yes |
+| Invite cards with preview and join | Yes | Yes | Yes |
+| Server invite creation and copyable link | Yes | Yes | Yes |
+| Desktop notifications only when unfocused | Yes | Limited | Yes |
+| Notification activation opens the conversation | Yes | Yes | Yes |
+| Friends, requests, blocking any DM peer | Yes | Yes | Yes |
+| Server channels, public servers, roles/moderation | Yes | Yes | Limited (channels, invites, kick/ban endpoints; no role editor UI) |
+| Profile popover with role, shared servers, date, badges | Yes | Yes | Yes |
+| Artist badge link, badge requests and admin review | Yes | Yes | Yes |
+| Themes (OLED, Steam 2004, Ice) and square mode | Yes | Yes | Yes |
+| Russian, English, Chinese, Hindi localization | Yes | Yes | Yes |
+| Synchronized watch-together room | Yes (Clearnet) | Limited | No |
+
+## Updates, security and packaging
+
+| Feature | Web | Android | Rust desktop |
+|---|---|---|---|
+| Admin update check localised results | Yes | Yes | Yes |
+| Force install latest GitHub update | Yes | Yes | Yes |
+| TOTP setup, enable and disable | Yes | Yes | Yes |
+| Self account deletion with password/TOTP/TOTP retry | Yes | Yes | Yes |
+| Manual key-pin reset | Yes | Yes | Yes |
+| OS keyring sessions and secrets | Browser storage | Keystore | Yes |
+| Native rendering without WebView | n/a | Yes | Yes |
+| Linux AppImage with yggstack | n/a | APK | Yes |
+| Windows and macOS native release artifacts | n/a | No | Yes (unsigned binaries/app bundle; no MSI installer yet) |
+
+## Known limitations and future milestones
+
+- Windows packaging produces a portable ZIP; an MSI installer and code signing
+  are not included yet.
+- macOS packaging produces an unsigned `.app` ZIP; Developer ID signing and
+  notarization are not included yet.
+- Screen audio capture uses a system monitor/loopback input device exposed by
+  the OS audio stack (for example a PipeWire/ALSA monitor source). Systems that
+  do not expose one will share screen video without screen audio, and the
+  client does not fabricate audio.
+- Synchronized watch-together rooms are Clearnet-only in the web client and are
+  not rendered in the desktop UI; the client parses `watch_changed` without
+  crashing and exposes no fake player.
+- Server role editing is not yet exposed in the desktop UI; channel management,
+  invites, moderation actions and public servers are available.
