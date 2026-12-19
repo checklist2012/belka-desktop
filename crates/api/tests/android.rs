@@ -58,27 +58,28 @@ fn android_reference_message_and_screen_audio_contract() {
     // by AES-GCM ciphertext; kind 3 is screen audio and must decrypt on the
     // desktop audio lane.
     let pair = session.pair_key(&TestPins, &fixture.message.sender).unwrap();
+    // The Android peer seals a 21-byte header addressed to this desktop user.
     let screen_audio = b"android screen audio pcm frame";
     let frame = seal_media(
         &pair,
         fixture.message.conversation_id,
-        session.id,
         fixture.message.sender.user_id,
+        session.id,
         3,
         screen_audio,
     )
     .unwrap();
     assert_eq!(frame.len(), 21 + screen_audio.len() + 16);
-    assert_eq!(&frame[..8], &fixture.message.sender.user_id.to_be_bytes());
+    assert_eq!(&frame[..8], &session.id.to_be_bytes());
     assert_eq!(frame[8], 3);
     let (from, kind, payload) = open_media(
         &pair,
         fixture.message.conversation_id,
-        fixture.message.sender.user_id,
+        session.id,
         &frame,
     )
     .unwrap();
-    assert_eq!((from, kind), (session.id, 3));
+    assert_eq!((from, kind), (fixture.message.sender.user_id, 3));
     assert_eq!(payload, screen_audio);
 
     // The shared media fixture (kind 3) arrives from the Android sender.

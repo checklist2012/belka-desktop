@@ -68,7 +68,7 @@ documented platform or library limitation; **No** — not implemented.
 | Desktop notifications only when unfocused | Yes | Limited | Yes |
 | Notification activation opens the conversation | Yes | Yes | Yes |
 | Friends, requests, blocking any DM peer | Yes | Yes | Yes |
-| Server channels, public servers, roles/moderation | Yes | Yes | Limited (channels, invites, kick/ban endpoints; no role editor UI) |
+| Server channels, public servers, roles/moderation | Yes | Yes | Limited (channels, invites, role create/delete/assign, kick/ban/promote/demote; no role permission editor) |
 | Profile popover with role, shared servers, date, badges | Yes | Yes | Yes |
 | Artist badge link, badge requests and admin review | Yes | Yes | Yes |
 | Themes (OLED, Steam 2004, Ice) and square mode | Yes | Yes | Yes |
@@ -102,5 +102,6 @@ documented platform or library limitation; **No** — not implemented.
 - Synchronized watch-together rooms are Clearnet-only in the web client and are
   not rendered in the desktop UI; the client parses `watch_changed` without
   crashing and exposes no fake player.
-- Server role editing is not yet exposed in the desktop UI; channel management,
-  invites, moderation actions and public servers are available.
+- Server role permission flags are not yet editable in the desktop UI; roles can be
+  created/deleted with a name and color, assigned to members, and members can be
+  promoted, demoted, kicked, banned or unbanned.
