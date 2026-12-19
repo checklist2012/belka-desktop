@@ -1,0 +1,12 @@
+Belka Desktop is licensed under the MIT license.
+
+The Linux AppImage contains yggstack as a separate executable.
+yggstack is licensed under the GNU LGPL version 3 with the exception
+described in yggstack.LICENSE.
+
+Corresponding upstream source for the bundled yggstack:
+https://github.com/yggdrasil-network/yggstack/tree/dd5b2b2356da8dd8330ccdf6e9f6a83eef24ff63
+https://github.com/yggdrasil-network/yggstack/archive/dd5b2b2356da8dd8330ccdf6e9f6a83eef24ff63.tar.gz
+
+The executable is built with CGO_ENABLED=0 using the module's Go dependency
+versions and checksums from go.mod and go.sum.

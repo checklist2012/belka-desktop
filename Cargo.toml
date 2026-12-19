@@ -1,0 +1,34 @@
+[workspace]
+members = ["crates/protocol", "crates/crypto", "crates/api", "crates/media", "crates/webrtc", "crates/app"]
+resolver = "2"
+exclude = ["reference/belka-0.1.0"]
+
+[workspace.package]
+version = "0.3.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+belka-protocol = { path = "crates/protocol" }
+belka-crypto = { path = "crates/crypto" }
+belka-api = { path = "crates/api" }
+belka-media = { path = "crates/media" }
+belka-webrtc = { path = "crates/webrtc" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+zeroize = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "process", "fs"] }
+futures-util = { version = "0.3", features = ["sink"] }
+
+[profile.release]
+strip = true
+lto = "thin"
+opt-level = "z"
+codegen-units = 1
+
+[profile.dev.package.pbkdf2]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3

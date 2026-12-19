@@ -1,0 +1,149 @@
+name: Desktop
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+          components: rustfmt
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libwayland-dev libxkbcommon-dev libdbus-1-dev libopus-dev \
+            libpipewire-0.3-dev libxcb-randr0-dev libclang-dev libgbm-dev libegl-dev
+          cargo fmt --all --check
+      - run: cargo check --workspace --locked --target ${{ matrix.target }}
+      - if: runner.os == 'Linux'
+        run: cargo test --locked -p belka-media
+
+  interoperability:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: checklist2012/belka-clearnet
+          ref: 60d4cded80a72a5d503bda48f9d4b5bda0a41930
+          path: reference
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - run: cargo test --locked -p belka-crypto -p belka-api -p belka-webrtc
+      - run: cargo build --locked --manifest-path reference/belka-0.1.0/Cargo.toml
+      - name: Test real server registration, encrypted messages and calls
+        run: |
+          export BELKA_TEST_ORIGIN=http://127.0.0.1:19843
+          export BELKA_DATA_DIR="$RUNNER_TEMP/belka-reference"
+          export BELKA_ADDR=127.0.0.1:19843 BELKA_SECURE_COOKIE=0
+          export BELKA_INSTANCES_URL=http://127.0.0.1:1
+          export BELKA_WEB_CRYPTO_JS="$PWD/reference/belka-0.1.0/static/crypto.js"
+          mkdir -p "$BELKA_DATA_DIR"
+          reference/belka-0.1.0/target/debug/belka &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          curl --retry 20 --retry-connrefused --retry-delay 1 -fsS "$BELKA_TEST_ORIGIN/stats" >/dev/null
+          cargo test --locked -p belka-api --test reference -- --ignored
+
+  appimage:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.3'
+          cache: false
+      - name: Build native binaries
+        env:
+          CGO_ENABLED: '0'
+          GOBIN: ${{ runner.temp }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libwayland-dev libxkbcommon-dev libdbus-1-dev libopus-dev \
+            libpipewire-0.3-dev libxcb-randr0-dev libclang-dev libgbm-dev libegl-dev \
+            libxkbcommon-x11-0 libxcb-xkb1 \
+            fonts-noto-cjk fonts-noto-core fonts-noto-color-emoji \
+            imagemagick xvfb xauth libegl1 libgl1-mesa-dri squashfs-tools
+          go install github.com/yggdrasil-network/yggstack/cmd/yggstack@dd5b2b2356da8dd8330ccdf6e9f6a83eef24ff63
+          cargo build --locked --release -p belka-desktop
+      - name: Package Linux AppImage
+        env:
+          APPIMAGETOOL: ${{ runner.temp }}/appimagetool
+          APPIMAGE_RUNTIME: ${{ runner.temp }}/appimage-runtime
+          YGGSTACK_BINARY: ${{ runner.temp }}/yggstack
+        run: |
+          curl --retry 3 -fsSL https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -o "$APPIMAGETOOL"
+          curl --retry 3 -fsSL https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64 -o "$APPIMAGE_RUNTIME"
+          printf '%s  %s\n' e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03 "$APPIMAGETOOL" |
+            sha256sum -c
+          printf '%s  %s\n' 617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46 "$APPIMAGE_RUNTIME" |
+            sha256sum -c
+          chmod +x "$APPIMAGETOOL"
+          sh packaging/appimage/build.sh
+          curl --retry 3 -fsSL https://codeload.github.com/yggdrasil-network/yggstack/tar.gz/dd5b2b2356da8dd8330ccdf6e9f6a83eef24ff63 \
+            -o dist/yggstack-source-dd5b2b2.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Belka-Linux-x86_64
+          path: dist/
+          if-no-files-found: error
+      - name: Launch AppImage without FUSE
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          BELKA_SMOKE_TEST: '1'
+          ICED_BACKEND: tiny-skia
+        run: timeout 60s xvfb-run -a ./dist/Belka-x86_64.AppImage
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [interoperability, appimage]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Belka-Linux-x86_64
+          path: dist
+      - name: Publish preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease --title "Belka Desktop $GITHUB_REF_NAME" \
+            --notes "Native Linux preview with encrypted messaging, WebSocket relay audio and video, receive-only WebRTC, voice messages, optional system-keychain sessions, and two-factor setup." \
+            dist/Belka-x86_64.AppImage dist/SHA256SUMS dist/yggstack.LICENSE dist/THIRD_PARTY_NOTICES \
+            dist/yggstack-source-dd5b2b2.tar.gz

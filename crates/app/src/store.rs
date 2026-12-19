@@ -1,0 +1,214 @@
+use std::{path::PathBuf, sync::Mutex, time::Duration};
+
+use belka_crypto::{Error, Pins};
+use belka_protocol::{Network, Peer};
+use directories::ProjectDirs;
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub endpoint: String,
+    pub network: Network,
+    pub proxy: String,
+    pub ca: PathBuf,
+    pub theme: u8,
+    pub square: bool,
+    pub mute: bool,
+    pub autoplay: bool,
+    pub language: String,
+    pub remember: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            endpoint: belka_protocol::CLEARNET.into(),
+            network: Network::Clear,
+            proxy: String::new(),
+            ca: PathBuf::new(),
+            theme: 0,
+            square: false,
+            mute: false,
+            autoplay: false,
+            language: String::new(),
+            remember: false,
+        }
+    }
+}
+
+static VAULT: Mutex<()> = Mutex::new(());
+
+fn session_slot(network: Network, origin: &str, user: &str) -> Option<keyring::Entry> {
+    let slot = format!(
+        "{}:{:x}",
+        instance_key(network, origin),
+        Sha256::digest(user.as_bytes())
+    );
+    keyring::Entry::new("Belka Desktop Sessions", &slot).ok()
+}
+
+fn read_slot(entry: &keyring::Entry) -> Option<belka_api::SavedSession> {
+    let data = Zeroizing::new(entry.get_secret().ok()?);
+    serde_json::from_slice(&data).ok()
+}
+
+pub fn stored_session(
+    network: Network,
+    origin: &str,
+    user: &str,
+) -> Option<belka_api::SavedSession> {
+    let _guard = VAULT.lock().ok()?;
+    read_slot(&session_slot(network, origin, user)?)
+}
+
+pub fn store_session(
+    network: Network,
+    origin: &str,
+    user: &str,
+    saved: &belka_api::SavedSession,
+) -> Option<()> {
+    let _guard = VAULT.lock().ok()?;
+    let data = Zeroizing::new(serde_json::to_vec(saved).ok()?);
+    session_slot(network, origin, user)?.set_secret(&data).ok()
+}
+
+pub fn forget_session(network: Network, origin: &str, user: &str, active: Option<&belka_api::Api>) {
+    let Ok(_guard) = VAULT.lock() else {
+        return;
+    };
+    let Some(entry) = session_slot(network, origin, user) else {
+        return;
+    };
+    if active.is_none_or(|api| read_slot(&entry).is_some_and(|saved| api.matches_session(&saved))) {
+        let _ = entry.delete_credential();
+    }
+}
+
+pub fn directory() -> Option<PathBuf> {
+    ProjectDirs::from("", "", "Belka").map(|dirs| dirs.data_dir().to_owned())
+}
+
+pub struct Store(Mutex<Connection>);
+
+impl Store {
+    pub fn open() -> rusqlite::Result<Self> {
+        let connection = match directory().filter(|path| std::fs::create_dir_all(path).is_ok()) {
+            Some(path) => Connection::open(path.join("desktop.sqlite3"))?,
+            None => Connection::open_in_memory()?,
+        };
+        connection.busy_timeout(Duration::from_secs(3))?;
+        connection.execute_batch(
+            "CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS pins (
+                instance TEXT NOT NULL, local TEXT NOT NULL, remote TEXT NOT NULL,
+                remote_id INTEGER NOT NULL, public_key TEXT NOT NULL,
+                PRIMARY KEY (instance, local, remote)
+             );
+             CREATE TABLE IF NOT EXISTS routes (
+                instance TEXT PRIMARY KEY NOT NULL, ca TEXT NOT NULL, proxy TEXT NOT NULL
+             );",
+        )?;
+        Ok(Self(Mutex::new(connection)))
+    }
+
+    pub fn settings(&self) -> Option<Settings> {
+        let row: String = self
+            .0
+            .lock()
+            .ok()?
+            .query_row("SELECT value FROM settings WHERE id=1", [], |row| {
+                row.get(0)
+            })
+            .ok()?;
+        serde_json::from_str(&row).ok()
+    }
+
+    pub fn save(&self, settings: &Settings) -> Option<()> {
+        let mut connection = self.0.lock().ok()?;
+        let transaction = connection.transaction().ok()?;
+        let mut preferences = settings.clone();
+        preferences.ca.clear();
+        preferences.proxy.clear();
+        transaction
+            .execute(
+                "INSERT OR REPLACE INTO settings VALUES (1, ?1)",
+                [serde_json::to_string(&preferences).ok()?],
+            )
+            .ok()?;
+        transaction
+            .execute(
+                "INSERT OR REPLACE INTO routes VALUES (?1, ?2, ?3)",
+                params![
+                    instance_key(settings.network, &settings.endpoint),
+                    settings.ca.to_string_lossy(),
+                    settings.proxy
+                ],
+            )
+            .ok()?;
+        transaction.commit().ok()
+    }
+
+    pub fn route(&self, settings: &mut Settings) {
+        let route = self.0.lock().ok().and_then(|db| {
+            db.query_row(
+                "SELECT ca, proxy FROM routes WHERE instance=?1",
+                [instance_key(settings.network, &settings.endpoint)],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .ok()
+        });
+        let (ca, proxy) = route.unwrap_or_default();
+        settings.ca = ca.into();
+        settings.proxy = proxy;
+    }
+}
+
+fn instance_key(network: Network, origin: &str) -> String {
+    let url = url::Url::parse(origin.trim())
+        .map_or_else(|_| origin.trim().to_owned(), |url| url.to_string());
+    format!("{network:?}:{:x}", Sha256::digest(url.as_bytes()))
+}
+
+pub struct InstancePins {
+    pub store: std::sync::Arc<Store>,
+    instance: String,
+}
+
+impl InstancePins {
+    pub fn new(store: std::sync::Arc<Store>, network: Network, origin: &str) -> Self {
+        Self {
+            store,
+            instance: instance_key(network, origin),
+        }
+    }
+}
+
+impl Pins for InstancePins {
+    fn verify(&self, local: &str, peer: &Peer) -> Result<bool, Error> {
+        let mut db = self.store.0.lock().map_err(|_| Error::PinStore)?;
+        let transaction = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| Error::PinStore)?;
+        transaction
+            .execute(
+                "INSERT OR IGNORE INTO pins VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    self.instance,
+                    local,
+                    peer.username,
+                    peer.user_id,
+                    peer.crypto_public_key
+                ],
+            )
+            .map_err(|_| Error::PinStore)?;
+        let (id, key) = transaction.query_row("SELECT remote_id, public_key FROM pins WHERE instance=?1 AND local=?2 AND remote=?3",
+            params![self.instance, local, peer.username], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
+            .map_err(|_| Error::PinStore)?;
+        transaction.commit().map_err(|_| Error::PinStore)?;
+        Ok(id == peer.user_id && key == peer.crypto_public_key)
+    }
+}

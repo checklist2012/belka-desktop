@@ -1,0 +1,19 @@
+[package]
+name = "belka-crypto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+belka-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+aes-gcm = "0.10"
+base64 = "0.22"
+getrandom = "0.3"
+hkdf = "0.12"
+p256 = { version = "0.13", features = ["ecdh"] }
+pbkdf2 = "0.12"
+sha2 = "0.10"

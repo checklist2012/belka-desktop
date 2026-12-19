@@ -1,0 +1,736 @@
+use std::{io::Cursor, sync::Arc, time::Duration};
+
+use belka_crypto::{Pins, Session};
+use belka_protocol::{
+    Account, CallEvent, Command, Event, Login, Network, Peer, Profile, Registration, VoiceMessage,
+    WrappedIdentity,
+};
+use futures_util::{SinkExt, StreamExt};
+use reqwest::{Client, Method, StatusCode, Url, header::HeaderMap};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use tokio::{net::TcpStream, sync::mpsc, time};
+use tokio_tungstenite::{
+    Connector, MaybeTlsStream, WebSocketStream,
+    tungstenite::{self, client::IntoClientRequest, http::HeaderValue, protocol::WebSocketConfig},
+};
+use zeroize::{Zeroize, Zeroizing};
+
+pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+#[derive(Serialize, Deserialize)]
+pub struct SavedSession {
+    origin: String,
+    username: String,
+    user_id: i64,
+    token: String,
+    identity: WrappedIdentity,
+}
+
+impl Drop for SavedSession {
+    fn drop(&mut self) {
+        self.token.zeroize();
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("Enter an HTTPS instance URL without a path, query, or credentials")]
+    Endpoint,
+    #[error("Enter a SOCKS5 host and port")]
+    Proxy,
+    #[error("The certificate file must contain at least one valid PEM trust anchor")]
+    Certificate,
+    #[error("Session expired or credentials were rejected")]
+    Unauthorized,
+    #[error("This action is forbidden")]
+    Forbidden,
+    #[error("Membership changed")]
+    Conflict,
+    #[error("Too many requests; try again later")]
+    RateLimited,
+    #[error("Enter your two-factor authentication code")]
+    Totp,
+    #[error("The server returned HTTP {0}")]
+    Http(StatusCode),
+    #[error("Could not complete the HTTP request")]
+    Request(#[from] reqwest::Error),
+    #[error("WebSocket connection closed or failed")]
+    Socket,
+    #[error("Server did not complete the media-ticket handshake")]
+    Ticket,
+    #[error("The voice invitation is no longer available")]
+    Invitation,
+    #[error(transparent)]
+    Crypto(#[from] belka_crypto::Error),
+    #[error("Could not start authentication")]
+    Worker,
+}
+
+#[derive(Clone)]
+pub struct Api {
+    origin: Url,
+    client: Client,
+    proxy: Option<(String, u16)>,
+    tls: Arc<rustls::ClientConfig>,
+    token: Option<Arc<Zeroizing<String>>>,
+    timeout: Duration,
+}
+
+impl Api {
+    pub fn new(origin: &str, network: Network, proxy: &str, ca_pem: &[u8]) -> Result<Self, Error> {
+        let origin = Url::parse(origin.trim()).map_err(|_| Error::Endpoint)?;
+        let loopback = matches!(origin.host(), Some(url_host) if match url_host {
+            url::Host::Ipv4(ip) => ip.is_loopback(),
+            url::Host::Ipv6(ip) => ip.is_loopback(),
+            url::Host::Domain(host) => host == "localhost",
+        });
+        if (origin.scheme() != "https"
+            && !(loopback && origin.scheme() == "http" && network == Network::Clear))
+            || origin.path() != "/"
+            || origin.query().is_some()
+            || origin.fragment().is_some()
+            || !origin.username().is_empty()
+            || origin.password().is_some()
+            || !origin.has_host()
+        {
+            return Err(Error::Endpoint);
+        }
+        let timeout = Duration::from_secs(if network == Network::Ygg { 30 } else { 10 });
+        let mut builder = Client::builder()
+            .https_only(!loopback)
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(timeout)
+            .timeout(timeout);
+        let proxy = if network == Network::Ygg && !proxy.trim().is_empty() {
+            let url =
+                Url::parse(&format!("socks5h://{}", proxy.trim())).map_err(|_| Error::Proxy)?;
+            let (Some(host), Some(port)) = (url.host_str(), url.port()) else {
+                return Err(Error::Proxy);
+            };
+            if !matches!(url.path(), "" | "/")
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || url.query().is_some()
+                || url.fragment().is_some()
+                || port == 0
+            {
+                return Err(Error::Proxy);
+            }
+            builder = builder.proxy(reqwest::Proxy::all(url.clone()).map_err(|_| Error::Proxy)?);
+            Some((host.trim_matches(['[', ']']).to_owned(), port))
+        } else {
+            None
+        };
+        let mut roots =
+            rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        if !ca_pem.is_empty() {
+            let certs = rustls_pemfile::certs(&mut Cursor::new(ca_pem))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| Error::Certificate)?;
+            if certs.is_empty() {
+                return Err(Error::Certificate);
+            }
+            for cert in certs {
+                builder = builder.add_root_certificate(
+                    reqwest::Certificate::from_der(cert.as_ref())
+                        .map_err(|_| Error::Certificate)?,
+                );
+                roots.add(cert).map_err(|_| Error::Certificate)?;
+            }
+        }
+        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .map_err(|_| Error::Certificate)?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        Ok(Self {
+            origin,
+            client: builder.build()?,
+            proxy,
+            tls: Arc::new(tls),
+            token: None,
+            timeout,
+        })
+    }
+
+    pub fn origin(&self) -> &str {
+        self.origin.as_str()
+    }
+
+    pub fn same_proxy_as(&self, other: &Self) -> bool {
+        self.proxy == other.proxy
+    }
+
+    pub fn move_session_to(&self, mut transport: Self) -> Result<Self, Error> {
+        if self.origin != transport.origin {
+            return Err(Error::Endpoint);
+        }
+        transport.token = self.token.clone();
+        Ok(transport)
+    }
+
+    pub fn with_token(mut self, token: Zeroizing<String>) -> Self {
+        self.token = Some(Arc::new(token));
+        self
+    }
+
+    pub fn matches_session(&self, saved: &SavedSession) -> bool {
+        self.origin.as_str() == saved.origin
+            && self
+                .token
+                .as_ref()
+                .is_some_and(|token| token.as_str() == saved.token)
+    }
+
+    pub async fn resume(
+        mut self,
+        saved: &SavedSession,
+        username: &str,
+        password: Zeroizing<String>,
+    ) -> Result<(Self, Arc<Session>), Error> {
+        if self.origin.as_str() != saved.origin || username != saved.username {
+            return Err(Error::Unauthorized);
+        }
+        self = self.with_token(Zeroizing::new(saved.token.clone()));
+        let current: Profile = self.get("/me").await?;
+        if current.id != saved.user_id
+            || current.username != saved.username
+            || current.crypto_public_key.as_deref() != Some(&saved.identity.crypto_public_key)
+        {
+            return Err(Error::Unauthorized);
+        }
+        let identity = saved.identity.clone();
+        let session = tokio::task::spawn_blocking(move || {
+            Session::unlock(current.id, current.username, identity, &password)
+        })
+        .await
+        .map_err(|_| Error::Worker)??;
+        Ok((self, Arc::new(session)))
+    }
+
+    fn endpoint(&self, path: &str) -> Url {
+        let mut url = self.origin.clone();
+        let (path, query) = path
+            .split_once('?')
+            .map_or((path, None), |(path, query)| (path, Some(query)));
+        url.set_path(path);
+        url.set_query(query);
+        url
+    }
+
+    fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
+        let request = self.client.request(method, self.endpoint(path));
+        match &self.token {
+            Some(token) => request.bearer_auth(token.as_str()),
+            None => request,
+        }
+    }
+
+    pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
+        Ok(check(self.request(Method::GET, path).send().await?)?
+            .json()
+            .await?)
+    }
+
+    pub async fn get_bytes(&self, path: &str) -> Result<Vec<u8>, Error> {
+        Ok(check(self.request(Method::GET, path).send().await?)?
+            .bytes()
+            .await?
+            .to_vec())
+    }
+
+    pub async fn post<T: Serialize + ?Sized>(
+        &self,
+        path: &str,
+        body: &T,
+    ) -> Result<reqwest::Response, Error> {
+        check(self.request(Method::POST, path).json(body).send().await?)
+    }
+
+    pub async fn upload(
+        &self,
+        path: &str,
+        headers: HeaderMap,
+        bytes: Vec<u8>,
+    ) -> Result<reqwest::Response, Error> {
+        check(
+            self.request(Method::POST, path)
+                .headers(headers)
+                .body(bytes)
+                .send()
+                .await?,
+        )
+    }
+
+    pub async fn delete(&self, path: &str) -> Result<(), Error> {
+        check(self.request(Method::DELETE, path).send().await?)?;
+        Ok(())
+    }
+
+    pub async fn authenticate(
+        self,
+        username: String,
+        password: Zeroizing<String>,
+        register: bool,
+        totp_code: Zeroizing<String>,
+    ) -> Result<(Self, Arc<Session>, SavedSession), Error> {
+        let account: Account;
+        let login = {
+            let username = username.clone();
+            let password = password.clone();
+            tokio::task::spawn_blocking(move || {
+                let secret = belka_crypto::login_secret(&username, &password)?;
+                let identity = register
+                    .then(|| belka_crypto::generate(&username, &password))
+                    .transpose()?;
+                Ok::<_, belka_crypto::Error>((secret, identity))
+            })
+            .await
+            .map_err(|_| Error::Worker)??
+        };
+        if let Some(identity) = login.1.as_ref() {
+            account = self
+                .post(
+                    "/register",
+                    &Registration {
+                        username: &username,
+                        login_secret: &login.0,
+                        identity,
+                    },
+                )
+                .await?
+                .json()
+                .await?;
+        } else {
+            account = self
+                .post(
+                    "/login",
+                    &Login {
+                        username: &username,
+                        login_secret: &login.0,
+                        totp_code: (!totp_code.is_empty()).then_some(totp_code.as_str()),
+                    },
+                )
+                .await?
+                .json()
+                .await?;
+        }
+        let Account {
+            id,
+            username,
+            token,
+            identity,
+        } = account;
+        let saved = SavedSession {
+            origin: self.origin.as_str().to_owned(),
+            username: username.clone(),
+            user_id: id,
+            token,
+            identity: identity.clone(),
+        };
+        let session =
+            tokio::task::spawn_blocking(move || Session::unlock(id, username, identity, &password))
+                .await
+                .map_err(|_| Error::Worker)??;
+        Ok((
+            self.with_token(Zeroizing::new(saved.token.clone())),
+            Arc::new(session),
+            saved,
+        ))
+    }
+
+    pub async fn send_encrypted(
+        &self,
+        session: &Session,
+        pins: &dyn Pins,
+        room: i64,
+        text: &str,
+    ) -> Result<(), Error> {
+        self.post_encrypted(session, pins, room, text, None).await
+    }
+
+    async fn post_encrypted(
+        &self,
+        session: &Session,
+        pins: &dyn Pins,
+        room: i64,
+        text: &str,
+        voice: Option<i64>,
+    ) -> Result<(), Error> {
+        for retry in [false, true] {
+            let peers: Vec<Peer> = self.get(&format!("/conversations/{room}/keys")).await?;
+            let payload = session.encrypt(pins, room, text, &peers)?;
+            let mut body = json!({ "payload": payload });
+            if let Some(id) = voice {
+                body["voice_id"] = json!(id);
+            }
+            match self
+                .post(&format!("/conversations/{room}/messages"), &body)
+                .await
+            {
+                Err(Error::Conflict) if !retry => continue,
+                result => return result.map(|_| ()),
+            }
+        }
+        Err(Error::Conflict)
+    }
+
+    pub async fn send_voice_note(
+        &self,
+        session: &Session,
+        pins: &dyn Pins,
+        room: i64,
+        duration: u64,
+        ogg: Vec<u8>,
+    ) -> Result<(), Error> {
+        #[derive(Deserialize)]
+        struct Uploaded {
+            id: i64,
+        }
+        let duration = duration.clamp(1, 30);
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "content-type",
+            reqwest::header::HeaderValue::from_static("audio/ogg; codecs=opus"),
+        );
+        headers.insert(
+            "x-conversation-id",
+            reqwest::header::HeaderValue::from(room),
+        );
+        headers.insert(
+            "x-duration-secs",
+            reqwest::header::HeaderValue::from(duration),
+        );
+        let Uploaded { id } = self
+            .upload("/voice-messages", headers, ogg)
+            .await?
+            .json()
+            .await?;
+        let marker = serde_json::to_string(&VoiceMessage { id, dur: duration })
+            .map_err(|_| belka_crypto::Error::Encoding)?;
+        let sent = self
+            .post_encrypted(session, pins, room, &marker, Some(id))
+            .await;
+        if matches!(&sent, Err(error) if !matches!(error, Error::Request(_))) {
+            let _ = self.delete(&format!("/voice-messages/{id}")).await;
+        }
+        sent
+    }
+
+    async fn open_socket(&self, path: &str, max_bytes: usize) -> Result<Socket, Error> {
+        let mut url = self.endpoint(path);
+        let secure = url.scheme() == "https";
+        url.set_scheme(if secure { "wss" } else { "ws" })
+            .map_err(|_| Error::Endpoint)?;
+        let mut request = url
+            .as_str()
+            .into_client_request()
+            .map_err(|_| Error::Endpoint)?;
+        if let Some(token) = &self.token {
+            let mut cookie = HeaderValue::from_str(&format!("belka_session={}", token.as_str()))
+                .map_err(|_| Error::Unauthorized)?;
+            cookie.set_sensitive(true);
+            request.headers_mut().insert("cookie", cookie);
+        }
+        let host = url
+            .host_str()
+            .ok_or(Error::Endpoint)?
+            .trim_matches(['[', ']']);
+        let target = (host, url.port_or_known_default().ok_or(Error::Endpoint)?);
+        let config = WebSocketConfig::default()
+            .max_message_size(Some(max_bytes))
+            .max_frame_size(Some(max_bytes));
+        time::timeout(self.timeout, async {
+            let stream = match &self.proxy {
+                Some((host, port)) => {
+                    tokio_socks::tcp::Socks5Stream::connect((host.as_str(), *port), target)
+                        .await
+                        .map_err(|_| Error::Socket)?
+                        .into_inner()
+                }
+                None => TcpStream::connect(target)
+                    .await
+                    .map_err(|_| Error::Socket)?,
+            };
+            stream.set_nodelay(true).map_err(|_| Error::Socket)?;
+            let (socket, _) = tokio_tungstenite::client_async_tls_with_config(
+                request,
+                stream,
+                Some(config),
+                Some(Connector::Rustls(self.tls.clone())),
+            )
+            .await
+            .map_err(|error| match error {
+                tungstenite::Error::Http(res) if res.status().as_u16() == 401 => {
+                    Error::Unauthorized
+                }
+                _ => Error::Socket,
+            })?;
+            Ok(socket)
+        })
+        .await
+        .map_err(|_| Error::Socket)?
+    }
+
+    pub async fn media_socket(&self, room: i64, ticket: &str) -> Result<Socket, Error> {
+        let mut socket = self
+            .open_socket(&format!("/voice-media/{room}"), 56 * 1024)
+            .await?;
+        time::timeout(Duration::from_secs(5), async {
+            socket
+                .send(tungstenite::Message::text(ticket))
+                .await
+                .map_err(|_| Error::Socket)?;
+            match socket.next().await {
+                Some(Ok(tungstenite::Message::Text(text))) if text.as_str() == "ready" => Ok(()),
+                _ => Err(Error::Ticket),
+            }
+        })
+        .await
+        .map_err(|_| Error::Ticket)??;
+        Ok(socket)
+    }
+}
+
+fn check(response: reqwest::Response) -> Result<reqwest::Response, Error> {
+    match response.status() {
+        status if status.is_success() => Ok(response),
+        StatusCode::UNAUTHORIZED => Err(Error::Unauthorized),
+        StatusCode::FORBIDDEN => Err(Error::Forbidden),
+        StatusCode::CONFLICT => Err(Error::Conflict),
+        StatusCode::TOO_MANY_REQUESTS => Err(Error::RateLimited),
+        StatusCode::PRECONDITION_REQUIRED => Err(Error::Totp),
+        status => Err(Error::Http(status)),
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Link {
+    Connected,
+    Disconnected,
+    Expired,
+}
+
+pub enum Update {
+    Link(Link),
+    Event(Event),
+}
+
+pub async fn control(
+    api: Api,
+    mut commands: mpsc::Receiver<Command>,
+    updates: mpsc::Sender<Update>,
+) {
+    let mut failures = 0u64;
+    loop {
+        if failures > 0 {
+            tokio::select! {
+                _ = updates.closed() => return,
+                _ = time::sleep(Duration::from_millis((1200 * failures).min(8000))) => {}
+            }
+        }
+        let result = tokio::select! {
+            _ = updates.closed() => return,
+            result = api.open_socket("/ws", 2 * 1024 * 1024) => result,
+        };
+        match result {
+            Ok(mut socket) => {
+                while commands.try_recv().is_ok() {}
+                if updates.send(Update::Link(Link::Connected)).await.is_err() {
+                    return;
+                }
+                let opened = time::Instant::now();
+                let mut last_packet = opened;
+                let mut heartbeat = time::interval(Duration::from_secs(5));
+                heartbeat.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+                loop {
+                    tokio::select! {
+                        _ = updates.closed() => return,
+                        _ = heartbeat.tick() => {
+                            if last_packet.elapsed() > Duration::from_secs(15)
+                                || !matches!(time::timeout(Duration::from_secs(5), socket.send(tungstenite::Message::Ping(Default::default()))).await, Ok(Ok(())))
+                            {
+                                break;
+                            }
+                        }
+                        cmd = commands.recv() => {
+                            let Some(cmd) = cmd else { return; };
+                            let Ok(text) = serde_json::to_string(&cmd) else { continue; };
+                            if !matches!(time::timeout(api.timeout, socket.send(tungstenite::Message::text(text))).await, Ok(Ok(()))) { break; }
+                        }
+                        msg = socket.next() => {
+                            if msg.as_ref().is_some_and(Result::is_ok) { last_packet = time::Instant::now(); }
+                            match msg {
+                            Some(Ok(tungstenite::Message::Text(text))) => {
+                                match serde_json::from_str::<Event>(&text) {
+                                    Ok(Event::Unknown) => tracing::debug!(target: "belka_ws", "unknown event"),
+                                    Ok(event) => {
+                                        let expired = matches!(event, Event::SessionsChanged(_) | Event::SessionRevoked(_));
+                                        if updates.send(Update::Event(event)).await.is_err() || expired { return; }
+                                    }
+                                    Err(error) => tracing::warn!(target: "belka_ws", line = error.line(), "invalid event"),
+                                }
+                            }
+                            Some(Ok(tungstenite::Message::Ping(_))) => {
+                                if !matches!(time::timeout(api.timeout, socket.flush()).await, Ok(Ok(()))) { break; }
+                            }
+                            Some(Ok(tungstenite::Message::Close(_))) | Some(Err(_)) | None => break,
+                            _ => {}
+                            }
+                        }
+                    }
+                }
+                if opened.elapsed() > Duration::from_secs(30) {
+                    failures = 0;
+                }
+            }
+            Err(Error::Unauthorized) => {
+                let _ = updates.send(Update::Link(Link::Expired)).await;
+                return;
+            }
+            Err(_) => {}
+        }
+        if updates
+            .send(Update::Link(Link::Disconnected))
+            .await
+            .is_err()
+        {
+            return;
+        }
+        failures = (failures + 1).min(7);
+    }
+}
+
+pub async fn discover(api: &Api) -> Vec<belka_protocol::Instances> {
+    let client = Client::builder().timeout(Duration::from_secs(8)).build();
+    let fetch = |repo| {
+        let client = client.as_ref().ok().cloned();
+        async move {
+            client?
+                .get(format!(
+                    "https://raw.githubusercontent.com/checklist2012/{repo}/main/instances.json"
+                ))
+                .send()
+                .await
+                .ok()?
+                .error_for_status()
+                .ok()?
+                .json::<belka_protocol::Instances>()
+                .await
+                .ok()
+        }
+    };
+    let (android, ygg, clear, current) = tokio::join!(
+        fetch("belka-android"),
+        fetch("belka-yggdrasil"),
+        fetch("belka-clearnet"),
+        api.get("/instances.json")
+    );
+    [android, ygg, clear, current.ok()]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+pub async fn post_empty(api: &Api, path: &str) -> Result<(), Error> {
+    api.post(path, &Value::Object(Default::default()))
+        .await
+        .map(|_| ())
+}
+
+pub async fn answer_voice_invite(api: &Api, event: &CallEvent, accept: bool) -> Result<(), Error> {
+    // Belka 2.56 obtains the new event ID in a separate SQLite pool query.
+    // The pending list has the authoritative row ID.
+    let pending: Vec<CallEvent> = api.get("/call-invites").await?;
+    let mut matching = pending.iter().filter(|row| {
+        row.server_id == event.server_id
+            && row.voice_conversation_id == event.voice_conversation_id
+            && row.inviter_name == event.inviter_name
+    });
+    let first = matching.next().ok_or(Error::Invitation)?;
+    let id = if matching.next().is_none() {
+        first.invite_id
+    } else {
+        pending
+            .iter()
+            .find(|row| {
+                row.invite_id == event.invite_id
+                    && row.server_id == event.server_id
+                    && row.voice_conversation_id == event.voice_conversation_id
+                    && row.inviter_name == event.inviter_name
+            })
+            .and_then(|row| row.invite_id)
+    }
+    .ok_or(Error::Invitation)?;
+    let action = if accept { "accept" } else { "decline" };
+    post_empty(api, &format!("/call-invites/{id}/{action}")).await
+}
+
+pub async fn upload_file(path: std::path::PathBuf) -> Result<String, String> {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("Invalid file name")?
+        .replace(['\n', '\r'], " ");
+    let metadata = tokio::fs::metadata(&path)
+        .await
+        .map_err(|_| "Could not read the file")?;
+    if !metadata.is_file() || metadata.len() > 100 * 1024 * 1024 {
+        return Err("Select a regular file of up to 100 MiB".into());
+    }
+    let bytes = tokio::fs::read(path)
+        .await
+        .map_err(|_| "Could not read the file")?;
+    let size = bytes.len();
+    let client = Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(180))
+        .build()
+        .map_err(|_| "Could not initialize file upload")?;
+    let servers: Value = client
+        .get("https://api.gofile.io/servers")
+        .send()
+        .await
+        .map_err(|_| "GoFile did not respond")?
+        .error_for_status()
+        .map_err(|_| "GoFile did not respond")?
+        .json()
+        .await
+        .map_err(|_| "Invalid GoFile response")?;
+    let server = servers
+        .pointer("/data/servers/0/name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        .ok_or("No GoFile server is available")?;
+    let form = reqwest::multipart::Form::new().part(
+        "file",
+        reqwest::multipart::Part::bytes(bytes).file_name(name.clone()),
+    );
+    let response: Value = client
+        .post(format!("https://{server}.gofile.io/contents/uploadfile"))
+        .multipart(form)
+        .send()
+        .await
+        .map_err(|_| "GoFile upload failed")?
+        .error_for_status()
+        .map_err(|_| "GoFile upload failed")?
+        .json()
+        .await
+        .map_err(|_| "Invalid GoFile response")?;
+    let url = response
+        .pointer("/data/downloadPage")
+        .and_then(Value::as_str)
+        .and_then(|url| Url::parse(url).ok())
+        .filter(|url| {
+            url.scheme() == "https"
+                && url.host_str() == Some("gofile.io")
+                && url.username().is_empty()
+        })
+        .ok_or("No download link returned by GoFile")?;
+    Ok(format!("📎 Файл: {name} ({size} B)\n{url}"))
+}

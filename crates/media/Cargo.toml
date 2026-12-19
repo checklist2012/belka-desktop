@@ -1,0 +1,23 @@
+[package]
+name = "belka-media"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+belka-protocol.workspace = true
+belka-crypto.workspace = true
+belka-api.workspace = true
+cpal = "0.15"
+futures-util.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-tungstenite = "0.29"
+zeroize.workspace = true
+rodio = { version = "0.20", default-features = false, features = ["symphonia-all"] }
+opus = "0.3"
+ogg = "0.9"
+symphonia = { version = "0.5", default-features = false, features = ["mkv"] }
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+nokhwa = { version = "0.10.11", default-features = false, features = ["decoding", "input-native"] }
+xcap = "0.10.2"

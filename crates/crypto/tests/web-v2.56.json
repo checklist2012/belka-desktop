@@ -1,0 +1,101 @@
+{
+  "alice": {
+    "id": 2,
+    "username": "alice",
+    "login_secret": "VrR2ljspCog4QA0NE9SsmtyX4WSwDaaEKjrRgJBZbsc=",
+    "crypto_public_key": "BCVk2SZBRF4TF17rjBwkAvufELYBRMh/J+z5gUdqIbPjTAWi3Gk4KrroWrjAUiR3GytpydMfSB8znuYk+ln2X0k=",
+    "private_key_wrapped": "Uc/cBNBID19LLEnMEU2qmVdlsebmtU0qDYDoEVo2Db/uvqOmxVGSD7KLqtOVkNeq01JZQZ6bvBQDS1EsDpCzbnVj8/pfwQTg/kFgmCMmBY36gGVVmGFd1ri2VUBT/r7Ddv6cim22R4mfRztmE12tjDh61eLx6AGuUEdeVsgX88Nqg+Ct5GABFXqUVas/XN/kWQpvxlf9fHtt3Q==",
+    "key_salt": "RFJtmao25e8ni6NsCdPCjg==",
+    "key_iv": "u4g7uxBDyCHsUmsj"
+  },
+  "bob": {
+    "id": 11,
+    "username": "белка",
+    "login_secret": "7vcmqIOs8aIqFBiiJgHXFZOhHmignFzaSMSTso036UY=",
+    "crypto_public_key": "BBoaflsAQOVsKotPaKeULFDx4XStTswb4Z/yuy2LrW5yg14Dx92/a0HbDSJC7IMnHfZXYE96sMwM/kdSMzqznQQ=",
+    "private_key_wrapped": "W3sqTmDbs7yjv/j5zckovwC540teZN5YKftnsrzOXCtUQ36lmoUDfjWrMAS9ZcNDdTiw9i6pfvP9jIfnozn7I+xXsc7x/viN1yYZCepzm2f+htdToHMnrTEbjfrNLAw7TcjBQHt0vQFrnmUrGT0amq/6tCmXPuJCssj+IWmrPpJsEhr6juMj5ZMN1/Zyl4a5i2cv22Zjk3faog==",
+    "key_salt": "6namUIVvCG++T12zgsylDw==",
+    "key_iv": "/Zyto27/0kyosQaT"
+  },
+  "password": "fixture-only-🐿️",
+  "message": {
+    "id": 1,
+    "conversation_id": 73,
+    "user_id": 2,
+    "username": "alice",
+    "crypto_public_key": "BCVk2SZBRF4TF17rjBwkAvufELYBRMh/J+z5gUdqIbPjTAWi3Gk4KrroWrjAUiR3GytpydMfSB8znuYk+ln2X0k=",
+    "display_name": "Alice",
+    "avatar_emoji": "🐿",
+    "created_at": 1700000000,
+    "payload": {
+      "version": 1,
+      "iv": "I+8NPhz1KCwxN+sK",
+      "ciphertext": "9Xiau2aFJBJmaM2qu3IauRJsP2KXfCWiggz5ynN2+hsaB4Be5+L4KRdKEaY917Nw5EE5SFQ7BRhLkGPa/otRhp3cZefEpiY=",
+      "envelopes": [
+        {
+          "user_id": 2,
+          "iv": "Mh3D0FOj834D7rFG",
+          "wrapped_key": "fN35eGexMZssiG5pyJiune6Q7mxP/naghrgvogF8cHCECgcTwCWPH+I+gK5CaMgs"
+        },
+        {
+          "user_id": 11,
+          "iv": "rFc6YX23AiT2FenO",
+          "wrapped_key": "sVjlzOlH0S8Ahf+dSZw45X6msOf1dbNi0KdedowPFjde8RjRopiQz4VLTXNAxsaE"
+        }
+      ]
+    }
+  },
+  "text": "Здравствуй / 你好 / नमस्ते 🐿",
+  "media": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    2,
+    3,
+    99,
+    164,
+    22,
+    13,
+    107,
+    69,
+    58,
+    217,
+    230,
+    79,
+    78,
+    167,
+    138,
+    243,
+    145,
+    209,
+    65,
+    122,
+    137,
+    13,
+    90,
+    255,
+    32,
+    228,
+    185,
+    191,
+    87,
+    18,
+    247,
+    187,
+    231,
+    214,
+    60,
+    170,
+    152,
+    139,
+    45,
+    85,
+    22
+  ],
+  "mediaText": "relay frame",
+  "fingerprint": "fefe 7254 8b63 9361 0e40 4859 7e33 83d0 2aa4 631e 484f ea3f 39cf 0511 ad29 388d"
+}

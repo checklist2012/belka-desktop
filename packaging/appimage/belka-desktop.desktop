@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Belka
+Comment=Self-hosted messenger and voice chat
+Exec=belka-desktop
+Icon=belka-desktop
+Terminal=false
+Categories=Network;InstantMessaging;
+StartupWMClass=belka-desktop

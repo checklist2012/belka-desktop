@@ -1,0 +1,14 @@
+[package]
+name = "belka-webrtc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+belka-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+webrtc = "0.14"
+opus = "0.3"
+tracing = "0.1"
