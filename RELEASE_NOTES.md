@@ -40,15 +40,16 @@ and Android client.
 - `Belka-x86_64.AppImage` — Linux x86-64 AppImage, verified by smoke tests with
   both the tiny-skia and default wgpu renderers.
 - `Belka-Windows-x86_64.zip` — portable Windows x86-64 binary.
-- `Belka-macOS-arm64.zip` — unsigned macOS `.app` bundle for Apple Silicon.
-- `Belka-macOS-x64.zip` — unsigned macOS `.app` bundle for Intel.
+- `Belka-Windows-x86_64.msi` — per-user Windows installer.
+- `Belka-macos-arm64.zip` — ad-hoc signed macOS `.app` bundle for Apple Silicon.
+- `Belka-macos-x64.zip` — ad-hoc signed macOS `.app` bundle for Intel.
 - `SHA256SUMS` — checksums for the Linux release artifacts.
 - `FEATURE_PARITY.md` — truthful web/Android/Rust feature matrix and remaining
   limitations.
 
-Windows and macOS artifacts are not code-signed yet; Windows ships as a portable
-ZIP rather than an MSI, and macOS app bundles require the usual Gatekeeper
-confirmation until signing is added.
+Windows and macOS artifacts do not yet carry a Developer ID / Authenticode
+certificate; the macOS bundles are ad-hoc signed, and Gatekeeper or SmartScreen
+confirmation may be required until release signing credentials are configured.
 
 ## Verification
 

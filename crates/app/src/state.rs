@@ -2286,7 +2286,7 @@ impl App {
         if text.len() > belka_protocol::MAX_CIPHERTEXT - 16
             || text.chars().count() > self.message_limit
         {
-            self.status = "Message is too long".into();
+            self.status = self.language.get("Message is too long").into();
             return Task::none();
         }
         self.last_send = Some(Instant::now());
@@ -3397,8 +3397,8 @@ impl App {
             Update::Event(Event::VoiceError(value)) => {
                 let message = value["message"]
                     .as_str()
-                    .unwrap_or("Could not connect to voice")
-                    .to_owned();
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| self.language.get("Could not connect to voice").to_owned());
                 let room = value["conversation_id"].as_i64();
                 if self
                     .call

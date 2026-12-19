@@ -87,13 +87,13 @@ documented platform or library limitation; **No** — not implemented.
 | OS keyring sessions and secrets | Browser storage | Keystore | Yes |
 | Native rendering without WebView | n/a | Yes | Yes |
 | Linux AppImage with yggstack | n/a | APK | Yes |
-| Windows and macOS native release artifacts | n/a | No | Yes (unsigned binaries/app bundle; no MSI installer yet) |
+| Windows and macOS native release artifacts | n/a | No | Yes (portable ZIP + MSI, ad-hoc signed `.app` bundles; no Developer ID/Authenticode signing yet) |
 
 ## Known limitations and future milestones
 
-- Windows packaging produces a portable ZIP; an MSI installer and code signing
-  are not included yet.
-- macOS packaging produces an unsigned `.app` ZIP; Developer ID signing and
+- Windows packaging produces a portable ZIP and an MSI installer; Authenticode
+  release signing is not included yet.
+- macOS packaging produces ad-hoc signed `.app` ZIPs; Developer ID signing and
   notarization are not included yet.
 - Screen audio capture uses a system monitor/loopback input device exposed by
   the OS audio stack (for example a PipeWire/ALSA monitor source). Systems that

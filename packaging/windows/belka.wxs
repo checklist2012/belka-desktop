@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product
+    Id="*"
+    Name="Belka Desktop"
+    Language="1033"
+    Version="0.3.0"
+    Manufacturer="Belka"
+    UpgradeCode="6E5B8E6F-2D0C-4B4E-9D6A-2A7D5B4C9F11">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Belka Desktop is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="INSTALLFOLDER" Name="Belka Desktop">
+          <Component Id="MainExecutable" Guid="A1E6B3C2-7C4D-4F0E-8A95-3B2C1D0E9F22">
+            <File
+              Id="BelkaDesktopExe"
+              Name="belka-desktop.exe"
+              Source="target\x86_64-pc-windows-msvc\release\belka-desktop.exe"
+              KeyPath="yes" />
+          </Component>
+        </Directory>
+      </Directory>
+    </Directory>
+    <Feature Id="ProductFeature" Title="Belka Desktop" Level="1">
+      <ComponentRef Id="MainExecutable" />
+    </Feature>
+  </Product>
+</Wix>

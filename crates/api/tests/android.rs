@@ -72,11 +72,15 @@ fn android_reference_message_and_screen_audio_contract() {
     assert_eq!(frame.len(), 21 + screen_audio.len() + 16);
     assert_eq!(&frame[..8], &session.id.to_be_bytes());
     assert_eq!(frame[8], 3);
+    // The relay rewrites the first 8 bytes from the target id to the sender id
+    // before forwarding the frame to the recipient.
+    let mut forwarded = frame;
+    forwarded[..8].copy_from_slice(&fixture.message.sender.user_id.to_be_bytes());
     let (from, kind, payload) = open_media(
         &pair,
         fixture.message.conversation_id,
         session.id,
-        &frame,
+        &forwarded,
     )
     .unwrap();
     assert_eq!((from, kind), (fixture.message.sender.user_id, 3));
