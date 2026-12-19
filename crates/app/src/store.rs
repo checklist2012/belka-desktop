@@ -115,7 +115,9 @@ impl Store {
                 instance TEXT NOT NULL, local TEXT NOT NULL, remote_id INTEGER NOT NULL,
                 remote TEXT NOT NULL, public_key TEXT NOT NULL,
                 PRIMARY KEY (instance, local, remote_id)
-             );",
+             );
+             DROP TABLE IF EXISTS routes;
+             DROP TABLE IF EXISTS pins;",
         )?;
         Ok(Self(Mutex::new(connection)))
     }

@@ -243,7 +243,7 @@ impl Receiver {
                 continue;
             };
             match state {
-                RTCPeerConnectionState::Connected | RTCPeerConnectionState::Completed => {
+                RTCPeerConnectionState::Connected => {
                     if let Some(peer) = self.peers.get_mut(&id) {
                         peer.unhealthy_since = None;
                         peer.offer_sent = None;

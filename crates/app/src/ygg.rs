@@ -28,6 +28,8 @@ pub async fn connect(
             .map(|api| (api, None))
             .ok_or_else(|| "No configured SOCKS5 route reached this instance".into());
     }
+    // 1. An existing system node may expose a TUN route (direct TLS), or a
+    // local SOCKS5 listener. Probe both before starting a bundled process.
     let direct = Api::new(endpoint, Network::Ygg, "", ca).map_err(|e| e.to_string())?;
     if matches!(
         time::timeout(Duration::from_secs(5), direct.get::<Value>("/stats")).await,
@@ -35,22 +37,43 @@ pub async fn connect(
     ) {
         return Ok((direct, None));
     }
+    let system_listeners = {
+        let mut listeners = Vec::new();
+        for key in ["BELKA_SYSTEM_SOCKS", "YGGDRASIL_SOCKS"] {
+            if let Ok(value) = std::env::var(key) {
+                if !value.trim().is_empty() {
+                    listeners.push(value.trim().to_owned());
+                }
+            }
+        }
+        listeners.push("127.0.0.1:1080".to_owned());
+        listeners
+    };
+    for listener in system_listeners {
+        let Ok(api) = Api::new(endpoint, Network::Ygg, &listener, ca) else {
+            continue;
+        };
+        if matches!(
+            time::timeout(Duration::from_secs(4), api.get::<Value>("/stats")).await,
+            Ok(Ok(_))
+        ) {
+            return Ok((api, None));
+        }
+    }
     let end = Instant::now() + Duration::from_secs(180);
     let mut peers: Vec<String> =
         serde_json::from_str(PEERS).map_err(|_| "Could not read the bundled peer list")?;
     let key = tokio::task::spawn_blocking(load_key)
         .await
-        .map_err(|_| "Could not load the Yggdrasil identity")?;
+        .map_err(|_| "Could not load the Yggdrasil identity".to_owned())??;
     let mut config = new_config().await?;
     if let Some(key) = &key {
         config["PrivateKey"] = json!(key.as_str());
-    } else if let Some(key) = config["PrivateKey"].as_str() {
-        let key = Zeroizing::new(key.to_owned());
-        tokio::task::spawn_blocking(move || {
-            if let Ok(entry) = keyring::Entry::new("Belka Desktop", "yggstack-identity") {
-                let _ = entry.set_password(&key);
-            }
-        });
+    } else if let Some(generated) = config["PrivateKey"].as_str() {
+        let generated = Zeroizing::new(generated.to_owned());
+        tokio::task::spawn_blocking(move || store_key(generated.as_str()))
+            .await
+            .map_err(|_| "Could not save the Yggdrasil identity".to_owned())??;
     }
     config["IfMTU"] = json!(65535);
     config["NodeInfoPrivacy"] = json!(true);
@@ -97,7 +120,6 @@ fn proxies(list: &str) -> impl Iterator<Item = &str> {
     list.split(',')
         .map(str::trim)
         .filter(|entry| !entry.is_empty())
-        .take(4)
 }
 
 pub async fn alternate(
@@ -126,9 +148,24 @@ pub async fn alternate(
     None
 }
 
-fn load_key() -> Option<Zeroizing<String>> {
-    let entry = keyring::Entry::new("Belka Desktop", "yggstack-identity").ok()?;
-    entry.get_password().ok().map(Zeroizing::new)
+fn load_key() -> Result<Option<Zeroizing<String>>, String> {
+    let entry = keyring::Entry::new("Belka Desktop", "yggstack-identity")
+        .map_err(|error| format!("Could not open the Yggdrasil identity in the keyring: {error}"))?;
+    match entry.get_password() {
+        Ok(password) => Ok(Some(Zeroizing::new(password))),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(error) => Err(format!(
+            "Could not read the Yggdrasil identity from the keyring: {error}"
+        )),
+    }
+}
+
+fn store_key(key: &str) -> Result<(), String> {
+    let entry = keyring::Entry::new("Belka Desktop", "yggstack-identity")
+        .map_err(|error| format!("Could not open the Yggdrasil identity in the keyring: {error}"))?;
+    entry
+        .set_password(key)
+        .map_err(|error| format!("Could not save the Yggdrasil identity in the keyring: {error}"))
 }
 
 fn binary() -> std::ffi::OsString {

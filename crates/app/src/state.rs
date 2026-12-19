@@ -1373,7 +1373,7 @@ impl App {
             }
             Ui::Confirm(action) => self.dialog = Some(Dialog::Confirm(action)),
             Ui::OpenDialog(dialog) => {
-                if matches!(dialog, Dialog::DeleteAccount) {
+                if matches!(&dialog, Dialog::DeleteAccount) {
                     self.delete_password = Zeroizing::default();
                     self.delete_totp = Zeroizing::default();
                 }
