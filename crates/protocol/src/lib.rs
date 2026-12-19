@@ -320,6 +320,8 @@ pub struct Member {
     #[serde(default)]
     pub role: String,
     #[serde(default)]
+    pub role_id: Option<i64>,
+    #[serde(default)]
     pub role_name: Option<String>,
     #[serde(default)]
     pub role_color: Option<String>,

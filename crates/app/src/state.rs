@@ -285,6 +285,8 @@ pub enum Field {
     PatchTitle,
     PatchBody,
     DonationUrl,
+    RoleName,
+    RoleColor,
 }
 
 #[derive(Clone)]
@@ -327,6 +329,9 @@ pub enum Action {
     DonationSave(String),
     OpenLink(String),
     AdminDeleteUser(i64),
+    CreateRole(i64, String),
+    DeleteRole(i64, i64),
+    AssignRole(i64, i64, Option<i64>),
 }
 
 #[derive(Clone, Copy)]
@@ -454,6 +459,7 @@ pub enum Ui {
     InviteCreated(u64, i64, Result<belka_protocol::InvitePreview, String>),
     PreviewLoaded(String, Result<belka_protocol::InvitePreview, String>),
     ReactionsLoaded(u64, i64, i64, Result<Vec<belka_protocol::Reaction>, String>),
+    Roles(u64, i64, Result<Vec<belka_protocol::ServerRole>, String>),
     WorkshopInfoLoaded(u64, Result<belka_protocol::AndroidUpdateInfo, String>),
     Copy(String),
     Noop,
@@ -569,6 +575,9 @@ pub struct App {
     pub patch_body: String,
     pub donation_url: String,
     pub android_update: Option<belka_protocol::AndroidUpdateInfo>,
+    pub roles: Vec<belka_protocol::ServerRole>,
+    pub role_name: String,
+    pub role_color: String,
     store: Option<Arc<Store>>,
     generation: u64,
     socket_generation: u64,
@@ -739,6 +748,9 @@ impl App {
             patch_body: String::new(),
             donation_url: String::new(),
             android_update: None,
+            roles: Vec::new(),
+            role_name: String::new(),
+            role_color: String::new(),
             mute_until: None,
             store,
             generation: 0,
@@ -863,6 +875,8 @@ impl App {
                 Field::PatchTitle => self.patch_title = value,
                 Field::PatchBody => self.patch_body = value,
                 Field::DonationUrl => self.donation_url = value,
+                Field::RoleName => self.role_name = value,
+                Field::RoleColor => self.role_color = value,
             },
             Ui::Authenticate(register) => return self.authenticate(register),
             Ui::Remember(enabled) => {
@@ -994,13 +1008,17 @@ impl App {
             Ui::Home => {
                 self.server = None;
                 self.channels.clear();
+                self.roles.clear();
                 self.clear_chat();
             }
             Ui::Server(id) => {
                 self.server = Some(id);
                 self.channels.clear();
+                self.roles.clear();
+                self.role_name.clear();
+                self.role_color.clear();
                 self.clear_chat();
-                return self.load_channels(id);
+                return Task::batch([self.load_channels(id), self.load_roles(id)]);
             }
             Ui::Channels(gen, id, result) if gen == self.generation && self.server == Some(id) => {
                 match result {
@@ -1162,6 +1180,7 @@ impl App {
                         let mut tasks = vec![self.refresh(), self.directory()];
                         if let Some(id) = self.server {
                             tasks.push(self.load_channels(id));
+                            tasks.push(self.load_roles(id));
                         }
                         match self.dialog {
                             Some(Dialog::PatchNotes) => tasks.push(self.load_patch_notes()),
@@ -1637,6 +1656,14 @@ impl App {
                     }
                 }
             }
+            Ui::Roles(gen, server, result)
+                if gen == self.generation && self.server == Some(server) =>
+            {
+                match result {
+                    Ok(roles) => self.roles = roles,
+                    Err(e) => self.status = e,
+                }
+            }
             Ui::WorkshopInfoLoaded(gen, result) if gen == self.generation => match result {
                 Ok(info) => self.android_update = Some(info),
                 Err(e) => self.status = e,
@@ -1983,6 +2010,10 @@ impl App {
         self.bio.clear();
         self.dm_policy = "all".into();
         self.watch = None;
+        self.roles.clear();
+        self.role_name.clear();
+        self.role_color.clear();
+        self.android_update = None;
     }
 
     fn refresh(&mut self) -> Task<Ui> {
@@ -2026,6 +2057,22 @@ impl App {
                 })
             },
             move |lists| Ui::Lists(gen, lists),
+        )
+    }
+
+    fn load_roles(&self, id: i64) -> Task<Ui> {
+        let Some(online) = &self.online else {
+            return Task::none();
+        };
+        let api = online.api.clone();
+        let gen = self.generation;
+        Task::perform(
+            async move {
+                api.get::<Vec<belka_protocol::ServerRole>>(&format!("/servers/{id}/roles"))
+                    .await
+                    .map_err(error)
+            },
+            move |value| Ui::Roles(gen, id, value),
         )
     }
 
@@ -2088,6 +2135,7 @@ impl App {
         let Some(online) = self.online.clone() else {
             return Task::none();
         };
+        let server_id = self.server;
         let mut path = format!("/conversations/{id}/messages");
         if older {
             if self.loading {
@@ -2107,6 +2155,11 @@ impl App {
                     tokio::join!(online.api.get::<Vec<Message>>(&path), async {
                         if older {
                             Ok(Vec::new())
+                        } else if let Some(server) = server_id {
+                            online
+                                .api
+                                .get(&format!("/servers/{server}/members"))
+                                .await
                         } else {
                             online
                                 .api
@@ -2351,6 +2404,8 @@ impl App {
         let badge_note = self.badge_note.trim().to_owned();
         let bio = self.bio.trim().to_owned();
         let dm_policy = self.dm_policy.clone();
+        let role_name = self.role_name.trim().to_owned();
+        let role_color = self.role_color.trim().to_owned();
         let patch_version = self.patch_version.trim().to_owned();
         let patch_title = self.patch_title.trim().to_owned();
         let patch_body = self.patch_body.trim().to_owned();
@@ -2384,6 +2439,9 @@ impl App {
             Action::ResetPin(_) => Some("Key pin reset"),
             Action::Nickname => Some("Nickname updated"),
             Action::AdminDeleteUser(_) => Some("Account deleted"),
+            Action::CreateRole(_, _) => Some("Role created"),
+            Action::DeleteRole(_, _) => Some("Role deleted"),
+            Action::AssignRole(_, _, _) => Some("Role updated"),
             _ => None,
         };
         Task::perform(
@@ -2473,6 +2531,24 @@ impl App {
                         .map(|_| None),
                     Action::AdminDeleteUser(id) => api
                         .delete(&format!("/admin/users/{id}"))
+                        .await
+                        .map(|_| None),
+                    Action::CreateRole(server, _name) => api
+                        .post(
+                            &format!("/servers/{server}/roles"),
+                            &json!({ "name": role_name, "color": role_color }),
+                        )
+                        .await
+                        .map(|_| None),
+                    Action::DeleteRole(server, role_id) => api
+                        .delete(&format!("/servers/{server}/roles/{role_id}"))
+                        .await
+                        .map(|_| None),
+                    Action::AssignRole(server, user_id, role_id) => api
+                        .post(
+                            &format!("/servers/{server}/members/{user_id}/role"),
+                            &json!({ "role_id": role_id }),
+                        )
                         .await
                         .map(|_| None),
                     Action::Reaction(id, emoji) => match room {
@@ -2754,11 +2830,15 @@ impl App {
                     }
                 }
                 if let Some(room) = self.room() {
-                    return Task::batch([
+                    let mut tasks = vec![
                         self.refresh(),
                         self.directory(),
                         self.load_chat(room, false),
-                    ]);
+                    ];
+                    if let Some(server) = self.server {
+                        tasks.push(self.load_roles(server));
+                    }
+                    return Task::batch(tasks);
                 }
                 return Task::batch([self.refresh(), self.directory()]);
             }

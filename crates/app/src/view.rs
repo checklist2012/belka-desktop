@@ -1064,6 +1064,42 @@ fn sidebar(app: &App) -> Element<'_, Ui> {
         if app.channels.is_empty() {
             items = items.push(label(app, "Channels"));
         }
+        if server.permissions.manage_roles {
+            items = items.push(label(app, "Roles"));
+            for role in &app.roles {
+                let color = role
+                    .color
+                    .as_deref()
+                    .and_then(hex_color)
+                    .unwrap_or(c.text);
+                items = items.push(
+                    row![
+                        text(role.name.clone()).size(13).color(color),
+                        horizontal_space(),
+                        action(
+                            app,
+                            "Delete",
+                            Ui::Confirm(Action::DeleteRole(server.id, role.id)),
+                            ButtonKind::Plain,
+                        ),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                );
+            }
+            items = items
+                .push(input(app, "Role name", &app.role_name, Field::RoleName))
+                .push(input(app, "#rrggbb or empty", &app.role_color, Field::RoleColor))
+                .push(action(
+                    app,
+                    "Create role",
+                    Ui::Run(Action::CreateRole(
+                        server.id,
+                        app.role_name.trim().to_owned(),
+                    )),
+                    ButtonKind::Plain,
+                ));
+        }
     } else {
         items = items
             .push(input(app, "Name", &app.name, Field::Name))
@@ -1910,11 +1946,113 @@ fn roster(app: &App) -> Element<'_, Ui> {
         .padding([5, 7])
         .on_press(Ui::Profile(member.user_id))
         .style(button_style(c, ButtonKind::Plain));
-        members = members.push(
+        let server = app
+            .server
+            .and_then(|id| app.lists.servers.iter().find(|server| server.id == id));
+        let mut member_row = column![
             row![dot(app, status), member_button]
                 .spacing(6)
-                .align_y(Alignment::Center),
-        );
+                .align_y(Alignment::Center)
+        ]
+        .spacing(4);
+        if let Some(server) = server {
+            if app.mine() != Some(member.user_id) {
+                let banned = member.role == "banned";
+                let show_controls = if banned {
+                    server.permissions.ban
+                } else {
+                    server.permissions.manage_roles
+                        || server.permissions.kick
+                        || server.permissions.ban
+                };
+                let mut controls = row![].spacing(4);
+                if !show_controls {
+                    // Nothing this role may do to that member.
+                } else if banned {
+                    if server.permissions.ban {
+                        controls = controls.push(label_action(
+                            app,
+                            t.get("Unban").to_owned(),
+                            Ui::Confirm(Action::KickMember(
+                                server.id,
+                                member.user_id,
+                                "unban",
+                            )),
+                            ButtonKind::Plain,
+                        ));
+                    }
+                } else {
+                    if server.permissions.manage_roles {
+                        controls = controls.push(chip(
+                            app,
+                            t.get("No role").to_owned(),
+                            Ui::Run(Action::AssignRole(server.id, member.user_id, None)),
+                            member.role_id.is_none(),
+                        ));
+                        for role in &app.roles {
+                            controls = controls.push(chip(
+                                app,
+                                role.name.clone(),
+                                Ui::Run(Action::AssignRole(
+                                    server.id,
+                                    member.user_id,
+                                    Some(role.id),
+                                )),
+                                member.role_id == Some(role.id),
+                            ));
+                        }
+                        controls = controls.push(label_action(
+                            app,
+                            t.get("Promote").to_owned(),
+                            Ui::Run(Action::KickMember(
+                                server.id,
+                                member.user_id,
+                                "promote",
+                            )),
+                            ButtonKind::Plain,
+                        ));
+                        controls = controls.push(label_action(
+                            app,
+                            t.get("Demote").to_owned(),
+                            Ui::Run(Action::KickMember(
+                                server.id,
+                                member.user_id,
+                                "demote",
+                            )),
+                            ButtonKind::Plain,
+                        ));
+                    }
+                    if server.permissions.kick {
+                        controls = controls.push(label_action(
+                            app,
+                            t.get("Kick").to_owned(),
+                            Ui::Confirm(Action::KickMember(
+                                server.id,
+                                member.user_id,
+                                "kick",
+                            )),
+                            ButtonKind::Plain,
+                        ));
+                    }
+                    if server.permissions.ban {
+                        controls = controls.push(label_action(
+                            app,
+                            t.get("Ban").to_owned(),
+                            Ui::Confirm(Action::KickMember(
+                                server.id,
+                                member.user_id,
+                                "ban",
+                            )),
+                            ButtonKind::Plain,
+                        ));
+                    }
+                }
+                if show_controls {
+                    member_row = member_row.push(controls.wrap());
+                }
+            }
+        }
+        members = members.push(member_row);
     }
     container(scrollable(members))
         .width(225)
@@ -3212,6 +3350,9 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
                 Action::DeleteConversation(_) => ("Delete this conversation?", "Delete"),
                 Action::OpenLink(_) => ("Open this link in your browser?", "Open"),
                 Action::AdminDeleteUser(_) => ("Delete this account?", "Delete account"),
+                Action::KickMember(_, _, "kick") => ("Kick this member from the server?", "Kick"),
+                Action::KickMember(_, _, "ban") => ("Ban this member from the server?", "Ban"),
+                Action::KickMember(_, _, "unban") => ("Unban this member?", "Unban"),
                 _ => ("Delete this message?", "Delete"),
             };
             let mut body = column![text(t.get(prompt)).size(17)].spacing(10);
