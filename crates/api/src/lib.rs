@@ -1,4 +1,9 @@
-use std::{io::Cursor, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    io::Cursor,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use belka_crypto::{Pins, Session};
 use belka_protocol::{
@@ -6,7 +11,10 @@ use belka_protocol::{
     WrappedIdentity,
 };
 use futures_util::{SinkExt, StreamExt};
-use reqwest::{Client, Method, StatusCode, Url, header::HeaderMap};
+use reqwest::{
+    Client, Method, StatusCode, Url,
+    header::{COOKIE, HeaderMap, SET_COOKIE},
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::{net::TcpStream, sync::mpsc, time};
@@ -67,6 +75,53 @@ pub enum Error {
     Worker,
 }
 
+#[derive(Default)]
+struct Jar(Mutex<HashMap<String, String>>);
+
+impl Jar {
+    fn store_from(&self, headers: &HeaderMap) {
+        let Ok(mut jar) = self.0.lock() else {
+            return;
+        };
+        for value in headers.get_all(SET_COOKIE) {
+            let Ok(text) = value.to_str() else { continue };
+            let Some(pair) = text.split(';').next() else {
+                continue;
+            };
+            let Some((name, value)) = pair.split_once('=') else {
+                continue;
+            };
+            let (name, value) = (name.trim(), value.trim());
+            if name.is_empty() {
+                continue;
+            }
+            if value.is_empty() {
+                jar.remove(name);
+            } else {
+                jar.insert(name.to_owned(), value.to_owned());
+            }
+        }
+    }
+
+    fn set(&self, name: &str, value: &str) {
+        if let Ok(mut jar) = self.0.lock() {
+            jar.insert(name.to_owned(), value.to_owned());
+        }
+    }
+
+    fn header(&self) -> Option<HeaderValue> {
+        let jar = self.0.lock().ok()?;
+        let mut parts: Vec<_> = jar
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect();
+        parts.sort();
+        (!parts.is_empty())
+            .then(|| HeaderValue::from_str(&parts.join("; ")).ok())
+            .flatten()
+    }
+}
+
 #[derive(Clone)]
 pub struct Api {
     origin: Url,
@@ -74,6 +129,7 @@ pub struct Api {
     proxy: Option<(String, u16)>,
     tls: Arc<rustls::ClientConfig>,
     token: Option<Arc<Zeroizing<String>>>,
+    jar: Arc<Jar>,
     timeout: Duration,
 }
 
@@ -153,6 +209,7 @@ impl Api {
             proxy,
             tls: Arc::new(tls),
             token: None,
+            jar: Arc::new(Jar::default()),
             timeout,
         })
     }
@@ -170,10 +227,15 @@ impl Api {
             return Err(Error::Endpoint);
         }
         transport.token = self.token.clone();
+        transport.jar = self.jar.clone();
+        if let Some(token) = &self.token {
+            transport.jar.set("belka_session", token.as_str());
+        }
         Ok(transport)
     }
 
     pub fn with_token(mut self, token: Zeroizing<String>) -> Self {
+        self.jar.set("belka_session", token.as_str());
         self.token = Some(Arc::new(token));
         self
     }
@@ -223,21 +285,42 @@ impl Api {
     }
 
     fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
-        let request = self.client.request(method, self.endpoint(path));
+        let mut request = self.client.request(method, self.endpoint(path));
+        if let Some(cookie) = self.jar.header() {
+            request = request.header(COOKIE, cookie);
+        }
         match &self.token {
             Some(token) => request.bearer_auth(token.as_str()),
             None => request,
         }
     }
 
+    fn finish(&self, response: reqwest::Response) -> Result<reqwest::Response, Error> {
+        self.jar.store_from(response.headers());
+        check(response)
+    }
+
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
-        Ok(check(self.request(Method::GET, path).send().await?)?
+        Ok(self
+            .finish(self.request(Method::GET, path).send().await?)?
             .json()
             .await?)
     }
 
+    pub async fn get_absolute<T: DeserializeOwned>(&self, url: &str) -> Result<T, Error> {
+        let response = time::timeout(
+            Duration::from_secs(8),
+            self.client.get(url).send(),
+        )
+        .await
+        .map_err(|_| Error::Socket)??;
+        self.jar.store_from(response.headers());
+        Ok(check(response)?.json().await?)
+    }
+
     pub async fn get_bytes(&self, path: &str) -> Result<Vec<u8>, Error> {
-        Ok(check(self.request(Method::GET, path).send().await?)?
+        Ok(self
+            .finish(self.request(Method::GET, path).send().await?)?
             .bytes()
             .await?
             .to_vec())
@@ -248,7 +331,22 @@ impl Api {
         path: &str,
         body: &T,
     ) -> Result<reqwest::Response, Error> {
-        check(self.request(Method::POST, path).json(body).send().await?)
+        let response = self.request(Method::POST, path).json(body).send().await?;
+        self.finish(response)
+    }
+
+    pub async fn delete_body<T: Serialize + ?Sized>(
+        &self,
+        path: &str,
+        body: &T,
+    ) -> Result<(), Error> {
+        let response = self
+            .request(Method::DELETE, path)
+            .json(body)
+            .send()
+            .await?;
+        self.finish(response)?;
+        Ok(())
     }
 
     pub async fn upload(
@@ -257,17 +355,18 @@ impl Api {
         headers: HeaderMap,
         bytes: Vec<u8>,
     ) -> Result<reqwest::Response, Error> {
-        check(
-            self.request(Method::POST, path)
-                .headers(headers)
-                .body(bytes)
-                .send()
-                .await?,
-        )
+        let response = self
+            .request(Method::POST, path)
+            .headers(headers)
+            .body(bytes)
+            .send()
+            .await?;
+        self.finish(response)
     }
 
     pub async fn delete(&self, path: &str) -> Result<(), Error> {
-        check(self.request(Method::DELETE, path).send().await?)?;
+        let response = self.request(Method::DELETE, path).send().await?;
+        self.finish(response)?;
         Ok(())
     }
 
@@ -430,7 +529,10 @@ impl Api {
             .as_str()
             .into_client_request()
             .map_err(|_| Error::Endpoint)?;
-        if let Some(token) = &self.token {
+        if let Some(mut cookie) = self.jar.header() {
+            cookie.set_sensitive(true);
+            request.headers_mut().insert("cookie", cookie);
+        } else if let Some(token) = &self.token {
             let mut cookie = HeaderValue::from_str(&format!("belka_session={}", token.as_str()))
                 .map_err(|_| Error::Unauthorized)?;
             cookie.set_sensitive(true);
@@ -522,7 +624,7 @@ pub enum Update {
 
 pub async fn control(
     api: Api,
-    mut commands: mpsc::Receiver<Command>,
+    mut commands: mpsc::UnboundedReceiver<Command>,
     updates: mpsc::Sender<Update>,
 ) {
     let mut failures = 0u64;
@@ -606,29 +708,18 @@ pub async fn control(
 }
 
 pub async fn discover(api: &Api) -> Vec<belka_protocol::Instances> {
-    let client = Client::builder().timeout(Duration::from_secs(8)).build();
-    let fetch = |repo| {
-        let client = client.as_ref().ok().cloned();
-        async move {
-            client?
-                .get(format!(
-                    "https://raw.githubusercontent.com/checklist2012/{repo}/main/instances.json"
-                ))
-                .send()
-                .await
-                .ok()?
-                .error_for_status()
-                .ok()?
-                .json::<belka_protocol::Instances>()
-                .await
-                .ok()
-        }
+    let fetch = |repo: &'static str| async move {
+        api.get_absolute::<belka_protocol::Instances>(&format!(
+            "https://raw.githubusercontent.com/checklist2012/{repo}/main/instances.json"
+        ))
+        .await
+        .ok()
     };
     let (android, ygg, clear, current) = tokio::join!(
         fetch("belka-android"),
         fetch("belka-yggdrasil"),
         fetch("belka-clearnet"),
-        api.get("/instances.json")
+        api.get::<belka_protocol::Instances>("/instances.json")
     );
     [android, ygg, clear, current.ok()]
         .into_iter()

@@ -64,6 +64,22 @@ pub struct Account {
     pub identity: WrappedIdentity,
 }
 
+#[derive(Clone, Default, Deserialize, Serialize)]
+pub struct SharedServer {
+    #[serde(default)]
+    pub id: i64,
+    #[serde(default)]
+    pub name: String,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+pub struct ProfileRole {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
 #[derive(Clone, Deserialize)]
 pub struct Profile {
     pub id: i64,
@@ -82,6 +98,22 @@ pub struct Profile {
     pub totp_enabled: bool,
     #[serde(default)]
     pub presence_status: String,
+    #[serde(default)]
+    pub badge: Option<String>,
+    #[serde(default)]
+    pub badge_url: String,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub blocked_by_me: bool,
+    #[serde(default)]
+    pub viewer_is_admin: bool,
+    #[serde(default)]
+    pub role: Option<ProfileRole>,
+    #[serde(default)]
+    pub shared_servers: Vec<SharedServer>,
+    #[serde(default)]
+    pub dm_policy: String,
 }
 
 #[derive(Clone, Deserialize)]
@@ -118,6 +150,12 @@ pub struct Message {
     pub created_at: i64,
     #[serde(default)]
     pub reactions: Vec<Reaction>,
+    /// Role color of the sender in the current server context (optional).
+    #[serde(default)]
+    pub role_color: Option<String>,
+    /// Badge list joined with '+' (optional).
+    #[serde(default)]
+    pub badge: Option<String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -172,28 +210,70 @@ pub struct VoiceRoster {
     pub media_ticket: String,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub struct VoiceUser {
+    #[serde(default)]
     pub user_id: i64,
     #[serde(default)]
     pub username: String,
     #[serde(default)]
     pub display_name: String,
+    #[serde(default)]
+    pub avatar_emoji: String,
+    #[serde(default)]
+    pub badge: Option<String>,
+    #[serde(default)]
+    pub admin_muted: bool,
+    #[serde(default)]
+    pub self_muted: bool,
+    #[serde(default)]
+    pub deafened: bool,
+    #[serde(default)]
+    pub speaking: bool,
+    #[serde(default)]
+    pub reconnecting: bool,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
+pub struct VoicePresence {
+    #[serde(default)]
+    pub conversation_id: i64,
+    #[serde(default)]
+    pub members: Vec<VoiceUser>,
+}
+
+#[derive(Clone, Default, Deserialize)]
 pub struct CallEvent {
     #[serde(default)]
     pub conversation_id: i64,
-    #[serde(alias = "id")]
+    #[serde(default, alias = "id")]
     pub invite_id: Option<i64>,
+    #[serde(default)]
     pub server_id: Option<i64>,
+    #[serde(default)]
     pub voice_conversation_id: Option<i64>,
+    #[serde(default)]
     pub inviter_name: Option<String>,
+    #[serde(default)]
     pub channel_name: Option<String>,
+    #[serde(default)]
     pub caller_name: Option<String>,
+    #[serde(default)]
+    pub caller_id: Option<i64>,
+    #[serde(default)]
     pub title: Option<String>,
+    #[serde(default)]
     pub message: Option<String>,
+    #[serde(default)]
+    pub group: bool,
+    #[serde(default)]
+    pub previous_id: Option<i64>,
+    #[serde(default)]
+    pub from_user: Option<i64>,
+    #[serde(default)]
+    pub user_id: Option<i64>,
+    #[serde(default)]
+    pub action: Option<String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -208,6 +288,16 @@ pub struct Server {
 pub struct ServerPermissions {
     #[serde(default)]
     pub manage_channels: bool,
+    #[serde(default)]
+    pub manage_roles: bool,
+    #[serde(default)]
+    pub invite: bool,
+    #[serde(default)]
+    pub manage_server: bool,
+    #[serde(default)]
+    pub kick: bool,
+    #[serde(default)]
+    pub ban: bool,
 }
 
 #[derive(Clone, Deserialize)]
@@ -217,12 +307,30 @@ pub struct Channel {
     pub kind: String,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub struct Member {
+    #[serde(default)]
     pub user_id: i64,
+    #[serde(default)]
     pub username: String,
+    #[serde(default)]
     pub display_name: String,
+    #[serde(default)]
     pub avatar_emoji: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub role_name: Option<String>,
+    #[serde(default)]
+    pub role_color: Option<String>,
+    #[serde(default)]
+    pub rank: i64,
+    #[serde(default)]
+    pub badge: Option<String>,
+    #[serde(default)]
+    pub presence_status: String,
+    #[serde(default)]
+    pub online: bool,
 }
 
 #[derive(Clone, Deserialize)]
@@ -232,16 +340,24 @@ pub struct Friend {
     pub display_name: String,
     pub avatar_emoji: String,
     pub presence_status: String,
+    #[serde(default)]
+    pub online: bool,
 }
 
 #[derive(Clone, Deserialize)]
 pub struct Invitation {
-    #[serde(alias = "invite_id")]
+    #[serde(default, alias = "invite_id")]
     pub id: i64,
     #[serde(default, alias = "name", alias = "conversation_name")]
     pub display_name: String,
     #[serde(default)]
     pub inviter_name: String,
+    #[serde(default)]
+    pub server_id: Option<i64>,
+    #[serde(default)]
+    pub server_name: Option<String>,
+    #[serde(default)]
+    pub channel_name: Option<String>,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -251,6 +367,28 @@ pub struct RtcConfig {
     pub media_transport: Option<String>,
     #[serde(default)]
     pub ice_servers: Vec<IceServer>,
+    #[serde(default)]
+    pub voice_capacity: Option<u64>,
+    #[serde(default)]
+    pub weekly_history: Option<bool>,
+    #[serde(default)]
+    pub group_capacity: Option<u64>,
+    #[serde(default)]
+    pub history_limit: Option<u64>,
+    #[serde(default)]
+    pub text_channels_limit: Option<u64>,
+    #[serde(default)]
+    pub voice_channels_limit: Option<u64>,
+    #[serde(default)]
+    pub auto_update: Option<bool>,
+    #[serde(default)]
+    pub bridge_web_rtc_to_ws: Option<bool>,
+}
+
+impl RtcConfig {
+    pub fn limit(&self) -> usize {
+        self.message_limit.unwrap_or(500)
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -271,17 +409,26 @@ pub enum IceUrls {
 
 #[derive(Clone, Deserialize)]
 pub struct VoiceSignal {
+    #[serde(default)]
     pub conversation_id: i64,
+    #[serde(default)]
     pub from_user: i64,
+    #[serde(default)]
+    pub target_user: Option<i64>,
     pub signal: Value,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub struct UpdateCheck {
+    #[serde(default)]
     pub server_local: String,
+    #[serde(default)]
     pub server_latest: Option<String>,
+    #[serde(default)]
     pub server_update: bool,
+    #[serde(default)]
     pub apk_local: Option<ApkVersion>,
+    #[serde(default)]
     pub apk_latest: Option<ApkVersion>,
     #[serde(default)]
     pub apk_update: bool,
@@ -297,11 +444,6 @@ pub struct ApkVersion {
 }
 
 #[derive(Clone, Deserialize)]
-pub struct ConversationEvent {
-    pub conversation_id: i64,
-}
-
-#[derive(Clone, Deserialize)]
 pub struct Speaking {
     pub conversation_id: i64,
     pub user_id: i64,
@@ -309,8 +451,191 @@ pub struct Speaking {
 }
 
 #[derive(Clone, Deserialize)]
-pub struct UserEvent {
+pub struct VoiceDeleted {
+    #[serde(default)]
+    pub voice_id: Option<i64>,
+    #[serde(default)]
+    pub message_id: Option<i64>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct ConversationEvent {
+    #[serde(default)]
+    pub conversation_id: i64,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct MessageEvent {
+    #[serde(default)]
+    pub conversation_id: i64,
+    #[serde(default)]
+    pub message_id: Option<i64>,
+    #[serde(default)]
+    pub voice_id: Option<i64>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct HistoryResetEvent {
+    #[serde(default)]
+    pub conversation_id: Option<i64>,
+    #[serde(default)]
+    pub first_id: i64,
+    #[serde(default)]
+    pub weekly: bool,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct MessageMutedEvent {
+    #[serde(default)]
+    pub seconds: u64,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct NicknameChangedEvent {
+    #[serde(default)]
     pub user_id: i64,
+    #[serde(default)]
+    pub nickname: String,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct AccountDeletedEvent {
+    #[serde(default)]
+    pub user_id: i64,
+    #[serde(default)]
+    pub conversation_ids: Vec<i64>,
+    #[serde(default)]
+    pub server_ids: Vec<i64>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct VoiceReplacedEvent {
+    #[serde(default)]
+    pub conversation_id: i64,
+    #[serde(default)]
+    pub socket_id: Option<u64>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct VoiceUserEvent {
+    #[serde(default)]
+    pub conversation_id: i64,
+    #[serde(default)]
+    pub user_id: i64,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct VoiceReactionEvent {
+    #[serde(default)]
+    pub conversation_id: i64,
+    #[serde(default)]
+    pub from_user: i64,
+    #[serde(default)]
+    pub emoji: String,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub kind: String,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct AdminGrantedEvent {
+    #[serde(default)]
+    pub user_id: i64,
+    #[serde(default)]
+    pub username: String,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct BadgeReviewedEvent {
+    #[serde(default)]
+    pub approved: bool,
+    #[serde(default)]
+    pub kind: String,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct BadgeChangedEvent {
+    #[serde(default)]
+    pub user_id: i64,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub badge: Option<String>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct RoomsEvent {
+    #[serde(default)]
+    pub server_id: Option<i64>,
+    #[serde(default)]
+    pub id: Option<i64>,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+pub struct PatchNote {
+    #[serde(default)]
+    pub id: i64,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct PublicServer {
+    #[serde(default)]
+    pub id: i64,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub owner_id: i64,
+    #[serde(default)]
+    pub owner_name: String,
+    #[serde(default)]
+    pub member_count: i64,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub joined: bool,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct InvitePreview {
+    #[serde(default)]
+    pub code: String,
+    #[serde(default)]
+    pub server_id: i64,
+    #[serde(default)]
+    pub server_name: String,
+    #[serde(default)]
+    pub member_count: i64,
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+    #[serde(default)]
+    pub uses_left: Option<i64>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct DonationInfo {
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub links: Option<Value>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct ServerRole {
+    #[serde(default)]
+    pub id: i64,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub rank: i64,
 }
 
 #[derive(Clone, Deserialize)]
@@ -320,33 +645,34 @@ pub enum Event {
     Presence(Presence),
     SessionsChanged(Value),
     SessionRevoked(Value),
-    AccountDeleted(UserEvent),
-    NicknameChanged(UserEvent),
-    MessageReactions(ConversationEvent),
-    MessageDeleted(ConversationEvent),
-    HistoryReset(Value),
-    MessageMuted(Value),
-    VoiceDeleted(Value),
+    AccountDeleted(AccountDeletedEvent),
+    NicknameChanged(NicknameChangedEvent),
+    MessageReactions(MessageEvent),
+    MessageDeleted(MessageEvent),
+    HistoryReset(HistoryResetEvent),
+    MessageMuted(MessageMutedEvent),
+    VoiceDeleted(VoiceDeleted),
     FriendRequest(Value),
     FriendAccepted(Value),
     FriendDeclined(Value),
     FriendRemoved(Value),
     RoomInvite(Value),
     ConversationCreated(Value),
-    ConversationDeleted(Value),
+    ConversationDeleted(MessageEvent),
     ServerRosterChanged(Value),
     MemberRoleChanged(Value),
     ServerMembershipChanged(Value),
     ChannelCreated(Value),
-    ChannelDeleted(Value),
-    VoicePresence(Value),
+    ChannelDeleted(RoomsEvent),
+    VoicePresence(VoicePresence),
     VoiceSpeaking(Speaking),
     VoiceRoster(VoiceRoster),
-    VoiceUserJoined(ConversationEvent),
-    VoiceUserLeft(ConversationEvent),
-    VoiceReplaced(ConversationEvent),
+    VoiceUserJoined(VoiceUserEvent),
+    VoiceUserLeft(VoiceUserEvent),
+    VoiceReplaced(VoiceReplacedEvent),
     VoiceError(Value),
     VoiceSignal(VoiceSignal),
+    VoiceReaction(VoiceReactionEvent),
     CallIncoming(CallEvent),
     CallAvailable(CallEvent),
     CallAccepted(CallEvent),
@@ -360,6 +686,10 @@ pub enum Event {
     CallLeft(CallEvent),
     CallInvite(CallEvent),
     CallInviteAccepted(CallEvent),
+    AdminGranted(AdminGrantedEvent),
+    BadgeReviewed(BadgeReviewedEvent),
+    BadgeChanged(BadgeChangedEvent),
+    WatchChanged(Value),
     #[serde(other)]
     Unknown,
 }
@@ -385,6 +715,14 @@ pub enum Command {
         conversation_id: i64,
         speaking: bool,
     },
+    VoiceReaction {
+        conversation_id: i64,
+        emoji: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        kind: Option<String>,
+    },
     VoiceSignal {
         conversation_id: i64,
         target_user: i64,
@@ -395,6 +733,13 @@ pub enum Command {
     },
     CallAccept {
         conversation_id: i64,
+    },
+    CallJoin {
+        conversation_id: i64,
+    },
+    CallAdd {
+        conversation_id: i64,
+        username: String,
     },
     CallDecline {
         conversation_id: i64,

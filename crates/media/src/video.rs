@@ -67,6 +67,7 @@ impl Drop for CaptureHandle {
 
 pub fn start(
     source: Source,
+    camera_index: u32,
     frames: mpsc::Sender<Capture>,
     ended: impl FnOnce(Source) + Send + 'static,
 ) -> std::io::Result<CaptureHandle> {
@@ -83,7 +84,7 @@ pub fn start(
                 last: None,
             };
             match source {
-                Source::Camera => camera(&mut frames),
+                Source::Camera => camera(&mut frames, camera_index),
                 Source::Screen => screen(&mut frames),
             }
             if !quit.load(Ordering::Relaxed) {
@@ -143,11 +144,11 @@ impl Sender {
     }
 }
 
-fn camera(frames: &mut Sender) {
+fn camera(frames: &mut Sender, camera_index: u32) {
     use nokhwa::utils::{CameraFormat, FrameFormat, Resolution};
     let wanted = CameraFormat::new(Resolution::new(1280, 720), FrameFormat::MJPEG, 30);
     let request = RequestedFormat::new::<RgbFormat>(RequestedFormatType::Closest(wanted));
-    let Ok(mut camera) = Camera::new(CameraIndex::Index(0), request) else {
+    let Ok(mut camera) = Camera::new(CameraIndex::Index(camera_index), request) else {
         return;
     };
     if !frames.active() || camera.open_stream().is_err() {

@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     io::Cursor,
     sync::{
         Arc, Mutex,
@@ -21,6 +21,7 @@ use tokio::{
     time,
 };
 use tokio_tungstenite::tungstenite::Message;
+use zeroize::Zeroizing;
 
 pub mod video;
 pub mod voice_note;
@@ -29,6 +30,14 @@ const MAX_AGE: Duration = Duration::from_millis(MAX_FRAME_AGE_MS);
 const MAX_QUEUE: usize = 10;
 const PRIME: usize = 5;
 type Samples = [i16; AUDIO_SAMPLES];
+
+#[derive(Debug, thiserror::Error)]
+enum AudioError {
+    #[error("Unsupported audio configuration")]
+    Unsupported,
+    #[error("Could not build the audio stream")]
+    Build(#[from] cpal::BuildStreamError),
+}
 
 #[derive(Clone, Debug)]
 pub enum Notice {
@@ -51,6 +60,8 @@ pub enum Notice {
 pub struct Controls {
     pub muted: AtomicBool,
     pub deafened: AtomicBool,
+    pub admin_muted: AtomicBool,
+    pub screen_audio: AtomicBool,
 }
 
 struct Frame {
@@ -117,6 +128,8 @@ const RTC_AUDIO: u8 = 4;
 #[derive(Clone, Default)]
 pub struct Playback {
     sources: Arc<Mutex<HashMap<(i64, u8), Queue>>>,
+    muted: Arc<Mutex<HashSet<i64>>>,
+    volumes: Arc<Mutex<HashMap<i64, f32>>>,
 }
 
 impl Playback {
@@ -147,48 +160,186 @@ impl Playback {
             sources.retain(|&(_, kind), _| kind != RTC_AUDIO);
         }
     }
+
+    fn retain_sources(&self, keys: &HashMap<i64, Zeroizing<[u8; 32]>>) {
+        if let Ok(mut sources) = self.sources.lock() {
+            sources.retain(|(user, kind), _| *kind == RTC_AUDIO || keys.contains_key(user));
+        }
+    }
+
+    pub fn set_muted(&self, user: i64, muted: bool) {
+        if let Ok(mut users) = self.muted.lock() {
+            if muted {
+                users.insert(user);
+            } else {
+                users.remove(&user);
+            }
+        }
+    }
+
+    pub fn is_muted(&self, user: i64) -> bool {
+        self.muted
+            .lock()
+            .ok()
+            .is_some_and(|users| users.contains(&user))
+    }
+
+    pub fn toggle_muted(&self, user: i64) -> bool {
+        let mut muted = !self.is_muted(user);
+        self.set_muted(user, muted);
+        muted
+    }
+
+    pub fn set_volume(&self, user: i64, volume: f32) {
+        if let Ok(mut volumes) = self.volumes.lock() {
+            volumes.insert(user, volume.clamp(0.0, 2.0));
+        }
+    }
+
+    pub fn volume(&self, user: i64) -> f32 {
+        self.volumes
+            .lock()
+            .ok()
+            .and_then(|volumes| volumes.get(&user).copied())
+            .unwrap_or(1.0)
+    }
+
+    pub fn change_volume(&self, user: i64, delta: f32) -> f32 {
+        let next = (self.volume(user) + delta).clamp(0.0, 2.0);
+        self.set_volume(user, next);
+        next
+    }
+}
+
+/// Fractional linear resampler for microphone input to 24 kHz. Output timing
+/// advances in fractional input-sample units, so speed is preserved at both
+/// 44.1 kHz and 48 kHz (and at lower rates with several outputs per input).
+struct ResampleIn {
+    step: f64,
+    position: f64,
+    previous: f32,
+    has_previous: bool,
+}
+
+impl ResampleIn {
+    fn new(rate: u32) -> Self {
+        let rate = f64::from(rate.max(1));
+        Self {
+            step: rate / f64::from(AUDIO_RATE),
+            position: 0.0,
+            previous: 0.0,
+            has_previous: false,
+        }
+    }
+
+    fn push(&mut self, sample: f32, mut emit: impl FnMut(f32)) {
+        if !self.has_previous {
+            self.previous = sample;
+            self.has_previous = true;
+            self.position = 0.0;
+            return;
+        }
+        while self.position < 1.0 {
+            let alpha = self.position.clamp(0.0, 1.0) as f32;
+            emit(self.previous + (sample - self.previous) * alpha);
+            self.position += self.step;
+        }
+        self.position -= 1.0;
+        self.previous = sample;
+    }
+}
+
+/// Fractional linear resampler from 24 kHz source samples to the output
+/// device rate. Adjacent source samples are interpolated; silence remains 0.
+struct ResampleOut {
+    step: f64,
+    position: f64,
+    previous: i16,
+    next: Option<i16>,
+    initialized: bool,
+}
+
+impl ResampleOut {
+    fn new(rate: u32) -> Self {
+        let rate = f64::from(rate.max(1));
+        Self {
+            step: f64::from(AUDIO_RATE) / rate,
+            position: 0.0,
+            previous: 0,
+            next: None,
+            initialized: false,
+        }
+    }
+
+    fn pull(&mut self, mut source: impl FnMut() -> i16) -> f32 {
+        if !self.initialized {
+            self.previous = source();
+            self.initialized = true;
+            self.position = 0.0;
+        }
+        let next = match self.next {
+            Some(value) => value,
+            None => {
+                let value = source();
+                self.next = Some(value);
+                value
+            }
+        };
+        let alpha = self.position.clamp(0.0, 1.0) as f32;
+        let out = f32::from(self.previous) + (f32::from(next) - f32::from(self.previous)) * alpha;
+        self.position += self.step;
+        while self.position >= 1.0 {
+            self.position -= 1.0;
+            self.previous = next;
+            self.next = Some(source());
+        }
+        out
+    }
 }
 
 fn input<T: Sample + SizedSample>(
     device: &Device,
     config: &StreamConfig,
-    tx: mpsc::Sender<Frame>,
-) -> Result<Stream, cpal::BuildStreamError>
+    mut emit: impl FnMut(Frame) + Send + 'static,
+) -> Result<Stream, AudioError>
 where
     f32: FromSample<T>,
 {
     let channels = usize::from(config.channels);
-    let rate = u64::from(config.sample_rate.0);
-    let mut phase = 0;
-    let mut index = 0;
-    let mut buffer = [0; AUDIO_SAMPLES];
-    device.build_input_stream(
-        config,
-        move |data: &[T], _| {
-            for channels in data.chunks_exact(channels) {
-                let mono = channels
-                    .iter()
-                    .map(|sample| sample.to_sample::<f32>())
-                    .sum::<f32>()
-                    / channels.len() as f32;
-                phase += u64::from(AUDIO_RATE);
-                while phase >= rate {
-                    phase -= rate;
-                    buffer[index] = (mono.clamp(-1.0, 1.0) * 32767.0) as i16;
-                    index += 1;
-                    if index == AUDIO_SAMPLES {
-                        index = 0;
-                        let _ = tx.try_send(Frame {
-                            received: Instant::now(),
-                            samples: buffer,
-                        });
-                    }
+    let rate = u32::from(config.sample_rate.0);
+    if channels == 0 || rate == 0 {
+        return Err(AudioError::Unsupported);
+    }
+    let mut resampler = ResampleIn::new(rate);
+    let mut buffer = [0i16; AUDIO_SAMPLES];
+    let mut index = 0usize;
+    device
+        .build_input_stream(
+            config,
+            move |data: &[T], _| {
+                for frame in data.chunks_exact(channels) {
+                    let mono = frame
+                        .iter()
+                        .map(|sample| sample.to_sample::<f32>())
+                        .sum::<f32>()
+                        / channels as f32;
+                    resampler.push(mono, |sample| {
+                        buffer[index] = (sample.clamp(-1.0, 1.0) * 32767.0) as i16;
+                        index += 1;
+                        if index == AUDIO_SAMPLES {
+                            index = 0;
+                            emit(Frame {
+                                received: Instant::now(),
+                                samples: buffer,
+                            });
+                        }
+                    });
                 }
-            }
-        },
-        |_| {},
-        None,
-    )
+            },
+            |_| {},
+            None,
+        )
+        .map_err(AudioError::Build)
 }
 
 fn output<T: Sample + SizedSample + FromSample<f32>>(
@@ -196,61 +347,84 @@ fn output<T: Sample + SizedSample + FromSample<f32>>(
     config: &StreamConfig,
     playback: Playback,
     controls: Arc<Controls>,
-) -> Result<Stream, cpal::BuildStreamError> {
+) -> Result<Stream, AudioError> {
     let channels = usize::from(config.channels);
-    let rate = u64::from(config.sample_rate.0);
-    let mut phase = 0;
-    let mut value = 0;
-    device.build_output_stream(
-        config,
-        move |data: &mut [T], _| {
-            let now = Instant::now();
-            let muted = controls.deafened.load(Ordering::Relaxed);
-            let mut sources = playback.sources.try_lock().ok();
-            let mut rtc_peers = [0; 64];
-            let mut rtc_count = 0;
-            if let Some(sources) = &sources {
-                for (&(peer, kind), queue) in sources.iter() {
-                    if kind == RTC_AUDIO
-                        && queue
-                            .last_frame
-                            .is_some_and(|last| now.duration_since(last) < MAX_AGE)
-                        && rtc_count < rtc_peers.len()
-                    {
-                        rtc_peers[rtc_count] = peer;
-                        rtc_count += 1;
+    let rate = u32::from(config.sample_rate.0);
+    if channels == 0 || rate == 0 {
+        return Err(AudioError::Unsupported);
+    }
+    let sources = playback.sources.clone();
+    let muted_users = playback.muted.clone();
+    let volumes = playback.volumes.clone();
+    let mut resampler = ResampleOut::new(rate);
+    device
+        .build_output_stream(
+            config,
+            move |data: &mut [T], _| {
+                let now = Instant::now();
+                let deafened = controls.deafened.load(Ordering::Relaxed);
+                if deafened {
+                    let silence = T::from_sample(0.0f32);
+                    data.fill(silence);
+                    return;
+                }
+                let mut sources = sources.try_lock().ok();
+                let muted = muted_users.try_lock().ok();
+                let volumes = volumes.try_lock().ok();
+                let mut rtc_peers = [0i64; 64];
+                let mut rtc_count = 0usize;
+                if let Some(sources) = &sources {
+                    for (&(peer, kind), queue) in sources.iter() {
+                        if kind == RTC_AUDIO
+                            && queue
+                                .last_frame
+                                .is_some_and(|last| now.duration_since(last) < MAX_AGE)
+                            && rtc_count < rtc_peers.len()
+                        {
+                            rtc_peers[rtc_count] = peer;
+                            rtc_count += 1;
+                        }
                     }
                 }
-            }
-            for channels in data.chunks_exact_mut(channels) {
-                phase += u64::from(AUDIO_RATE);
-                while phase >= rate {
-                    phase -= rate;
-                    value = sources.as_mut().map_or(0, |sources| {
-                        sources
-                            .iter_mut()
-                            .map(|(&(peer, kind), queue)| {
-                                let sample = queue.next(now);
-                                if kind == 0 && rtc_peers[..rtc_count].contains(&peer) {
-                                    0
-                                } else {
-                                    i32::from(sample)
-                                }
-                            })
-                            .sum::<i32>()
+                for frame in data.chunks_exact_mut(channels) {
+                    let mixed = resampler.pull(|| {
+                        let Some(sources) = sources.as_deref_mut() else {
+                            return 0;
+                        };
+                        let mut sum = 0i32;
+                        for (&(peer, kind), queue) in sources.iter_mut() {
+                            let mut sample = queue.next(now);
+                            if kind == 0 && rtc_peers[..rtc_count].contains(&peer) {
+                                sample = 0;
+                            }
+                            if muted
+                                .as_deref()
+                                .is_some_and(|muted| muted.contains(&peer))
+                            {
+                                sample = 0;
+                            } else {
+                                let volume = volumes
+                                    .as_deref()
+                                    .and_then(|volumes| volumes.get(&peer).copied())
+                                    .unwrap_or(1.0)
+                                    .clamp(0.0, 2.0);
+                                sample = (f32::from(sample) * volume) as i16;
+                            }
+                            sum += i32::from(sample);
+                        }
+                        sum.clamp(-32768, 32767) as i16
                     });
+                    let normalized = mixed.clamp(-32768.0, 32767.0) / 32768.0;
+                    let converted = T::from_sample(normalized);
+                    for channel in &mut *frame {
+                        *channel = converted;
+                    }
                 }
-                let normalized = if muted {
-                    0.0
-                } else {
-                    value.clamp(-32768, 32767) as f32 / 32768.0
-                };
-                channels.fill(T::from_sample(normalized));
-            }
-        },
-        |_| {},
-        None,
-    )
+            },
+            |_| {},
+            None,
+        )
+        .map_err(AudioError::Build)
 }
 
 fn microphone(host: &cpal::Host, tx: mpsc::Sender<Frame>) -> Option<Stream> {
@@ -258,9 +432,15 @@ fn microphone(host: &cpal::Host, tx: mpsc::Sender<Frame>) -> Option<Stream> {
         let supported = device.default_input_config().ok()?;
         let config = supported.config();
         let stream = match supported.sample_format() {
-            SampleFormat::F32 => input::<f32>(&device, &config, tx),
-            SampleFormat::I16 => input::<i16>(&device, &config, tx),
-            SampleFormat::U16 => input::<u16>(&device, &config, tx),
+            SampleFormat::F32 => input::<f32>(&device, &config, move |frame| {
+                let _ = tx.try_send(frame);
+            }),
+            SampleFormat::I16 => input::<i16>(&device, &config, move |frame| {
+                let _ = tx.try_send(frame);
+            }),
+            SampleFormat::U16 => input::<u16>(&device, &config, move |frame| {
+                let _ = tx.try_send(frame);
+            }),
             _ => return None,
         }
         .ok()?;
@@ -269,33 +449,152 @@ fn microphone(host: &cpal::Host, tx: mpsc::Sender<Frame>) -> Option<Stream> {
     })
 }
 
-fn audio(
-    tx: mpsc::Sender<Frame>,
-    mixer: Playback,
-    controls: Arc<Controls>,
-    stop: oneshot::Receiver<()>,
-    notices: mpsc::Sender<Notice>,
-) {
-    let host = cpal::default_host();
-    let capture = microphone(&host, tx);
-    let playback = host.default_output_device().and_then(|device| {
-        let supported = device.default_output_config().ok()?;
+fn tagged_microphone(host: &cpal::Host, tx: mpsc::Sender<(u8, Frame)>) -> Option<Stream> {
+    host.default_input_device().and_then(|device| {
+        let supported = device.default_input_config().ok()?;
         let config = supported.config();
+        let tx = tx.clone();
         let stream = match supported.sample_format() {
-            SampleFormat::F32 => output::<f32>(&device, &config, mixer, controls),
-            SampleFormat::I16 => output::<i16>(&device, &config, mixer, controls),
-            SampleFormat::U16 => output::<u16>(&device, &config, mixer, controls),
+            SampleFormat::F32 => input::<f32>(&device, &config, move |frame| {
+                let _ = tx.try_send((0, frame));
+            }),
+            SampleFormat::I16 => input::<i16>(&device, &config, move |frame| {
+                let _ = tx.try_send((0, frame));
+            }),
+            SampleFormat::U16 => input::<u16>(&device, &config, move |frame| {
+                let _ = tx.try_send((0, frame));
+            }),
             _ => return None,
         }
         .ok()?;
         stream.play().ok()?;
         Some(stream)
-    });
-    let _ = notices.blocking_send(Notice::Started {
-        microphone: capture.is_some(),
-        output: playback.is_some(),
-    });
-    let _ = stop.blocking_recv();
+    })
+}
+
+fn monitor_device(host: &cpal::Host) -> Option<Device> {
+    let devices = host.input_devices().ok()?;
+    for device in devices {
+        let Ok(name) = device.name() else {
+            continue;
+        };
+        let lowered = name.to_ascii_lowercase();
+        if lowered.contains("monitor")
+            || lowered.contains("loopback")
+            || lowered.contains("stereo mix")
+            || lowered.contains("what u hear")
+        {
+            return Some(device);
+        }
+    }
+    None
+}
+
+fn monitor_capture(host: &cpal::Host, tx: mpsc::Sender<(u8, Frame)>) -> Option<Stream> {
+    let device = monitor_device(host)?;
+    let supported = device.default_input_config().ok()?;
+    let config = supported.config();
+    let tx = tx.clone();
+    let stream = match supported.sample_format() {
+        SampleFormat::F32 => input::<f32>(&device, &config, move |frame| {
+            let _ = tx.try_send((3, frame));
+        }),
+        SampleFormat::I16 => input::<i16>(&device, &config, move |frame| {
+            let _ = tx.try_send((3, frame));
+        }),
+        SampleFormat::U16 => input::<u16>(&device, &config, move |frame| {
+            let _ = tx.try_send((3, frame));
+        }),
+        _ => return None,
+    }
+    .ok()?;
+    stream.play().ok()?;
+    Some(stream)
+}
+
+fn output_stream(
+    host: &cpal::Host,
+    mixer: Playback,
+    controls: Arc<Controls>,
+    preferred: &str,
+) -> Option<Stream> {
+    let default = host.default_output_device();
+    let chosen = if !preferred.trim().is_empty() {
+        host.output_devices().ok().and_then(|devices| {
+            devices
+                .into_iter()
+                .find(|device| device.name().is_ok_and(|name| name == preferred))
+        })
+    } else {
+        None
+    };
+    let device = chosen.or(default)?;
+    let supported = device.default_output_config().ok()?;
+    let config = supported.config();
+    let stream = match supported.sample_format() {
+        SampleFormat::F32 => output::<f32>(&device, &config, mixer, controls),
+        SampleFormat::I16 => output::<i16>(&device, &config, mixer, controls),
+        SampleFormat::U16 => output::<u16>(&device, &config, mixer, controls),
+        _ => return None,
+    }
+    .ok()?;
+    stream.play().ok()?;
+    Some(stream)
+}
+
+pub fn output_devices() -> Vec<String> {
+    let host = cpal::default_host();
+    let mut names: Vec<String> = host
+        .output_devices()
+        .map(|devices| devices.filter_map(|device| device.name().ok()).collect())
+        .unwrap_or_default();
+    names.sort();
+    names.dedup();
+    names
+}
+
+#[allow(clippy::too_many_arguments)]
+fn audio(
+    tx: mpsc::Sender<(u8, Frame)>,
+    mixer: Playback,
+    controls: Arc<Controls>,
+    mut stop: oneshot::Receiver<()>,
+    notices: mpsc::Sender<Notice>,
+    preferred: String,
+    started: oneshot::Sender<bool>,
+) {
+    let host = cpal::default_host();
+    let capture = tagged_microphone(&host, tx.clone());
+    let playback = output_stream(&host, mixer, controls.clone(), &preferred);
+    let ok = notices
+        .blocking_send(Notice::Started {
+            microphone: capture.is_some(),
+            output: playback.is_some(),
+        })
+        .is_ok();
+    let _ = started.send(ok);
+    if !ok {
+        return;
+    }
+    let mut monitor: Option<Stream> = None;
+    loop {
+        let enabled = controls.screen_audio.load(Ordering::Relaxed);
+        if enabled {
+            if monitor.is_none() {
+                monitor = monitor_capture(&host, tx.clone());
+            }
+        } else if monitor.is_some() {
+            monitor = None;
+        }
+        match stop.try_recv() {
+            Ok(()) | Err(oneshot::error::TryRecvError::Closed) => break,
+            Err(oneshot::error::TryRecvError::Empty) => {}
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    drop(capture);
+    drop(playback);
+    drop(monitor);
 }
 
 pub struct Relay {
@@ -305,10 +604,11 @@ pub struct Relay {
     pub room: i64,
     pub ticket: String,
     pub controls: Arc<Controls>,
-    pub control: mpsc::Sender<Command>,
+    pub control: mpsc::UnboundedSender<Command>,
     pub playback: Playback,
     pub video: mpsc::Receiver<video::Capture>,
     pub recipients: watch::Receiver<Vec<i64>>,
+    pub output_device: String,
 }
 
 impl Relay {
@@ -317,7 +617,7 @@ impl Relay {
             _ = &mut stop => return,
             result = self.connected(&notices) => result,
         };
-        let _ = self.control.try_send(Command::VoiceActivity {
+        let _ = self.control.send(Command::VoiceActivity {
             conversation_id: self.room,
             speaking: false,
         });
@@ -333,11 +633,36 @@ impl Relay {
         let (socket, mut keys) =
             tokio::try_join!(self.api.media_socket(self.room, &self.ticket), fetch_keys())?;
         let (mut wire_tx, mut wire_rx) = socket.split();
-        let (capture_tx, mut capture_rx) = mpsc::channel::<Frame>(MAX_QUEUE);
-        let (_audio_lifetime, audio_stop) = oneshot::channel();
+        let (out_tx, mut out_rx) = mpsc::channel::<Message>(48);
+        let mut writer = tokio::spawn(async move {
+            let mut tick = time::interval(Duration::from_millis(100));
+            tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    message = out_rx.recv() => match message {
+                        Some(message) => {
+                            if wire_tx.send(message).await.is_err() {
+                                break;
+                            }
+                        }
+                        None => break,
+                    },
+                    _ = tick.tick() => {
+                        if wire_tx.flush().await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+            let _ = wire_tx.close().await;
+        });
+        let (capture_tx, mut capture_rx) = mpsc::channel::<(u8, Frame)>(32);
+        let (audio_lifetime, audio_stop) = oneshot::channel();
+        let (started_tx, started_rx) = oneshot::channel();
         let audio_mixer = self.playback.clone();
         let audio_controls = self.controls.clone();
         let audio_notices = notices.clone();
+        let preferred = self.output_device.clone();
         tokio::task::spawn_blocking(move || {
             audio(
                 capture_tx,
@@ -345,17 +670,26 @@ impl Relay {
                 audio_controls,
                 audio_stop,
                 audio_notices,
+                preferred,
+                started_tx,
             )
         });
+        if !matches!(started_rx.await, Ok(true)) {
+            drop(audio_lifetime);
+            drop(out_tx);
+            let _ = writer.await;
+            return Err(belka_api::Error::Socket);
+        }
         let mut refresh = time::interval_at(
             time::Instant::now() + Duration::from_secs(2),
             Duration::from_secs(2),
         );
         refresh.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
         let mut speaking = false;
-        let mut last_loud = None;
-        let mut last_sound = None;
-        let mut last_sent = None;
+        let mut last_loud: Option<Instant> = None;
+        let mut last_sound: Option<Instant> = None;
+        let mut last_keepalive: Option<Instant> = None;
+        let mut last_screen_audio: Option<Instant> = None;
         let mut next_keys = Box::pin(fetch_keys());
         let mut refreshing = true;
         let (image_tx, mut image_rx) = mpsc::channel::<(i64, u8, Instant, Vec<u8>)>(4);
@@ -378,9 +712,9 @@ impl Relay {
                 }
             }
         });
-        loop {
+        let result: Result<(), belka_api::Error> = loop {
             tokio::select! {
-                _ = notices.closed() => return Ok(()),
+                _ = notices.closed() => break Ok(()),
                 _ = refresh.tick(), if !refreshing => {
                     next_keys.set(fetch_keys());
                     refreshing = true;
@@ -390,55 +724,87 @@ impl Relay {
                     match result {
                         Ok(updated) => {
                             keys = updated;
-                            if let Ok(mut sources) = self.playback.sources.lock() {
-                                sources.retain(|(user, kind), _| *kind == RTC_AUDIO || keys.contains_key(user));
-                            }
+                            self.playback.retain_sources(&keys);
                         }
-                        Err(belka_api::Error::Crypto(error)) => return Err(error.into()),
+                        Err(belka_api::Error::Crypto(error)) => break Err(error.into()),
                         Err(_) => {}
                     }
                 }
-                Some(frame) = capture_rx.recv() => {
+                item = capture_rx.recv() => {
+                    let Some((kind, frame)) = item else {
+                        break Err(belka_api::Error::Socket);
+                    };
                     let now = Instant::now();
                     if now.duration_since(frame.received) >= MAX_AGE { continue; }
-                    let muted = self.controls.muted.load(Ordering::Relaxed);
-                    let peak = if muted { 0 } else { frame.samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0) };
-                    if peak > 1800 { last_loud = Some(now); }
-                    if peak > 300 { last_sound = Some(now); }
-                    let speaking_now = !muted && last_loud.is_some_and(|t| now.duration_since(t) < Duration::from_millis(350));
-                    if speaking != speaking_now {
-                        speaking = speaking_now;
-                        let _ = self.control.try_send(Command::VoiceActivity { conversation_id: self.room, speaking });
-                    }
-                    if muted || !last_sound.is_some_and(|t| now.duration_since(t) < Duration::from_millis(240))
-                        || last_sent.is_some_and(|t| now.duration_since(t) < Duration::from_millis(17)) { continue; }
-                    last_sent = Some(now);
-                    let bytes: Vec<_> = frame.samples.into_iter().flat_map(i16::to_le_bytes).collect();
                     let recipients = self.recipients.borrow().clone();
-                    for peer in recipients {
-                        let Some(key) = keys.get(&peer) else { continue; };
-                        let packet = seal_media(key, self.room, self.session.id, peer, 0, &bytes)?;
-                        if !matches!(time::timeout(Duration::from_millis(150), wire_tx.send(Message::binary(packet))).await, Ok(Ok(()))) {
-                            return Err(belka_api::Error::Socket);
+                    if recipients.is_empty() { continue; }
+                    if kind == 0 {
+                        let gated = self.controls.muted.load(Ordering::Relaxed)
+                            || self.controls.deafened.load(Ordering::Relaxed)
+                            || self.controls.admin_muted.load(Ordering::Relaxed);
+                        let peak = if gated {
+                            0
+                        } else {
+                            frame.samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0)
+                        };
+                        if peak > 1800 { last_loud = Some(now); }
+                        if peak > 300 { last_sound = Some(now); }
+                        let speaking_now = !gated
+                            && last_loud.is_some_and(|t| now.duration_since(t) < Duration::from_millis(350));
+                        if speaking != speaking_now {
+                            speaking = speaking_now;
+                            let _ = self.control.send(Command::VoiceActivity {
+                                conversation_id: self.room,
+                                speaking,
+                            });
                         }
+                        if gated { continue; }
+                        let active = last_sound
+                            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(250));
+                        let samples = if active {
+                            frame.samples
+                        } else if last_keepalive
+                            .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(240))
+                        {
+                            last_keepalive = Some(now);
+                            [0i16; AUDIO_SAMPLES]
+                        } else {
+                            continue;
+                        };
+                        queue_audio(&self.session, &keys, &recipients, self.room, self.session.id, 0, &samples, &out_tx)?;
+                    } else if kind == 3 {
+                        if !self.controls.screen_audio.load(Ordering::Relaxed) {
+                            continue;
+                        }
+                        if last_screen_audio.is_some_and(|t| now.duration_since(t) < Duration::from_millis(18)) {
+                            continue;
+                        }
+                        last_screen_audio = Some(now);
+                        queue_audio(&self.session, &keys, &recipients, self.room, self.session.id, 3, &frame.samples, &out_tx)?;
                     }
                 }
-                Some(frame) = self.video.recv(), if capture_rx.is_empty() => {
+                item = self.video.recv(), if capture_rx.is_empty() => {
+                    let Some(frame) = item else { continue; };
                     if frame.at.elapsed() >= MAX_AGE || !frame.active() { continue; }
                     let recipients = self.recipients.borrow().clone();
                     for peer in recipients {
                         let Some(key) = keys.get(&peer) else { continue; };
                         if frame.at.elapsed() >= MAX_AGE || !frame.active() || !capture_rx.is_empty() { break; }
-                        let packet = seal_media(key, self.room, self.session.id, peer, frame.source.wire_kind(), &frame.jpeg)?;
-                        if !matches!(time::timeout(Duration::from_millis(50), wire_tx.send(Message::binary(packet))).await, Ok(Ok(()))) {
-                            return Err(belka_api::Error::Socket);
-                        }
+                        let packet = seal_media(
+                            key,
+                            self.room,
+                            self.session.id,
+                            peer,
+                            frame.source.wire_kind(),
+                            &frame.jpeg,
+                        )?;
+                        send_or_drop(&out_tx, Message::binary(packet))?;
                     }
                     if frame.active() {
                         let _ = image_tx.try_send((self.session.id, frame.source.wire_kind(), frame.at, frame.jpeg));
                     }
                 }
-                msg = wire_rx.next() => match msg {
+                message = wire_rx.next() => match message {
                     Some(Ok(Message::Binary(packet))) => {
                         let received = Instant::now();
                         let Some(id) = packet.get(..8).and_then(|b| <[u8; 8]>::try_from(b).ok()).map(i64::from_be_bytes) else { continue; };
@@ -452,21 +818,62 @@ impl Relay {
                                 }
                                 self.playback.push(from, kind, Frame { received, samples });
                             }
-                            1 | 2 => { let _ = image_tx.try_send((from, kind, received, data)); }
+                            1 | 2 => {
+                                let _ = image_tx.try_send((from, kind, received, data));
+                            }
                             _ => {}
                         }
                     }
                     Some(Ok(Message::Ping(_))) => {
-                        if !matches!(time::timeout(Duration::from_millis(150), wire_tx.flush()).await, Ok(Ok(()))) {
-                            return Err(belka_api::Error::Socket);
-                        }
+                        // The dedicated writer flushes queued pongs on its next tick.
                     }
-                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return Err(belka_api::Error::Socket),
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break Err(belka_api::Error::Socket),
                     _ => {}
                 }
             }
-        }
+        };
+        let _ = self.control.send(Command::VoiceActivity {
+            conversation_id: self.room,
+            speaking: false,
+        });
+        drop(audio_lifetime);
+        drop(out_tx);
+        let _ = writer.await;
+        result
     }
+}
+
+fn send_or_drop(
+    out_tx: &mpsc::Sender<Message>,
+    message: Message,
+) -> Result<(), belka_api::Error> {
+    match out_tx.try_send(message) {
+        Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => Ok(()),
+        Err(mpsc::error::TrySendError::Closed(_)) => Err(belka_api::Error::Socket),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn queue_audio(
+    _session: &Session,
+    keys: &HashMap<i64, Zeroizing<[u8; 32]>>,
+    recipients: &[i64],
+    room: i64,
+    own_id: i64,
+    kind: u8,
+    samples: &Samples,
+    out_tx: &mpsc::Sender<Message>,
+) -> Result<(), belka_api::Error> {
+    let mut bytes = [0u8; AUDIO_SAMPLES * 2];
+    for (index, sample) in samples.iter().enumerate() {
+        bytes[index * 2..index * 2 + 2].copy_from_slice(&sample.to_le_bytes());
+    }
+    for &peer in recipients {
+        let Some(key) = keys.get(&peer) else { continue; };
+        let packet = seal_media(key, room, own_id, peer, kind, &bytes)?;
+        send_or_drop(out_tx, Message::binary(packet))?;
+    }
+    Ok(())
 }
 
 async fn fetch_peers(
@@ -474,7 +881,7 @@ async fn fetch_peers(
     session: &Session,
     pins: &dyn Pins,
     room: i64,
-) -> Result<HashMap<i64, zeroize::Zeroizing<[u8; 32]>>, belka_api::Error> {
+) -> Result<HashMap<i64, Zeroizing<[u8; 32]>>, belka_api::Error> {
     let peers: Vec<Peer> = api.get(&format!("/conversations/{room}/keys")).await?;
     peers
         .iter()
@@ -601,5 +1008,31 @@ mod tests {
         }
         assert_eq!(queue.pending.len(), MAX_QUEUE);
         assert_eq!(queue.next(now), 3);
+    }
+
+    #[test]
+    fn fractional_resampling_preserves_continuous_signal() {
+        let mut input = ResampleIn::new(48_000);
+        let mut output = Vec::new();
+        for index in 0..48_000 {
+            let sample = (index as f32 / 48_000.0).sin();
+            input.push(sample, |resampled| output.push(resampled));
+        }
+        assert!(output.len().abs_diff(24_000) <= 2);
+        assert!(output.windows(2).all(|pair| (pair[0] - pair[1]).abs() < 0.01));
+
+        let mut resampler = ResampleOut::new(48_000);
+        let mut cursor = 0i16;
+        let resampled: Vec<f32> = (0..48_000)
+            .map(|_| {
+                resampler.pull(|| {
+                    let value = cursor;
+                    cursor = cursor.wrapping_add(1);
+                    value
+                })
+            })
+            .collect();
+        assert_eq!(resampled.len(), 48_000);
+        assert!(resampled.iter().all(|sample| sample.is_finite()));
     }
 }

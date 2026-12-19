@@ -118,12 +118,12 @@ async fn accounts_messages_and_voice_relay() {
         .unwrap();
     let dm = dm.id;
 
-    let (alice_tx, alice_rx) = mpsc::channel(16);
+    let (alice_tx, alice_rx) = mpsc::unbounded_channel();
     let (mut alice_events, alice_updates) = {
         let (tx, rx) = mpsc::channel(32);
         (rx, tx)
     };
-    let (bob_tx, bob_rx) = mpsc::channel(16);
+    let (bob_tx, bob_rx) = mpsc::unbounded_channel();
     let (bob_updates, mut bob_events) = mpsc::channel(32);
     tokio::spawn(control(alice.clone(), alice_rx, alice_updates));
     tokio::spawn(control(bob.clone(), bob_rx, bob_updates));
@@ -198,9 +198,7 @@ async fn accounts_messages_and_voice_relay() {
     alice_tx
         .send(Command::CallInvite {
             conversation_id: dm,
-        })
-        .await
-        .unwrap();
+        }).unwrap();
     wait(&mut bob_events, |event| match event {
         Update::Event(Event::CallIncoming(call)) if call.conversation_id == dm => Some(()),
         _ => None,
@@ -209,9 +207,7 @@ async fn accounts_messages_and_voice_relay() {
     bob_tx
         .send(Command::CallAccept {
             conversation_id: dm,
-        })
-        .await
-        .unwrap();
+        }).unwrap();
     wait(&mut alice_events, |event| match event {
         Update::Event(Event::CallAccepted(call)) if call.conversation_id == dm => Some(()),
         _ => None,
@@ -222,10 +218,10 @@ async fn accounts_messages_and_voice_relay() {
         muted: false,
         deafened: false,
     };
-    alice_tx.send(join(dm)).await.unwrap();
+    alice_tx.send(join(dm)).unwrap();
     let ticket = roster(&mut alice_events, dm).await.media_ticket;
     let mut alice_media = alice.media_socket(dm, &ticket).await.unwrap();
-    bob_tx.send(join(dm)).await.unwrap();
+    bob_tx.send(join(dm)).unwrap();
     let bob_roster = roster(&mut bob_events, dm).await;
     assert_eq!(bob_roster.users, vec![alice_crypto.id]);
     let mut bob_media = bob
@@ -267,9 +263,7 @@ async fn accounts_messages_and_voice_relay() {
     alice_tx
         .send(Command::CallEnd {
             conversation_id: dm,
-        })
-        .await
-        .unwrap();
+        }).unwrap();
 
     let server: Server = alice
         .post("/servers", &json!({ "name": "Test server" }))
@@ -311,7 +305,7 @@ async fn accounts_messages_and_voice_relay() {
             .iter()
             .any(|s| s.id == server.id)
     );
-    bob_tx.send(join(voice.id)).await.unwrap();
+    bob_tx.send(join(voice.id)).unwrap();
     let accepted = roster(&mut bob_events, voice.id).await;
     bob.media_socket(voice.id, &accepted.media_ticket)
         .await

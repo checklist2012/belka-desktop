@@ -21,6 +21,8 @@ pub struct Settings {
     pub autoplay: bool,
     pub language: String,
     pub remember: bool,
+    pub output_device: String,
+    pub noise_suppression: bool,
 }
 
 impl Default for Settings {
@@ -33,9 +35,11 @@ impl Default for Settings {
             theme: 0,
             square: false,
             mute: false,
-            autoplay: false,
+            autoplay: true,
             language: String::new(),
             remember: false,
+            output_device: String::new(),
+            noise_suppression: true,
         }
     }
 }
@@ -49,6 +53,10 @@ fn session_slot(network: Network, origin: &str, user: &str) -> Option<keyring::E
         Sha256::digest(user.as_bytes())
     );
     keyring::Entry::new("Belka Desktop Sessions", &slot).ok()
+}
+
+fn route_slot(instance: &str) -> Option<keyring::Entry> {
+    keyring::Entry::new("Belka Desktop Routes", instance).ok()
 }
 
 fn read_slot(entry: &keyring::Entry) -> Option<belka_api::SavedSession> {
@@ -103,13 +111,10 @@ impl Store {
         connection.busy_timeout(Duration::from_secs(3))?;
         connection.execute_batch(
             "CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, value TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS pins (
-                instance TEXT NOT NULL, local TEXT NOT NULL, remote TEXT NOT NULL,
-                remote_id INTEGER NOT NULL, public_key TEXT NOT NULL,
-                PRIMARY KEY (instance, local, remote)
-             );
-             CREATE TABLE IF NOT EXISTS routes (
-                instance TEXT PRIMARY KEY NOT NULL, ca TEXT NOT NULL, proxy TEXT NOT NULL
+             CREATE TABLE IF NOT EXISTS identity_pins (
+                instance TEXT NOT NULL, local TEXT NOT NULL, remote_id INTEGER NOT NULL,
+                remote TEXT NOT NULL, public_key TEXT NOT NULL,
+                PRIMARY KEY (instance, local, remote_id)
              );",
         )?;
         Ok(Self(Mutex::new(connection)))
@@ -139,31 +144,45 @@ impl Store {
                 [serde_json::to_string(&preferences).ok()?],
             )
             .ok()?;
-        transaction
-            .execute(
-                "INSERT OR REPLACE INTO routes VALUES (?1, ?2, ?3)",
-                params![
-                    instance_key(settings.network, &settings.endpoint),
-                    settings.ca.to_string_lossy(),
-                    settings.proxy
-                ],
-            )
-            .ok()?;
-        transaction.commit().ok()
+        transaction.commit().ok()?;
+        drop(connection);
+        if settings.network != Network::Clear || !settings.proxy.is_empty() || !settings.ca.as_os_str().is_empty() {
+            let _guard = VAULT.lock().ok()?;
+            #[derive(Serialize, Deserialize)]
+            struct Route {
+                ca: PathBuf,
+                proxy: String,
+            }
+            let route = Route {
+                ca: settings.ca.clone(),
+                proxy: settings.proxy.clone(),
+            };
+            let data = Zeroizing::new(serde_json::to_vec(&route).ok()?);
+            route_slot(&instance_key(settings.network, &settings.endpoint))?.set_secret(&data).ok()?;
+        }
+        Some(())
     }
 
     pub fn route(&self, settings: &mut Settings) {
-        let route = self.0.lock().ok().and_then(|db| {
-            db.query_row(
-                "SELECT ca, proxy FROM routes WHERE instance=?1",
-                [instance_key(settings.network, &settings.endpoint)],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-            )
-            .ok()
-        });
-        let (ca, proxy) = route.unwrap_or_default();
-        settings.ca = ca.into();
-        settings.proxy = proxy;
+        #[derive(Deserialize)]
+        struct Route {
+            ca: PathBuf,
+            proxy: String,
+        }
+        let Ok(_guard) = VAULT.lock() else {
+            return;
+        };
+        let Some(entry) = route_slot(&instance_key(settings.network, &settings.endpoint)) else {
+            return;
+        };
+        let Ok(raw) = entry.get_secret() else {
+            return;
+        };
+        let data = Zeroizing::new(raw);
+        if let Ok(route) = serde_json::from_slice::<Route>(&data) {
+            settings.ca = route.ca;
+            settings.proxy = route.proxy;
+        }
     }
 }
 
@@ -195,20 +214,50 @@ impl Pins for InstancePins {
             .map_err(|_| Error::PinStore)?;
         transaction
             .execute(
-                "INSERT OR IGNORE INTO pins VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT OR IGNORE INTO identity_pins VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![
                     self.instance,
                     local,
-                    peer.username,
                     peer.user_id,
+                    peer.username,
                     peer.crypto_public_key
                 ],
             )
             .map_err(|_| Error::PinStore)?;
-        let (id, key) = transaction.query_row("SELECT remote_id, public_key FROM pins WHERE instance=?1 AND local=?2 AND remote=?3",
-            params![self.instance, local, peer.username], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
+        let (remote, key) = transaction
+            .query_row(
+                "SELECT remote, public_key FROM identity_pins WHERE instance=?1 AND local=?2 AND remote_id=?3",
+                params![self.instance, local, peer.user_id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
             .map_err(|_| Error::PinStore)?;
         transaction.commit().map_err(|_| Error::PinStore)?;
-        Ok(id == peer.user_id && key == peer.crypto_public_key)
+        Ok(remote == peer.username && key == peer.crypto_public_key)
+    }
+
+    fn reset(&self, local: &str, peer: &Peer) -> Result<(), Error> {
+        let mut db = self.store.0.lock().map_err(|_| Error::PinStore)?;
+        let transaction = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| Error::PinStore)?;
+        transaction
+            .execute(
+                "DELETE FROM identity_pins WHERE instance=?1 AND local=?2 AND remote_id=?3",
+                params![self.instance, local, peer.user_id],
+            )
+            .map_err(|_| Error::PinStore)?;
+        transaction
+            .execute(
+                "INSERT INTO identity_pins VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    self.instance,
+                    local,
+                    peer.user_id,
+                    peer.username,
+                    peer.crypto_public_key
+                ],
+            )
+            .map_err(|_| Error::PinStore)?;
+        transaction.commit().map_err(|_| Error::PinStore)
     }
 }

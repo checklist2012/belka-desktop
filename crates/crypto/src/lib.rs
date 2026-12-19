@@ -48,6 +48,10 @@ pub enum Error {
 pub trait Pins: Send + Sync {
     /// Atomically inserts the first key or compares it with the existing pin.
     fn verify(&self, local: &str, peer: &Peer) -> Result<bool, Error>;
+    /// Explicitly replaces a pinned key after the user has verified the new fingerprint.
+    fn reset(&self, _local: &str, _peer: &Peer) -> Result<(), Error> {
+        Ok(())
+    }
 }
 
 pub struct Session {

@@ -47,8 +47,8 @@ async fn negotiates_receive_only_and_decodes_audio() {
     ));
     sender.add_track(track.clone()).await.unwrap();
 
-    let (to_receiver, inbound) = mpsc::channel(64);
-    let (outbound, mut to_sender) = mpsc::channel(64);
+    let (to_receiver, inbound) = mpsc::unbounded_channel();
+    let (outbound, mut to_sender) = mpsc::unbounded_channel();
     let (audio, mut frames) = mpsc::channel(16);
     let receive = tokio::spawn(belka_webrtc::receive(
         5,
@@ -62,6 +62,7 @@ async fn negotiates_receive_only_and_decodes_audio() {
         Input::Signal(VoiceSignal {
             conversation_id: 5,
             from_user: 2,
+            target_user: None,
             signal: json!({ "rtc": body }),
         })
     };
@@ -70,7 +71,7 @@ async fn negotiates_receive_only_and_decodes_audio() {
         let signal = signal.clone();
         Box::pin(async move {
             if let Some(ice) = candidate.and_then(|candidate| candidate.to_json().ok()) {
-                let _ = signal.send(send(json!({ "ice": ice }))).await;
+                let _ = signal.send(send(json!({ "ice": ice })));
             }
         })
     }));
@@ -78,7 +79,6 @@ async fn negotiates_receive_only_and_decodes_audio() {
     sender.set_local_description(offer.clone()).await.unwrap();
     to_receiver
         .send(send(json!({ "sdp": offer })))
-        .await
         .unwrap();
 
     let generator = tokio::spawn(async move {

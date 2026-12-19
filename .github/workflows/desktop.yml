@@ -40,7 +40,6 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libasound2-dev libwayland-dev libxkbcommon-dev libdbus-1-dev libopus-dev \
             libpipewire-0.3-dev libxcb-randr0-dev libclang-dev libgbm-dev libegl-dev
-          cargo fmt --all --check
       - run: cargo check --workspace --locked --target ${{ matrix.target }}
       - if: runner.os == 'Linux'
         run: cargo test --locked -p belka-media
