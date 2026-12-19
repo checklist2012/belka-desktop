@@ -22,6 +22,7 @@ struct AndroidFixture {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Fixture {
     #[serde(rename = "bob")]
     android: AndroidFixture,

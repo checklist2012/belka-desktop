@@ -2322,7 +2322,18 @@ impl App {
         let Some(online) = &self.online else {
             return Task::none();
         };
-        self.dialog = None;
+        let keep_dialog = matches!(
+            self.dialog,
+            Some(
+                Dialog::PatchNotes
+                    | Dialog::PublicServers
+                    | Dialog::BadgeRequests
+                    | Dialog::Donation
+            )
+        );
+        if !keep_dialog {
+            self.dialog = None;
+        }
         let api = online.api.clone();
         let pins = online.pins.clone();
         let local_username = online.session.username.clone();
@@ -2827,10 +2838,15 @@ impl App {
             Update::Event(Event::MessageMuted(_)) => return self.mute_time(),
             Update::Event(Event::AccountDeleted(event)) => {
                 if self.mine() == Some(event.user_id) {
+                    let self_deleted = self.account_deleting;
                     self.reset();
                     self.status = self
                         .language
-                        .get("Account deleted by an administrator")
+                        .get(if self_deleted {
+                            "Account deleted"
+                        } else {
+                            "Account deleted by an administrator"
+                        })
                         .into();
                     return Task::none();
                 }
@@ -3146,6 +3162,7 @@ impl App {
                 let own = self.mine().unwrap_or(0);
                 let mut rtc_roster = None;
                 let mut matched = false;
+                let mut admin_muted = self.controls.admin_muted.load(Ordering::Relaxed);
                 if let Some(call) = &mut self.call {
                     if call.room == presence.conversation_id {
                         matched = true;
@@ -3161,6 +3178,7 @@ impl App {
                             .iter()
                             .find(|user| user.user_id == own)
                             .is_some_and(|user| user.admin_muted);
+                        admin_muted = call.admin_muted;
                         call.rtc_users = call
                             .roster
                             .iter()
@@ -3180,6 +3198,9 @@ impl App {
                     }
                 }
                 if matched {
+                    self.controls
+                        .admin_muted
+                        .store(admin_muted, Ordering::Relaxed);
                     if let (Some(rtc), Some(users)) = (&self.rtc, rtc_roster) {
                         let _ = rtc.send(belka_webrtc::Input::Roster(users));
                     }
@@ -3613,6 +3634,7 @@ impl App {
 
     fn stop_call(&mut self) {
         self.stop_rtc();
+        self.controls.admin_muted.store(false, Ordering::Relaxed);
         self.call = None;
         self.stop_ring = None;
         self.stop_media = None;

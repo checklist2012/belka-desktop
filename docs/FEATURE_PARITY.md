@@ -82,7 +82,7 @@ documented platform or library limitation; **No** — not implemented.
 | Admin update check localised results | Yes | Yes | Yes |
 | Force install latest GitHub update | Yes | Yes | Yes |
 | TOTP setup, enable and disable | Yes | Yes | Yes |
-| Self account deletion with password/TOTP/TOTP retry | Yes | Yes | Yes |
+| Self account deletion with password and TOTP | Yes | Yes | Yes |
 | Manual key-pin reset | Yes | Yes | Yes |
 | OS keyring sessions and secrets | Browser storage | Keystore | Yes |
 | Native rendering without WebView | n/a | Yes | Yes |
