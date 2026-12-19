@@ -487,7 +487,7 @@ mod tests {
 
     #[test]
     fn mandatory_strings_are_localized_in_every_language() {
-        let keys = [
+        let keys: [&'static str; 14] = [
             "Block",
             "Unblock",
             "Invisible",

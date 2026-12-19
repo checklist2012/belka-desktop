@@ -26,7 +26,9 @@ async fn control_reconnects_after_close_and_survives_lagged_burst() {
                     .await
                     .unwrap();
                 tokio::time::sleep(Duration::from_millis(50)).await;
-                let _ = socket.close(None).await;
+                let _ = socket
+                    .send(tokio_tungstenite::tungstenite::Message::Close(None))
+                    .await;
             } else {
                 for _ in 0..12 {
                     socket

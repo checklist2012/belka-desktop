@@ -471,7 +471,7 @@ pub enum AuthFailure {
     Other(String),
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Lists {
     pub profile: Option<Profile>,
     pub friends: Vec<Friend>,
@@ -2817,7 +2817,7 @@ impl App {
                         member.presence_status = presence.status.clone();
                     }
                 }
-                for friend in &mut self.lists.friends {
+                for friend in &mut Arc::make_mut(&mut self.lists).friends {
                     if friend.id == presence.user_id {
                         friend.online = presence.online;
                         friend.presence_status = presence.status.clone();
@@ -3359,6 +3359,9 @@ impl App {
         }
         self.alternate_pending = true;
         self.last_alternate = Some(Instant::now());
+        if self.call.is_some() {
+            self.swap_guard = Some(Instant::now());
+        }
         let (gen, socket) = (self.generation, self.socket_generation);
         let settings = self.settings.clone();
         let online = online.clone();
@@ -3660,6 +3663,7 @@ impl App {
 
     fn relay(&mut self, roster: &VoiceRoster) -> Task<Ui> {
         let own = self.mine().unwrap_or(0);
+        self.audio_outputs = belka_media::output_devices();
         let (Some(call), Some(online), Some(control)) = (&mut self.call, &self.online, &self.ctl)
         else {
             return Task::none();

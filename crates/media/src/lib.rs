@@ -185,7 +185,7 @@ impl Playback {
     }
 
     pub fn toggle_muted(&self, user: i64) -> bool {
-        let mut muted = !self.is_muted(user);
+        let muted = !self.is_muted(user);
         self.set_muted(user, muted);
         muted
     }
@@ -634,7 +634,7 @@ impl Relay {
             tokio::try_join!(self.api.media_socket(self.room, &self.ticket), fetch_keys())?;
         let (mut wire_tx, mut wire_rx) = socket.split();
         let (out_tx, mut out_rx) = mpsc::channel::<Message>(48);
-        let mut writer = tokio::spawn(async move {
+        let writer = tokio::spawn(async move {
             let mut tick = time::interval(Duration::from_millis(100));
             tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
             loop {
