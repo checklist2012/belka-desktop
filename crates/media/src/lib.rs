@@ -17,7 +17,7 @@ use cpal::{
 };
 use futures_util::{SinkExt, StreamExt};
 use tokio::{
-    sync::{mpsc, oneshot, watch},
+    sync::{broadcast, mpsc, oneshot, watch},
     time,
 };
 use tokio_tungstenite::tungstenite::Message;
@@ -29,7 +29,7 @@ pub mod voice_note;
 const MAX_AGE: Duration = Duration::from_millis(MAX_FRAME_AGE_MS);
 const MAX_QUEUE: usize = 10;
 const PRIME: usize = 5;
-type Samples = [i16; AUDIO_SAMPLES];
+pub type Samples = [i16; AUDIO_SAMPLES];
 
 #[derive(Debug, thiserror::Error)]
 enum AudioError {
@@ -62,6 +62,18 @@ pub struct Controls {
     pub deafened: AtomicBool,
     pub admin_muted: AtomicBool,
     pub screen_audio: AtomicBool,
+    pub push_to_talk: AtomicBool,
+    pub ptt_held: AtomicBool,
+}
+
+impl Controls {
+    /// Effective microphone gate shared by the WebSocket relay and WebRTC.
+    pub fn microphone_blocked(&self) -> bool {
+        self.muted.load(Ordering::Relaxed)
+            || self.deafened.load(Ordering::Relaxed)
+            || self.admin_muted.load(Ordering::Relaxed)
+            || (self.push_to_talk.load(Ordering::Relaxed) && !self.ptt_held.load(Ordering::Relaxed))
+    }
 }
 
 struct Frame {
@@ -300,6 +312,8 @@ impl ResampleOut {
 fn input<T: Sample + SizedSample>(
     device: &Device,
     config: &StreamConfig,
+    noise_suppression: Option<Arc<AtomicBool>>,
+    rtc_audio: Option<broadcast::Sender<Samples>>,
     mut emit: impl FnMut(Frame) + Send + 'static,
 ) -> Result<Stream, AudioError>
 where
@@ -328,9 +342,28 @@ where
                         index += 1;
                         if index == AUDIO_SAMPLES {
                             index = 0;
+                            let mut samples = buffer;
+                            // Lightweight native noise gate used when noise
+                            // suppression is enabled in Sound and video.
+                            if noise_suppression
+                                .as_ref()
+                                .is_some_and(|enabled| enabled.load(Ordering::Relaxed))
+                            {
+                                let peak = samples
+                                    .iter()
+                                    .map(|sample| sample.unsigned_abs())
+                                    .max()
+                                    .unwrap_or(0);
+                                if peak < 240 {
+                                    samples.fill(0);
+                                }
+                            }
+                            if let Some(rtc) = &rtc_audio {
+                                let _ = rtc.send(samples);
+                            }
                             emit(Frame {
                                 received: Instant::now(),
-                                samples: buffer,
+                                samples,
                             });
                         }
                     });
@@ -397,10 +430,7 @@ fn output<T: Sample + SizedSample + FromSample<f32>>(
                             if kind == 0 && rtc_peers[..rtc_count].contains(&peer) {
                                 sample = 0;
                             }
-                            if muted
-                                .as_deref()
-                                .is_some_and(|muted| muted.contains(&peer))
-                            {
+                            if muted.as_deref().is_some_and(|muted| muted.contains(&peer)) {
                                 sample = 0;
                             } else {
                                 let volume = volumes
@@ -432,13 +462,13 @@ fn microphone(host: &cpal::Host, tx: mpsc::Sender<Frame>) -> Option<Stream> {
         let supported = device.default_input_config().ok()?;
         let config = supported.config();
         let stream = match supported.sample_format() {
-            SampleFormat::F32 => input::<f32>(&device, &config, move |frame| {
+            SampleFormat::F32 => input::<f32>(&device, &config, None, None, move |frame| {
                 let _ = tx.try_send(frame);
             }),
-            SampleFormat::I16 => input::<i16>(&device, &config, move |frame| {
+            SampleFormat::I16 => input::<i16>(&device, &config, None, None, move |frame| {
                 let _ = tx.try_send(frame);
             }),
-            SampleFormat::U16 => input::<u16>(&device, &config, move |frame| {
+            SampleFormat::U16 => input::<u16>(&device, &config, None, None, move |frame| {
                 let _ = tx.try_send(frame);
             }),
             _ => return None,
@@ -449,21 +479,47 @@ fn microphone(host: &cpal::Host, tx: mpsc::Sender<Frame>) -> Option<Stream> {
     })
 }
 
-fn tagged_microphone(host: &cpal::Host, tx: mpsc::Sender<(u8, Frame)>) -> Option<Stream> {
-    host.default_input_device().and_then(|device| {
+fn input_device(host: &cpal::Host, preferred: &str) -> Option<Device> {
+    let chosen = if !preferred.trim().is_empty() {
+        host.input_devices().ok().and_then(|devices| {
+            devices
+                .into_iter()
+                .find(|device| device.name().is_ok_and(|name| name == preferred))
+        })
+    } else {
+        None
+    };
+    chosen.or_else(|| host.default_input_device())
+}
+
+fn tagged_microphone(
+    host: &cpal::Host,
+    tx: mpsc::Sender<(u8, Frame)>,
+    preferred: &str,
+    noise: Arc<AtomicBool>,
+    rtc_audio: Option<broadcast::Sender<Samples>>,
+) -> Option<Stream> {
+    input_device(host, preferred).and_then(|device| {
         let supported = device.default_input_config().ok()?;
         let config = supported.config();
         let tx = tx.clone();
+        let noise = Some(noise);
         let stream = match supported.sample_format() {
-            SampleFormat::F32 => input::<f32>(&device, &config, move |frame| {
-                let _ = tx.try_send((0, frame));
-            }),
-            SampleFormat::I16 => input::<i16>(&device, &config, move |frame| {
-                let _ = tx.try_send((0, frame));
-            }),
-            SampleFormat::U16 => input::<u16>(&device, &config, move |frame| {
-                let _ = tx.try_send((0, frame));
-            }),
+            SampleFormat::F32 => {
+                input::<f32>(&device, &config, noise, rtc_audio.clone(), move |frame| {
+                    let _ = tx.try_send((0, frame));
+                })
+            }
+            SampleFormat::I16 => {
+                input::<i16>(&device, &config, noise, rtc_audio.clone(), move |frame| {
+                    let _ = tx.try_send((0, frame));
+                })
+            }
+            SampleFormat::U16 => {
+                input::<u16>(&device, &config, noise, rtc_audio.clone(), move |frame| {
+                    let _ = tx.try_send((0, frame));
+                })
+            }
             _ => return None,
         }
         .ok()?;
@@ -472,37 +528,45 @@ fn tagged_microphone(host: &cpal::Host, tx: mpsc::Sender<(u8, Frame)>) -> Option
     })
 }
 
-fn monitor_device(host: &cpal::Host) -> Option<Device> {
+fn monitor_device(host: &cpal::Host, preferred: &str) -> Option<Device> {
     let devices = host.input_devices().ok()?;
+    let mut fallback = None;
     for device in devices {
         let Ok(name) = device.name() else {
             continue;
         };
+        if !preferred.trim().is_empty() && name == preferred {
+            return Some(device);
+        }
         let lowered = name.to_ascii_lowercase();
         if lowered.contains("monitor")
             || lowered.contains("loopback")
             || lowered.contains("stereo mix")
             || lowered.contains("what u hear")
         {
-            return Some(device);
+            fallback = Some(device);
         }
     }
-    None
+    fallback
 }
 
-fn monitor_capture(host: &cpal::Host, tx: mpsc::Sender<(u8, Frame)>) -> Option<Stream> {
-    let device = monitor_device(host)?;
+fn monitor_capture(
+    host: &cpal::Host,
+    tx: mpsc::Sender<(u8, Frame)>,
+    preferred: &str,
+) -> Option<Stream> {
+    let device = monitor_device(host, preferred)?;
     let supported = device.default_input_config().ok()?;
     let config = supported.config();
     let tx = tx.clone();
     let stream = match supported.sample_format() {
-        SampleFormat::F32 => input::<f32>(&device, &config, move |frame| {
+        SampleFormat::F32 => input::<f32>(&device, &config, None, None, move |frame| {
             let _ = tx.try_send((3, frame));
         }),
-        SampleFormat::I16 => input::<i16>(&device, &config, move |frame| {
+        SampleFormat::I16 => input::<i16>(&device, &config, None, None, move |frame| {
             let _ = tx.try_send((3, frame));
         }),
-        SampleFormat::U16 => input::<u16>(&device, &config, move |frame| {
+        SampleFormat::U16 => input::<u16>(&device, &config, None, None, move |frame| {
             let _ = tx.try_send((3, frame));
         }),
         _ => return None,
@@ -553,6 +617,18 @@ pub fn output_devices() -> Vec<String> {
     names
 }
 
+pub fn input_devices() -> Vec<String> {
+    let host = cpal::default_host();
+    let mut names: Vec<String> = host
+        .input_devices()
+        .map(|devices| devices.filter_map(|device| device.name().ok()).collect())
+        .unwrap_or_default();
+    names.sort();
+    names.dedup();
+    names
+}
+
+#[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
 fn audio(
     tx: mpsc::Sender<(u8, Frame)>,
@@ -561,10 +637,15 @@ fn audio(
     mut stop: oneshot::Receiver<()>,
     notices: mpsc::Sender<Notice>,
     preferred: String,
+    microphone: String,
+    screen_audio_device: String,
+    noise_suppression: bool,
+    rtc_audio: Option<broadcast::Sender<Samples>>,
     started: oneshot::Sender<bool>,
 ) {
     let host = cpal::default_host();
-    let capture = tagged_microphone(&host, tx.clone());
+    let noise = Arc::new(AtomicBool::new(noise_suppression));
+    let capture = tagged_microphone(&host, tx.clone(), &microphone, noise, rtc_audio);
     let playback = output_stream(&host, mixer, controls.clone(), &preferred);
     let ok = notices
         .blocking_send(Notice::Started {
@@ -581,7 +662,7 @@ fn audio(
         let enabled = controls.screen_audio.load(Ordering::Relaxed);
         if enabled {
             if monitor.is_none() {
-                monitor = monitor_capture(&host, tx.clone());
+                monitor = monitor_capture(&host, tx.clone(), &screen_audio_device);
             }
         } else if monitor.is_some() {
             monitor = None;
@@ -609,6 +690,11 @@ pub struct Relay {
     pub video: mpsc::Receiver<video::Capture>,
     pub recipients: watch::Receiver<Vec<i64>>,
     pub output_device: String,
+    pub microphone: String,
+    pub screen_audio_device: String,
+    pub noise_suppression: bool,
+    /// Microphone frames forwarded to the optional WebRTC audio track.
+    pub rtc_audio: Option<broadcast::Sender<Samples>>,
 }
 
 impl Relay {
@@ -663,6 +749,10 @@ impl Relay {
         let audio_controls = self.controls.clone();
         let audio_notices = notices.clone();
         let preferred = self.output_device.clone();
+        let microphone = self.microphone.clone();
+        let screen_audio_device = self.screen_audio_device.clone();
+        let noise_suppression = self.noise_suppression;
+        let rtc_audio = self.rtc_audio.clone();
         tokio::task::spawn_blocking(move || {
             audio(
                 capture_tx,
@@ -671,6 +761,10 @@ impl Relay {
                 audio_stop,
                 audio_notices,
                 preferred,
+                microphone,
+                screen_audio_device,
+                noise_suppression,
+                rtc_audio,
                 started_tx,
             )
         });
@@ -739,9 +833,7 @@ impl Relay {
                     let recipients = self.recipients.borrow().clone();
                     if recipients.is_empty() { continue; }
                     if kind == 0 {
-                        let gated = self.controls.muted.load(Ordering::Relaxed)
-                            || self.controls.deafened.load(Ordering::Relaxed)
-                            || self.controls.admin_muted.load(Ordering::Relaxed);
+                        let gated = self.controls.microphone_blocked();
                         let peak = if gated {
                             0
                         } else {
@@ -843,10 +935,7 @@ impl Relay {
     }
 }
 
-fn send_or_drop(
-    out_tx: &mpsc::Sender<Message>,
-    message: Message,
-) -> Result<(), belka_api::Error> {
+fn send_or_drop(out_tx: &mpsc::Sender<Message>, message: Message) -> Result<(), belka_api::Error> {
     match out_tx.try_send(message) {
         Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => Ok(()),
         Err(mpsc::error::TrySendError::Closed(_)) => Err(belka_api::Error::Socket),
@@ -869,7 +958,9 @@ fn queue_audio(
         bytes[index * 2..index * 2 + 2].copy_from_slice(&sample.to_le_bytes());
     }
     for &peer in recipients {
-        let Some(key) = keys.get(&peer) else { continue; };
+        let Some(key) = keys.get(&peer) else {
+            continue;
+        };
         let packet = seal_media(key, room, own_id, peer, kind, &bytes)?;
         send_or_drop(out_tx, Message::binary(packet))?;
     }
@@ -973,6 +1064,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn microphone_gate_honours_mute_deafen_admin_and_push_to_talk() {
+        let controls = Controls::default();
+        assert!(!controls.microphone_blocked());
+        controls.push_to_talk.store(true, Ordering::Relaxed);
+        assert!(controls.microphone_blocked());
+        controls.ptt_held.store(true, Ordering::Relaxed);
+        assert!(!controls.microphone_blocked());
+        controls.muted.store(true, Ordering::Relaxed);
+        assert!(controls.microphone_blocked());
+        controls.muted.store(false, Ordering::Relaxed);
+        controls.deafened.store(true, Ordering::Relaxed);
+        assert!(controls.microphone_blocked());
+        controls.deafened.store(false, Ordering::Relaxed);
+        controls.admin_muted.store(true, Ordering::Relaxed);
+        assert!(controls.microphone_blocked());
+    }
+
+    #[test]
     fn playback_discards_stale_frames_and_reprimes_after_an_outage() {
         let mut queue = Queue::default();
         let start = Instant::now();
@@ -1019,7 +1128,11 @@ mod tests {
             input.push(sample, |resampled| output.push(resampled));
         }
         assert!(output.len().abs_diff(24_000) <= 2);
-        assert!(output.windows(2).all(|pair| (pair[0] - pair[1]).abs() < 0.01));
+        assert!(
+            output
+                .windows(2)
+                .all(|pair| (pair[0] - pair[1]).abs() < 0.01)
+        );
 
         let mut resampler = ResampleOut::new(48_000);
         let mut cursor = 0i16;

@@ -26,7 +26,12 @@ pub struct Settings {
     pub last_clear: Option<String>,
     pub last_ygg: Option<String>,
     pub output_device: String,
+    pub microphone: String,
+    pub camera: String,
+    pub screen_audio: String,
     pub noise_suppression: bool,
+    pub push_to_talk: bool,
+    pub notification_sound: bool,
 }
 
 impl Default for Settings {
@@ -47,7 +52,12 @@ impl Default for Settings {
             last_clear: None,
             last_ygg: None,
             output_device: String::new(),
+            microphone: String::new(),
+            camera: String::new(),
+            screen_audio: String::new(),
             noise_suppression: true,
+            push_to_talk: false,
+            notification_sound: true,
         }
     }
 }
@@ -82,7 +92,11 @@ fn session_slot(network: Network, origin: &str, user: &str) -> Option<keyring::E
 }
 
 fn device_slot(network: Network, origin: &str) -> Option<keyring::Entry> {
-    keyring::Entry::new("Belka Desktop Device Sessions", &instance_key(network, origin)).ok()
+    keyring::Entry::new(
+        "Belka Desktop Device Sessions",
+        &instance_key(network, origin),
+    )
+    .ok()
 }
 
 pub fn device_session(network: Network, origin: &str) -> Option<belka_api::SavedSession> {
@@ -93,7 +107,9 @@ pub fn device_session(network: Network, origin: &str) -> Option<belka_api::Saved
 pub fn forget_device_session(network: Network, origin: &str, active: Option<&belka_api::Api>) {
     let Ok(_guard) = VAULT.lock() else { return };
     if let Some(entry) = device_slot(network, origin) {
-        if active.is_none_or(|api| read_slot(&entry).is_some_and(|saved| api.matches_session(&saved))) {
+        if active
+            .is_none_or(|api| read_slot(&entry).is_some_and(|saved| api.matches_session(&saved)))
+        {
             let _ = entry.delete_credential();
         }
     }
@@ -181,7 +197,9 @@ impl Store {
         preferences.ca.clear();
         preferences.ca_sha256 = None;
         preferences.proxy.clear();
-        self.0.lock().ok()?
+        self.0
+            .lock()
+            .ok()?
             .execute(
                 "INSERT OR REPLACE INTO settings VALUES (1, ?1)",
                 [serde_json::to_string(&preferences).ok()?],
@@ -191,19 +209,31 @@ impl Store {
     }
 
     pub fn instance_list(&self, kind: &str) -> Instances {
-        self.0.lock().ok().and_then(|db| {
-            let data: String = db.query_row(
-                "SELECT value FROM instance_lists WHERE kind=?1", [kind], |row| row.get(0),
-            ).ok()?;
-            serde_json::from_str(&data).ok()
-        }).unwrap_or_default()
+        self.0
+            .lock()
+            .ok()
+            .and_then(|db| {
+                let data: String = db
+                    .query_row(
+                        "SELECT value FROM instance_lists WHERE kind=?1",
+                        [kind],
+                        |row| row.get(0),
+                    )
+                    .ok()?;
+                serde_json::from_str(&data).ok()
+            })
+            .unwrap_or_default()
     }
 
     pub fn save_instance_list(&self, kind: &str, list: &Instances) -> Option<()> {
-        self.0.lock().ok()?.execute(
-            "INSERT OR REPLACE INTO instance_lists VALUES (?1, ?2)",
-            params![kind, serde_json::to_string(list).ok()?],
-        ).ok()?;
+        self.0
+            .lock()
+            .ok()?
+            .execute(
+                "INSERT OR REPLACE INTO instance_lists VALUES (?1, ?2)",
+                params![kind, serde_json::to_string(list).ok()?],
+            )
+            .ok()?;
         Some(())
     }
 
@@ -213,7 +243,8 @@ impl Store {
                 "SELECT 1 FROM restore_sessions WHERE instance=?1",
                 [instance_key(network, origin)],
                 |_| Ok(()),
-            ).is_ok()
+            )
+            .is_ok()
         })
     }
 
@@ -223,10 +254,13 @@ impl Store {
         } else {
             "DELETE FROM restore_sessions WHERE instance=?1"
         };
-        self.0.lock().ok()?.execute(query, [instance_key(network, origin)]).ok()?;
+        self.0
+            .lock()
+            .ok()?
+            .execute(query, [instance_key(network, origin)])
+            .ok()?;
         Some(())
     }
-
 }
 
 fn instance_key(network: Network, origin: &str) -> String {
@@ -305,7 +339,6 @@ impl Pins for InstancePins {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -355,5 +388,8 @@ mod tests {
         assert!(settings.autoplay);
         assert!(!settings.square);
         assert_eq!(settings.theme, 0);
+        assert!(settings.noise_suppression);
+        assert!(!settings.push_to_talk);
+        assert!(settings.notification_sound);
     }
 }

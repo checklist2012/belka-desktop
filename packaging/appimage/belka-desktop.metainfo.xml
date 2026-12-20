@@ -12,9 +12,9 @@
       and group messages, friends, servers, voice messages and calls.
     </p>
     <p>
-      Calls use the WebSocket media relay at /voice-media/{room} as the primary
-      transport, with optional receive-only WebRTC audio signalled through
-      voice_signal and automatic fallback to the relay.
+      Calls use the WebSocket media relay at /voice-media/{room} for media and
+      fallback, with optional bidirectional WebRTC audio (send and receive)
+      signalled through voice_signal when the instance enables WebRTC.
     </p>
   </description>
   <launchable type="desktop-id">belka-desktop.desktop</launchable>
@@ -30,6 +30,7 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.5.0" date="2026-12-20"/>
     <release version="0.4.2" date="2026-12-20"/>
     <release version="0.3.0" date="2026-12-20"/>
   </releases>

@@ -281,10 +281,12 @@ pub struct Server {
     pub id: i64,
     pub name: String,
     #[serde(default)]
+    pub owner_id: i64,
+    #[serde(default)]
     pub permissions: ServerPermissions,
 }
 
-#[derive(Clone, Default, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ServerPermissions {
     #[serde(default)]
     pub manage_channels: bool,
@@ -298,6 +300,23 @@ pub struct ServerPermissions {
     pub kick: bool,
     #[serde(default)]
     pub ban: bool,
+    #[serde(default)]
+    pub send_messages: bool,
+    #[serde(default)]
+    pub join_voice: bool,
+}
+
+impl ServerPermissions {
+    pub fn can_grant(&self, desired: &Self) -> bool {
+        (!desired.manage_server || self.manage_server)
+            && (!desired.manage_roles || self.manage_roles)
+            && (!desired.manage_channels || self.manage_channels)
+            && (!desired.invite || self.invite)
+            && (!desired.kick || self.kick)
+            && (!desired.ban || self.ban)
+            && (!desired.send_messages || self.send_messages)
+            && (!desired.join_voice || self.join_voice)
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -305,6 +324,8 @@ pub struct Channel {
     pub id: i64,
     pub name: String,
     pub kind: String,
+    #[serde(default)]
+    pub voice_members: Vec<VoiceUser>,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -651,6 +672,46 @@ pub struct ServerRole {
     pub color: Option<String>,
     #[serde(default)]
     pub rank: i64,
+    #[serde(default)]
+    pub permissions: ServerPermissions,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+pub struct AdminSettings {
+    #[serde(default)]
+    pub message_limit: i64,
+    #[serde(default)]
+    pub history_limit: i64,
+    #[serde(default)]
+    pub weekly_clean: bool,
+    #[serde(default = "default_true")]
+    pub auto_update: bool,
+    #[serde(default)]
+    pub text_channels_limit: i64,
+    #[serde(default)]
+    pub voice_channels_limit: i64,
+    #[serde(default)]
+    pub voice_room_limit: i64,
+    #[serde(default)]
+    pub group_limit: i64,
+    #[serde(default)]
+    pub voice_message_limit: i64,
+    #[serde(default)]
+    pub media_transport: String,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct PublicStats {
+    #[serde(default)]
+    pub users: i64,
+    #[serde(default)]
+    pub servers: i64,
+    #[serde(default)]
+    pub messages: i64,
 }
 
 #[derive(Clone, Deserialize)]
@@ -765,4 +826,43 @@ pub enum Command {
     CallEnd {
         conversation_id: i64,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ServerPermissions;
+
+    #[test]
+    fn role_permissions_can_only_grant_what_the_actor_holds() {
+        let manager = ServerPermissions {
+            manage_roles: true,
+            manage_channels: true,
+            send_messages: true,
+            join_voice: true,
+            ..ServerPermissions::default()
+        };
+        let allowed = ServerPermissions {
+            manage_channels: true,
+            send_messages: true,
+            ..ServerPermissions::default()
+        };
+        let forbidden = ServerPermissions {
+            manage_server: true,
+            ..ServerPermissions::default()
+        };
+        assert!(manager.can_grant(&allowed));
+        assert!(!manager.can_grant(&forbidden));
+
+        let owner = ServerPermissions {
+            manage_server: true,
+            manage_roles: true,
+            manage_channels: true,
+            invite: true,
+            kick: true,
+            ban: true,
+            send_messages: true,
+            join_voice: true,
+        };
+        assert!(owner.can_grant(&owner));
+    }
 }

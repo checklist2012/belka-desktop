@@ -9,13 +9,13 @@ use belka_api::{post_empty, Api, Link, Update};
 use belka_crypto::{Pins, Session};
 use belka_media::{video, Controls, Notice, Relay};
 use belka_protocol::{
-    CallEvent, Channel, Command, Conversation, Event, Friend, Instance, Invitation,
-    Member, Message, Network, Presence, Profile, Reply, ReplyMessage, RtcConfig, Server,
-    UpdateCheck, VoiceMessage, VoiceRoster,
+    AdminSettings, CallEvent, Channel, Command, Conversation, Event, Friend, Instance, Invitation,
+    Member, Message, Network, Peer, Presence, Profile, PublicStats, Reply, ReplyMessage, RtcConfig,
+    Server, ServerPermissions, UpdateCheck, VoiceMessage, VoiceRoster,
 };
 use iced::{event, keyboard, widget::scrollable, window, Subscription, Task};
 use serde_json::{json, Value};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use zeroize::Zeroizing;
 
 use crate::{
@@ -27,6 +27,9 @@ use crate::{
 
 const RING: &[u8] = include_bytes!("../../../assets/ring.ogg");
 const NOTIFICATION: &[u8] = include_bytes!("../../../assets/notif.ogg");
+const REACTION_COLORS: [&str; 6] = [
+    "#ff4d6d", "#ff8fab", "#ffd166", "#8ce99a", "#74c0fc", "#e599f7",
+];
 
 pub struct Online {
     api: Api,
@@ -52,8 +55,8 @@ pub struct FileCard {
 }
 
 const PREVIEW_EXT: &[&str] = &[
-    "png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "mp4", "webm", "mov", "mp3", "wav",
-    "ogg", "opus", "pdf", "txt",
+    "png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "mp4", "webm", "mov", "mp3", "wav", "ogg",
+    "opus", "pdf", "txt",
 ];
 
 fn is_gofile(url: &url::Url) -> bool {
@@ -231,6 +234,57 @@ impl ChatMessage {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ProfileAnchor {
+    Sidebar,
+    Chat,
+    Roster,
+    Voice,
+    Settings,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ConsoleTab {
+    Overview,
+    Members,
+    Roles,
+    Channels,
+}
+
+#[derive(Clone)]
+pub enum PromptAction {
+    CreateRoom,
+    CreateServer,
+    Dm,
+    JoinInvite,
+    RenameServer(i64),
+    MakeAdmin { user_id: i64, username: String },
+    DeleteUser { user_id: i64, username: String },
+    NewChannel { server: i64 },
+    CallAdd,
+    InviteToVoice,
+}
+
+#[derive(Clone)]
+pub struct PromptState {
+    pub action: PromptAction,
+    pub value: String,
+}
+
+/// One effective presence function shared by friends, rosters, profiles and
+/// the account dot. `online` is the server's connection truth; the stored raw
+/// status is only a preference and must never make an offline user look online.
+pub fn effective_presence(online: bool, raw_status: &str) -> &'static str {
+    if !online {
+        return "offline";
+    }
+    match raw_status {
+        "dnd" => "dnd",
+        "invisible" => "offline",
+        _ => "online",
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Panel {
     Chat,
     Settings,
@@ -268,6 +322,12 @@ pub struct Call {
     video_tx: Option<mpsc::Sender<video::Capture>>,
     recipients: Option<watch::Sender<Vec<i64>>>,
     pub attempts: u8,
+    pub started: Instant,
+    pub rtc_enabled: bool,
+    pub rtc_bridge: bool,
+    rtc_capture: broadcast::Sender<belka_media::Samples>,
+    pub heart_color: usize,
+    pub laugh_color: usize,
 }
 
 #[derive(Clone)]
@@ -295,6 +355,18 @@ pub enum Field {
     DonationUrl,
     RoleName,
     RoleColor,
+    RoleRank,
+    ChannelName,
+    AdmMessageLimit,
+    AdmHistoryLimit,
+    AdmTextChannels,
+    AdmVoiceChannels,
+    AdmVoiceLimit,
+    AdmGroupLimit,
+    AdmVoiceMsgLimit,
+    Microphone,
+    Camera,
+    ScreenAudio,
 }
 
 #[derive(Clone)]
@@ -337,9 +409,15 @@ pub enum Action {
     DonationSave(String),
     OpenLink(String),
     AdminDeleteUser(i64),
-    CreateRole(i64, String),
+    SaveRole(i64, Option<i64>),
     DeleteRole(i64, i64),
     AssignRole(i64, i64, Option<i64>),
+    RemoveFriend(i64),
+    RenameServer(i64, String),
+    DeleteServer(i64),
+    GrantAdmin(i64, String),
+    SaveAdmin(AdminSettings),
+    AdminCleanup,
 }
 
 #[derive(Clone, Copy)]
@@ -375,6 +453,7 @@ pub enum Ui {
     Theme(u8),
     Square(bool),
     Mute(bool),
+    NotificationSound(bool),
     Autoplay(bool),
     Language(&'static str),
     Select(i64, String),
@@ -411,7 +490,7 @@ pub enum Ui {
     Search,
     Found(u64, String, Result<Vec<Profile>, String>),
     Roster,
-    Profile(i64),
+    Profile(i64, ProfileAnchor),
     ProfileLoaded(u64, i64, Result<Profile, String>),
     Close,
     Focus(bool),
@@ -437,16 +516,17 @@ pub enum Ui {
     TotpConfigured(u64, Result<Option<Zeroizing<String>>, String>),
     Confirm(Action),
     Keys,
-    GetKeys(u64, i64, Result<Vec<(String, String)>, String>),
+    GetKeys(u64, i64, Result<(Vec<(String, String)>, Vec<Peer>), String>),
     StartCall(i64, String, bool),
     JoinAvailableCall(i64, String, bool),
     Answer(bool),
     InviteAnswered(u64, i64, Result<(), String>),
+    ReturnToCall,
     InviteDeclined(u64, Result<(), String>),
     Hangup,
     Mic,
     Deafen,
-    CallReaction(&'static str),
+    CallReaction(&'static str, &'static str),
     CallAdd,
     SwitchCamera,
     ToggleScreenAudio,
@@ -478,6 +558,29 @@ pub enum Ui {
     Roles(u64, i64, Result<Vec<belka_protocol::ServerRole>, String>),
     WorkshopInfoLoaded(u64, Result<belka_protocol::AndroidUpdateInfo, String>),
     Copy(String),
+    PromptInput(String),
+    PromptSubmit,
+    ConfirmRun(Action),
+    CopyMessage(i64),
+    ReplyFromMessage(i64),
+    RolePerm(&'static str),
+    OpenRoleEditor(Option<i64>),
+    SaveRole,
+    SaveAdmin,
+    AdminLoaded(u64, Result<AdminSettings, String>),
+    AdminSaved(u64, Result<(), String>),
+    ConsoleMembers(u64, i64, Result<Vec<Member>, String>),
+    StatsLoaded(Result<PublicStats, String>),
+    SaveDonation(String),
+    NoiseSuppression(bool),
+    PushToTalk(bool),
+    Ptt(bool),
+    AdminWeekly(bool),
+    AdminAutoUpdate(bool),
+    AdminWebrtc(bool),
+    ConsoleTab(ConsoleTab),
+    ChannelKind(&'static str),
+    MixVolumeAbs(i64, f32),
     Noop,
 }
 
@@ -516,15 +619,23 @@ pub enum Dialog {
         secret: Option<Zeroizing<String>>,
     },
     Confirm(Action),
-    Keys(Vec<(String, String)>),
+    Keys,
     DeleteAccount,
     PatchNotes,
     PublicServers,
     Donation,
+    ConfigurePayment,
     BadgeRequest(&'static str),
     BadgeRequests,
     InviteLink(String),
     Workshop,
+    Prompt(PromptState),
+    MessageActions(i64),
+    ReactionPicker(i64),
+    ParticipantMenu(i64),
+    MediaSettings,
+    ServerConsole(ConsoleTab),
+    RoleEditor(Option<i64>),
 }
 
 static NOTIFICATION_CLICKS: std::sync::Mutex<Vec<i64>> = std::sync::Mutex::new(Vec::new());
@@ -558,6 +669,8 @@ pub struct App {
     pub presence: HashMap<i64, Presence>,
     pub show_roster: bool,
     pub show_profile: Option<Profile>,
+    pub profile_anchor: ProfileAnchor,
+    pub call_notice: Option<(String, Instant)>,
     pub draft: String,
     pub reply: Option<Reply>,
     pub highlight: Option<i64>,
@@ -568,9 +681,9 @@ pub struct App {
     pub name: String,
     pub invite: String,
     pub group_user: String,
-    pub dialog: Option<Dialog>,
+    pub dialogs: Vec<Dialog>,
     pub message_limit: usize,
-    rtc_config: RtcConfig,
+    pub rtc_config: RtcConfig,
     pub mute_until: Option<Instant>,
     pub playing: Option<i64>,
     pub voice_played: HashSet<i64>,
@@ -601,6 +714,28 @@ pub struct App {
     pub roles: Vec<belka_protocol::ServerRole>,
     pub role_name: String,
     pub role_color: String,
+    pub role_rank: String,
+    pub role_permissions: ServerPermissions,
+    pub role_edit_id: Option<i64>,
+    pub channel_name: String,
+    pub channel_kind: String,
+    pub console_members: Vec<Member>,
+    pub console_loaded: Option<i64>,
+    pub admin_loaded: bool,
+    pub adm_message_limit: String,
+    pub adm_history_limit: String,
+    pub adm_text_channels: String,
+    pub adm_voice_channels: String,
+    pub adm_voice_limit: String,
+    pub adm_group_limit: String,
+    pub adm_voice_msg_limit: String,
+    pub adm_weekly: bool,
+    pub adm_auto_update: bool,
+    pub adm_webrtc: bool,
+    pub admin_status: String,
+    pub audio_inputs: Vec<String>,
+    pub stats: Option<PublicStats>,
+    pub key_peers: Vec<Peer>,
     store: Option<Arc<Store>>,
     prepared: Option<Prepared>,
     connection_task: Option<iced::task::Handle>,
@@ -618,9 +753,11 @@ pub struct App {
     list_revision: u64,
     media_generation: u64,
     capture_generation: u64,
-    loading: bool,
+    pub loading: bool,
     sending: bool,
     account_deleting: bool,
+    cleanup_pending: bool,
+    reaction_pending: Option<i64>,
     pending_success: Option<&'static str>,
     window_focused: bool,
     last_notice: Option<Instant>,
@@ -652,16 +789,21 @@ async fn resume_saved(
     password: &Zeroizing<String>,
 ) -> Option<(Api, Arc<Session>)> {
     let (origin, user) = (api.origin().to_owned(), username.to_owned());
-    let mut saved = tokio::task::spawn_blocking(move || store::stored_session(network, &origin, &user))
-        .await
-        .ok()??;
-    let restored = api.clone()
+    let mut saved =
+        tokio::task::spawn_blocking(move || store::stored_session(network, &origin, &user))
+            .await
+            .ok()??;
+    let restored = api
+        .clone()
         .resume(&saved, username, password.clone())
         .await
         .ok()?;
     if saved.enable_device_restore(&restored.1).is_ok() {
         let origin = api.origin().to_owned();
-        let _ = tokio::task::spawn_blocking(move || store::store_device_session(network, &origin, &saved)).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            store::store_device_session(network, &origin, &saved)
+        })
+        .await;
     }
     Some(restored)
 }
@@ -677,7 +819,8 @@ async fn forget_saved(network: Network, online: Arc<Online>) {
                 Some(&online.api),
             );
         }
-    }).await;
+    })
+    .await;
 }
 
 fn receiver_stream<T: Send + 'static>(
@@ -749,6 +892,8 @@ impl App {
             presence: HashMap::new(),
             show_roster: false,
             show_profile: None,
+            profile_anchor: ProfileAnchor::Sidebar,
+            call_notice: None,
             draft: String::new(),
             reply: None,
             highlight: None,
@@ -759,7 +904,7 @@ impl App {
             name: String::new(),
             invite: String::new(),
             group_user: String::new(),
-            dialog: None,
+            dialogs: Vec::new(),
             message_limit: 500,
             rtc_config: RtcConfig::default(),
             playing: None,
@@ -791,6 +936,28 @@ impl App {
             roles: Vec::new(),
             role_name: String::new(),
             role_color: String::new(),
+            role_rank: String::new(),
+            role_permissions: ServerPermissions::default(),
+            role_edit_id: None,
+            channel_name: String::new(),
+            channel_kind: "text".into(),
+            console_members: Vec::new(),
+            console_loaded: None,
+            admin_loaded: false,
+            adm_message_limit: String::new(),
+            adm_history_limit: String::new(),
+            adm_text_channels: String::new(),
+            adm_voice_channels: String::new(),
+            adm_voice_limit: String::new(),
+            adm_group_limit: String::new(),
+            adm_voice_msg_limit: String::new(),
+            adm_weekly: false,
+            adm_auto_update: true,
+            adm_webrtc: false,
+            admin_status: String::new(),
+            audio_inputs: Vec::new(),
+            stats: None,
+            key_peers: Vec::new(),
             mute_until: None,
             store,
             prepared: None,
@@ -812,6 +979,8 @@ impl App {
             loading: false,
             sending: false,
             account_deleting: false,
+            cleanup_pending: false,
+            reaction_pending: None,
             pending_success: None,
             window_focused: true,
             last_notice: None,
@@ -833,8 +1002,12 @@ impl App {
         };
         let initial_origin = Api::parse_origin(&app.settings.endpoint, app.settings.network).ok();
         app.instances = connection::instances(
-            app.store.as_deref(), app.settings.network,
-            initial_origin.as_ref().map_or(&app.settings.endpoint, url::Url::as_str), &[],
+            app.store.as_deref(),
+            app.settings.network,
+            initial_origin
+                .as_ref()
+                .map_or(&app.settings.endpoint, url::Url::as_str),
+            &[],
         );
         let startup = if returning {
             app.prepare(app.settings.clone(), true)
@@ -860,6 +1033,14 @@ impl App {
                 key: keyboard::Key::Named(keyboard::key::Named::Escape),
                 ..
             }) if handled == event::Status::Ignored => Some(Ui::Close),
+            iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(keyboard::key::Named::Space),
+                ..
+            }) if handled == event::Status::Ignored => Some(Ui::Ptt(true)),
+            iced::Event::Keyboard(keyboard::Event::KeyReleased {
+                key: keyboard::Key::Named(keyboard::key::Named::Space),
+                ..
+            }) => Some(Ui::Ptt(false)),
             _ => None,
         });
         let tick = iced::time::every(Duration::from_secs(1)).map(|_| Ui::Tick);
@@ -900,14 +1081,38 @@ impl App {
                 Field::AudioOutput => {
                     self.settings.output_device = value;
                     self.save();
-                    if let Some(call) = &self.call {
-                        if call.phase == CallPhase::Active {
-                            let room = call.room;
-                            self.stop_media = None;
-                            self.stop_rtc();
-                            self.media_generation = self.media_generation.wrapping_add(1);
-                            self.join(room);
+                    self.restart_media();
+                }
+                Field::Microphone => {
+                    self.settings.microphone = value;
+                    self.save();
+                    self.restart_media();
+                }
+                Field::ScreenAudio => {
+                    self.settings.screen_audio = value;
+                    self.save();
+                    self.restart_media();
+                }
+                Field::Camera => {
+                    self.settings.camera = value;
+                    self.save();
+                    if let Some(call) = &mut self.call {
+                        call.camera_index = self.settings.camera.parse().unwrap_or(0);
+                    }
+                    let active = self
+                        .call
+                        .as_ref()
+                        .is_some_and(|call| call.captures.contains_key(&video::Source::Camera));
+                    if active {
+                        if let Some(call) = &mut self.call {
+                            call.captures.remove(&video::Source::Camera);
                         }
+                        if let Some(user) = self.mine() {
+                            if let Some(call) = &mut self.call {
+                                call.video.remove(&(user, 1));
+                            }
+                        }
+                        return self.capture(video::Source::Camera);
                     }
                 }
                 Field::Bio => self.bio = value,
@@ -917,6 +1122,15 @@ impl App {
                 Field::DonationUrl => self.donation_url = value,
                 Field::RoleName => self.role_name = value,
                 Field::RoleColor => self.role_color = value,
+                Field::RoleRank => self.role_rank = value,
+                Field::ChannelName => self.channel_name = value,
+                Field::AdmMessageLimit => self.adm_message_limit = value,
+                Field::AdmHistoryLimit => self.adm_history_limit = value,
+                Field::AdmTextChannels => self.adm_text_channels = value,
+                Field::AdmVoiceChannels => self.adm_voice_channels = value,
+                Field::AdmVoiceLimit => self.adm_voice_limit = value,
+                Field::AdmGroupLimit => self.adm_group_limit = value,
+                Field::AdmVoiceMsgLimit => self.adm_voice_msg_limit = value,
             },
             Ui::Authenticate(register) => return self.authenticate(register),
             Ui::Authenticated(gen, result) if gen == self.generation => {
@@ -934,8 +1148,10 @@ impl App {
                         async move {
                             forget_saved(network, online.clone()).await;
                             let _ = tokio::time::timeout(
-                                Duration::from_secs(4), post_empty(&online.api, "/logout"),
-                            ).await;
+                                Duration::from_secs(4),
+                                post_empty(&online.api, "/logout"),
+                            )
+                            .await;
                         },
                         move |_| Ui::SignedOut(gen),
                     );
@@ -948,9 +1164,24 @@ impl App {
                     return self.open_picker();
                 }
                 self.picker = None;
+                let opening_settings = panel == Panel::Settings && self.panel != Panel::Settings;
                 self.panel = panel;
                 if panel == Panel::Settings {
                     self.audio_outputs = belka_media::output_devices();
+                    self.audio_inputs = belka_media::input_devices();
+                    if opening_settings {
+                        let logged_in = self.online.is_some();
+                        if logged_in {
+                            let admin = self.lists.profile.as_ref().is_some_and(|p| p.is_admin);
+                            let mut tasks = vec![self.directory()];
+                            if admin {
+                                self.admin_loaded = false;
+                                tasks.push(self.load_admin_settings());
+                            }
+                            tasks.push(self.load_donation());
+                            return Task::batch(tasks);
+                        }
+                    }
                 }
             }
             Ui::Network(network)
@@ -1007,13 +1238,12 @@ impl App {
                         .get("End the call first, then switch networks")
                         .into();
                 } else {
-                    self.dialog = Some(Dialog::SwitchNetwork(other));
+                    self.dialogs.push(Dialog::SwitchNetwork(other));
                 }
             }
-            Ui::ConfirmSwitchNetwork(network)
-                if matches!(self.dialog, Some(Dialog::SwitchNetwork(target)) if target == network) =>
+            Ui::ConfirmSwitchNetwork(network) if matches!(self.dialogs.last(), Some(Dialog::SwitchNetwork(target)) if *target == network) =>
             {
-                self.dialog = None;
+                self.dialogs.pop();
                 if self.switch_blocked() {
                     self.status = self
                         .language
@@ -1079,14 +1309,22 @@ impl App {
                     return self.authenticated(Ok(online));
                 }
             }
-            Ui::Watchdog(gen, socket, healthy) if gen == self.generation && socket == self.socket_generation => {
+            Ui::Watchdog(gen, socket, healthy)
+                if gen == self.generation && socket == self.socket_generation =>
+            {
                 self.watchdog_pending = false;
-                self.watchdog_failures = if healthy || self.switch_blocked() { 0 } else { self.watchdog_failures.saturating_add(1) };
+                self.watchdog_failures = if healthy || self.switch_blocked() {
+                    0
+                } else {
+                    self.watchdog_failures.saturating_add(1)
+                };
                 if self.watchdog_failures >= 3 {
                     return self.recover_node();
                 }
             }
-            Ui::Recovered(gen, socket, candidate) if gen == self.generation && socket == self.socket_generation => {
+            Ui::Recovered(gen, socket, candidate)
+                if gen == self.generation && socket == self.socket_generation =>
+            {
                 self.recovery_task.take();
                 self.watchdog_failures = 0;
                 if let Some(candidate) = candidate.filter(|_| !self.switch_blocked()) {
@@ -1094,9 +1332,15 @@ impl App {
                 }
             }
             Ui::Discover if !self.discovering => {
-                let source = self.prepared.as_ref().map(|p| (p.api.network(), p.api.clone())).or_else(|| {
-                    Api::new(belka_protocol::CLEARNET, Network::Clear, "", &[]).ok().map(|api| (Network::Clear, api))
-                });
+                let source = self
+                    .prepared
+                    .as_ref()
+                    .map(|p| (p.api.network(), p.api.clone()))
+                    .or_else(|| {
+                        Api::new(belka_protocol::CLEARNET, Network::Clear, "", &[])
+                            .ok()
+                            .map(|api| (Network::Clear, api))
+                    });
                 if let Some((network, api)) = source {
                     self.discovering = true;
                     let revision = self.discovery_generation;
@@ -1107,9 +1351,12 @@ impl App {
                     );
                 }
             }
-            Ui::Discovered(revision, network, origin, lists) if revision == self.discovery_generation => {
+            Ui::Discovered(revision, network, origin, lists)
+                if revision == self.discovery_generation =>
+            {
                 self.discovering = false;
-                self.instances = connection::instances(self.store.as_deref(), network, &origin, &lists);
+                self.instances =
+                    connection::instances(self.store.as_deref(), network, &origin, &lists);
             }
             Ui::Theme(theme) => {
                 self.settings.theme = theme;
@@ -1123,10 +1370,35 @@ impl App {
                 self.settings.mute = mute;
                 self.save();
             }
+            Ui::NotificationSound(enabled) => {
+                self.settings.notification_sound = enabled;
+                self.save();
+            }
             Ui::Autoplay(autoplay) => {
                 self.settings.autoplay = autoplay;
                 self.save();
             }
+            Ui::NoiseSuppression(enabled) => {
+                self.settings.noise_suppression = enabled;
+                self.save();
+                self.restart_media();
+            }
+            Ui::PushToTalk(enabled) => {
+                self.settings.push_to_talk = enabled;
+                if !enabled {
+                    self.controls.ptt_held.store(false, Ordering::Relaxed);
+                }
+                self.controls.push_to_talk.store(enabled, Ordering::Relaxed);
+                self.save();
+            }
+            Ui::Ptt(held) => {
+                self.controls
+                    .ptt_held
+                    .store(held && self.settings.push_to_talk, Ordering::Relaxed);
+            }
+            Ui::AdminWeekly(value) => self.adm_weekly = value,
+            Ui::AdminAutoUpdate(value) => self.adm_auto_update = value,
+            Ui::AdminWebrtc(value) => self.adm_webrtc = value,
             Ui::Language(language) => {
                 self.settings.language = language.to_owned();
                 self.language = Language::from_code(language);
@@ -1145,6 +1417,8 @@ impl App {
                 self.roles.clear();
                 self.role_name.clear();
                 self.role_color.clear();
+                self.console_loaded = None;
+                self.console_members.clear();
                 self.clear_chat();
                 return Task::batch([self.load_channels(id), self.load_roles(id)]);
             }
@@ -1162,12 +1436,15 @@ impl App {
             }
             Ui::Lists(gen, lists) if gen == self.generation => {
                 if let Some(profile) = &lists.profile {
-                    self.presence.entry(profile.id).or_insert(Presence {
-                        user_id: profile.id,
-                        online: true,
-                        status: profile.presence_status.clone(),
-                        raw_status: Some(profile.presence_status.clone()),
-                    });
+                    self.presence.insert(
+                        profile.id,
+                        Presence {
+                            user_id: profile.id,
+                            online: true,
+                            status: profile.presence_status.clone(),
+                            raw_status: Some(profile.presence_status.clone()),
+                        },
+                    );
                     self.bio = profile.bio.clone();
                     self.dm_policy = profile.dm_policy.clone();
                     if self.nickname.trim().is_empty() {
@@ -1190,7 +1467,7 @@ impl App {
                 self.available_calls = active_calls.into_iter().collect();
                 self.lists = lists;
                 if let Some(invite) = invite {
-                    self.incoming(&invite, false);
+                    return self.incoming(&invite, false);
                 }
             }
             Ui::GetConfig => return self.get_config(),
@@ -1297,8 +1574,15 @@ impl App {
                 }
                 if result.is_err() {
                     self.pending_success = None;
+                    self.reaction_pending = None;
+                    if self.cleanup_pending {
+                        self.cleanup_pending = false;
+                    }
                 } else if let Some(key) = self.pending_success.take() {
                     self.status = self.language.get(key).into();
+                    if key == "Limits saved" {
+                        self.admin_status = self.status.clone();
+                    }
                 }
                 match result {
                     Ok(Some((id, title))) => {
@@ -1309,16 +1593,33 @@ impl App {
                         ])
                     }
                     Ok(None) => {
-                        let mut tasks = vec![self.refresh(), self.directory()];
+                        let mut tasks = vec![self.refresh(), self.directory(), self.get_config()];
                         if let Some(id) = self.server {
                             tasks.push(self.load_channels(id));
                             tasks.push(self.load_roles(id));
                         }
-                        match self.dialog {
+                        if self.cleanup_pending {
+                            self.cleanup_pending = false;
+                            self.messages.clear();
+                            if let Some(room) = self.room() {
+                                tasks.push(self.load_chat(room, false));
+                            }
+                        }
+                        if let Some(id) = self.show_profile.as_ref().map(|profile| profile.id) {
+                            self.profile_requested = Some(id);
+                            tasks.push(self.load_profile(id));
+                        }
+                        if let Some(message_id) = self.reaction_pending.take() {
+                            tasks.push(self.load_reactions(message_id));
+                        }
+                        match self.dialogs.last() {
                             Some(Dialog::PatchNotes) => tasks.push(self.load_patch_notes()),
                             Some(Dialog::PublicServers) => tasks.push(self.load_public_servers()),
-                            Some(Dialog::BadgeRequests) => {
-                                tasks.push(self.load_badge_requests())
+                            Some(Dialog::BadgeRequests) => tasks.push(self.load_badge_requests()),
+                            Some(Dialog::ServerConsole(_)) => {
+                                if let Some(id) = self.server {
+                                    tasks.push(self.load_console_members(id));
+                                }
                             }
                             _ => {}
                         }
@@ -1337,47 +1638,63 @@ impl App {
                 }
             }
             Ui::Roster => self.show_roster = !self.show_roster,
-            Ui::Profile(id) => {
-                if let Some(online) = &self.online {
+            Ui::Profile(id, anchor) => {
+                if self
+                    .show_profile
+                    .as_ref()
+                    .is_some_and(|profile| profile.id == id)
+                    || self.profile_requested == Some(id)
+                {
+                    self.show_profile = None;
+                    self.profile_requested = None;
+                    return Task::none();
+                }
+                if self.online.is_some() {
+                    self.profile_anchor = anchor;
                     self.profile_requested = Some(id);
-                    let api = online.api.clone();
-                    let gen = self.generation;
-                    let path = match self.server {
-                        Some(server) => format!("/users/{id}/profile?server={server}"),
-                        None => format!("/users/{id}/profile"),
-                    };
-                    return Task::perform(
-                        async move { api.get(&path).await.map_err(error) },
-                        move |result| Ui::ProfileLoaded(gen, id, result),
-                    );
+                    self.show_profile = None;
+                    return self.load_profile(id);
                 }
             }
             Ui::ProfileLoaded(gen, id, result)
                 if gen == self.generation && self.profile_requested == Some(id) =>
             {
                 match result {
-                    Ok(profile) => self.show_profile = Some(profile),
-                    Err(e) => self.status = e,
+                    Ok(profile) => {
+                        self.profile_requested = None;
+                        self.show_profile = Some(profile);
+                    }
+                    Err(e) => {
+                        self.profile_requested = None;
+                        self.status = e;
+                    }
                 }
             }
             Ui::Close => {
-                if matches!(self.dialog, Some(Dialog::Totp { .. })) {
-                    self.password = Zeroizing::default();
-                    self.totp = Zeroizing::default();
+                // Escape/outside-click closes only the top modal. Nested
+                // prompts return to the window underneath them.
+                if let Some(dialog) = self.dialogs.pop() {
+                    if matches!(dialog, Dialog::Totp { .. }) {
+                        self.password = Zeroizing::default();
+                        self.totp = Zeroizing::default();
+                    }
+                    if matches!(dialog, Dialog::AddServer) {
+                        self.server_url.clear();
+                    }
+                    return Task::none();
                 }
-                if self.dialog.is_some() {
-                    self.server_url.clear();
+                if self.show_profile.take().is_some() {
+                    self.profile_requested = None;
+                    return Task::none();
                 }
-                let dismissed = self.dialog.take().is_some() || self.show_profile.take().is_some();
-                self.profile_requested = None;
-                if !dismissed && self.picker.is_some() {
+                if self.picker.is_some() {
                     self.picker = None;
                     return Task::none();
                 }
-                if !dismissed && matches!(self.startup, Startup::Preparing(..) | Startup::Restoring) {
+                if matches!(self.startup, Startup::Preparing(..) | Startup::Restoring) {
                     return self.update(Ui::CancelConnection);
                 }
-                if !dismissed && self.panel == Panel::Settings {
+                if self.panel == Panel::Settings {
                     self.panel = Panel::Chat;
                 }
             }
@@ -1405,7 +1722,7 @@ impl App {
                     .get("Message is not loaded — load older messages")
                     .into();
             }
-            Ui::Attach => self.dialog = Some(Dialog::Attach),
+            Ui::Attach => self.dialogs.push(Dialog::Attach),
             Ui::Upload => return self.upload(),
             Ui::Uploaded(gen, id, result) if gen == self.generation && self.room() == Some(id) => {
                 match result {
@@ -1418,11 +1735,12 @@ impl App {
                 }
             }
             Ui::Link(url) if external_link(&url) => {
-                self.dialog = Some(Dialog::Confirm(Action::OpenLink(url)));
+                self.dialogs.push(Dialog::Confirm(Action::OpenLink(url)));
             }
             Ui::PlayVoice(id) => return self.voice_clip(id),
-            Ui::RecordVoice if self.can_record_voice() => self.dialog = Some(Dialog::RecordVoice),
-            Ui::StartRecording => return self.record_voice(),
+            Ui::RecordVoice | Ui::StartRecording if self.can_record_voice() => {
+                return self.record_voice()
+            }
             Ui::FinishRecording(send) => {
                 if let Some(recording) = self.stop_recording.take() {
                     let _ = recording.send(send);
@@ -1515,21 +1833,21 @@ impl App {
                 self.status.clear();
                 self.password = Zeroizing::default();
                 self.totp = Zeroizing::default();
-                self.dialog = Some(Dialog::Totp {
+                self.dialogs.push(Dialog::Totp {
                     enabled: profile.totp_enabled,
                     secret: None,
                 });
             }
             Ui::GroupInvite(room) if self.room() == Some(room) => {
                 self.group_user.clear();
-                self.dialog = Some(Dialog::InviteGroup(room));
+                self.dialogs.push(Dialog::InviteGroup(room));
             }
             Ui::ConfigureTotp(action) => return self.configure_totp(action),
             Ui::TotpConfigured(gen, result) if gen == self.generation => {
                 self.totp_busy = false;
                 match result {
                     Ok(Some(value)) => {
-                        if let Some(Dialog::Totp { secret, .. }) = &mut self.dialog {
+                        if let Some(Dialog::Totp { secret, .. }) = self.dialogs.last_mut() {
                             *secret = Some(value);
                         }
                     }
@@ -1543,40 +1861,29 @@ impl App {
                             return Task::perform(forget_saved(network, online), |_| Ui::Noop);
                         }
                     }
-                    Err(error) if matches!(self.dialog, Some(Dialog::Totp { .. })) => {
+                    Err(error) if matches!(self.dialogs.last(), Some(Dialog::Totp { .. })) => {
                         self.status = error
                     }
                     _ => {}
                 }
             }
-            Ui::Confirm(action) => self.dialog = Some(Dialog::Confirm(action)),
+            Ui::Confirm(action) => self.dialogs.push(Dialog::Confirm(action)),
+            Ui::ConfirmRun(action) => {
+                if matches!(self.dialogs.last(), Some(Dialog::Confirm(_))) {
+                    self.dialogs.pop();
+                }
+                return self.action(action);
+            }
             Ui::OpenDialog(dialog) => {
-                if matches!(&dialog, Dialog::DeleteAccount) {
-                    self.delete_password = Zeroizing::default();
-                    self.delete_totp = Zeroizing::default();
-                }
-                if matches!(&dialog, Dialog::AddServer) {
-                    self.server_url.clear();
-                }
-                self.dialog = Some(dialog);
-                match self.dialog.as_ref() {
-                    Some(Dialog::PatchNotes) => {
-                        self.patch_version.clear();
-                        self.patch_title.clear();
-                        self.patch_body.clear();
-                        return self.load_patch_notes();
-                    }
-                    Some(Dialog::PublicServers) => return self.load_public_servers(),
-                    Some(Dialog::Donation) => return self.load_donation(),
-                    Some(Dialog::BadgeRequests) => return self.load_badge_requests(),
-                    Some(Dialog::Workshop) => return self.load_workshop_info(),
-                    _ => {}
-                }
+                return self.open_dialog(dialog);
             }
             Ui::Keys => return self.keys(),
             Ui::GetKeys(gen, id, result) if gen == self.generation && self.room() == Some(id) => {
                 match result {
-                    Ok(keys) => self.dialog = Some(Dialog::Keys(keys)),
+                    Ok((_keys, peers)) => {
+                        self.key_peers = peers;
+                        self.dialogs.push(Dialog::Keys);
+                    }
                     Err(e) => self.status = e,
                 }
             }
@@ -1597,6 +1904,20 @@ impl App {
                     }
                 }
             }
+            Ui::ReturnToCall => {
+                if let Some(call) = &self.call {
+                    let (room, label) = (call.room, call.label.clone());
+                    self.panel = Panel::Chat;
+                    if self
+                        .conversations
+                        .iter()
+                        .any(|conversation| conversation.id == room)
+                    {
+                        return self.select(room, label);
+                    }
+                    self.active = Some((room, label));
+                }
+            }
             Ui::InviteDeclined(gen, result) if gen == self.generation => {
                 if let Err(e) = result {
                     self.status = e;
@@ -1611,23 +1932,35 @@ impl App {
                 self.controls.deafened.fetch_xor(true, Ordering::Relaxed);
                 self.update_controls();
             }
-            Ui::CallReaction(emoji) => {
-                let own = self.mine().unwrap_or(0);
-                let room = self
-                    .call
-                    .as_ref()
-                    .filter(|call| call.phase == CallPhase::Active)
-                    .map(|call| call.room);
+            Ui::CallReaction(emoji, kind) => {
+                let mut color = None;
+                let room = self.call.as_ref().and_then(|call| {
+                    if call.phase != CallPhase::Active {
+                        return None;
+                    }
+                    color = Some(
+                        REACTION_COLORS[if kind == "laugh" {
+                            call.laugh_color % REACTION_COLORS.len()
+                        } else {
+                            call.heart_color % REACTION_COLORS.len()
+                        }],
+                    );
+                    Some(call.room)
+                });
                 if let Some(room) = room {
+                    if let Some(call) = &mut self.call {
+                        if kind == "laugh" {
+                            call.laugh_color = call.laugh_color.wrapping_add(1);
+                        } else {
+                            call.heart_color = call.heart_color.wrapping_add(1);
+                        }
+                    }
                     self.command(Command::VoiceReaction {
                         conversation_id: room,
                         emoji: emoji.to_owned(),
-                        color: None,
-                        kind: Some("heart".into()),
+                        color: color.map(str::to_owned),
+                        kind: Some(kind.to_owned()),
                     });
-                    if let Some(call) = &mut self.call {
-                        call.reactions.push((Instant::now(), emoji.to_owned(), own));
-                    }
                 }
             }
             Ui::CallAdd => {
@@ -1643,7 +1976,9 @@ impl App {
             }
             Ui::SwitchCamera => return self.switch_camera(),
             Ui::ToggleScreenAudio => {
-                self.controls.screen_audio.fetch_xor(true, Ordering::Relaxed);
+                self.controls
+                    .screen_audio
+                    .fetch_xor(true, Ordering::Relaxed);
             }
             Ui::Hover(tile) => {
                 if let Some(call) = &mut self.call {
@@ -1654,11 +1989,177 @@ impl App {
                 if let Some(call) = &mut self.call {
                     call.playback.toggle_muted(user);
                 }
+                if matches!(self.dialogs.last(), Some(Dialog::ParticipantMenu(_))) {
+                    self.dialogs.pop();
+                }
             }
             Ui::MixVolume(user, delta) => {
                 if let Some(call) = &mut self.call {
                     call.playback.change_volume(user, delta);
                 }
+            }
+            Ui::MixVolumeAbs(user, volume) => {
+                if let Some(call) = &mut self.call {
+                    call.playback.set_volume(user, volume);
+                }
+            }
+            Ui::ConsoleTab(tab) => {
+                if let Some(Dialog::ServerConsole(current)) = self.dialogs.last_mut() {
+                    *current = tab;
+                }
+            }
+            Ui::ChannelKind(kind) => self.channel_kind = kind.to_owned(),
+            Ui::PromptInput(value) => {
+                if let Some(Dialog::Prompt(prompt)) = self.dialogs.last_mut() {
+                    prompt.value = value;
+                }
+            }
+            Ui::PromptSubmit => return self.prompt_submit(),
+            Ui::CopyMessage(id) => {
+                if let Some(item) = self.messages.iter().find(|item| item.wire.id == id) {
+                    let body = item.body.clone();
+                    if matches!(self.dialogs.last(), Some(Dialog::MessageActions(_))) {
+                        self.dialogs.pop();
+                    }
+                    self.status = self.language.get("Copied").into();
+                    return iced::clipboard::write(body);
+                }
+            }
+            Ui::ReplyFromMessage(id) => {
+                if let Some(item) = self.messages.iter().find(|item| item.wire.id == id) {
+                    self.reply = Some(Reply {
+                        id: item.wire.id,
+                        author: item.wire.sender.username.clone(),
+                        text: item.body.chars().take(240).collect(),
+                    });
+                    if matches!(self.dialogs.last(), Some(Dialog::MessageActions(_))) {
+                        self.dialogs.pop();
+                    }
+                }
+            }
+            Ui::RolePerm(permission) => {
+                set_role_permission(&mut self.role_permissions, permission);
+            }
+            Ui::OpenRoleEditor(role_id) => {
+                if let Some(role) =
+                    role_id.and_then(|id| self.roles.iter().find(|role| role.id == id))
+                {
+                    self.role_edit_id = Some(role.id);
+                    self.role_name = role.name.clone();
+                    self.role_color = role.color.clone().unwrap_or_default();
+                    self.role_rank = role.rank.to_string();
+                    self.role_permissions = role.permissions;
+                } else {
+                    self.role_edit_id = None;
+                    self.role_name.clear();
+                    self.role_color.clear();
+                    self.role_rank = "1".into();
+                    self.role_permissions = ServerPermissions::default();
+                }
+                self.dialogs.push(Dialog::RoleEditor(role_id));
+            }
+            Ui::SaveRole => {
+                let count = self.role_name.trim().chars().count();
+                if !(1..=32).contains(&count) {
+                    self.status = self.language.get("Role name: 1–32 characters").into();
+                    return Task::none();
+                }
+                if matches!(self.dialogs.last(), Some(Dialog::RoleEditor(_))) {
+                    self.dialogs.pop();
+                }
+                if let Some(server) = self.server {
+                    let role_id = self.role_edit_id;
+                    return self.action(Action::SaveRole(server, role_id));
+                }
+            }
+            Ui::SaveAdmin => {
+                let parsed = (|| -> Option<AdminSettings> {
+                    let message_limit = self.adm_message_limit.trim().parse::<i64>().ok()?;
+                    let history_limit = self.adm_history_limit.trim().parse::<i64>().ok()?;
+                    let text_channels_limit = self.adm_text_channels.trim().parse::<i64>().ok()?;
+                    let voice_channels_limit =
+                        self.adm_voice_channels.trim().parse::<i64>().ok()?;
+                    let voice_room_limit = self.adm_voice_limit.trim().parse::<i64>().ok()?;
+                    let group_limit = self.adm_group_limit.trim().parse::<i64>().ok()?;
+                    let voice_message_limit =
+                        self.adm_voice_msg_limit.trim().parse::<i64>().ok()?;
+                    ((50..=100_000).contains(&message_limit)
+                        && (0..=100_000).contains(&history_limit)
+                        && (1..=100).contains(&text_channels_limit)
+                        && (1..=100).contains(&voice_channels_limit)
+                        && (2..=200).contains(&voice_room_limit)
+                        && (2..=500).contains(&group_limit)
+                        && (0..=100).contains(&voice_message_limit))
+                    .then(|| AdminSettings {
+                        message_limit,
+                        history_limit,
+                        weekly_clean: self.adm_weekly,
+                        auto_update: self.adm_auto_update,
+                        text_channels_limit,
+                        voice_channels_limit,
+                        voice_room_limit,
+                        group_limit,
+                        voice_message_limit,
+                        media_transport: if self.adm_webrtc {
+                            "webrtc"
+                        } else {
+                            "websocket"
+                        }
+                        .into(),
+                    })
+                })();
+                let Some(settings) = parsed else {
+                    self.admin_status = self.language.get("Invalid limit values").into();
+                    return Task::none();
+                };
+                return self.action(Action::SaveAdmin(settings));
+            }
+            Ui::AdminLoaded(gen, result) if gen == self.generation => match result {
+                Ok(settings) => {
+                    self.admin_loaded = true;
+                    self.adm_message_limit = settings.message_limit.to_string();
+                    self.adm_history_limit = settings.history_limit.to_string();
+                    self.adm_text_channels = settings.text_channels_limit.to_string();
+                    self.adm_voice_channels = settings.voice_channels_limit.to_string();
+                    self.adm_voice_limit = settings.voice_room_limit.to_string();
+                    self.adm_group_limit = settings.group_limit.to_string();
+                    self.adm_voice_msg_limit = settings.voice_message_limit.to_string();
+                    self.adm_weekly = settings.weekly_clean;
+                    self.adm_auto_update = settings.auto_update;
+                    self.adm_webrtc = settings.media_transport == "webrtc";
+                }
+                Err(e) => self.admin_status = e,
+            },
+            Ui::AdminSaved(gen, result) if gen == self.generation => match result {
+                Ok(()) => {
+                    self.admin_status = self.language.get("Limits saved").into();
+                    self.status = self.language.get("Limits saved").into();
+                    return Task::batch([self.get_config(), self.directory()]);
+                }
+                Err(e) => self.admin_status = e,
+            },
+            Ui::ConsoleMembers(gen, id, result)
+                if gen == self.generation && self.server == Some(id) =>
+            {
+                match result {
+                    Ok(members) => {
+                        self.console_members = members;
+                        self.console_loaded = Some(id);
+                    }
+                    Err(e) => self.status = e,
+                }
+            }
+            Ui::StatsLoaded(result) => {
+                if let Ok(stats) = result {
+                    self.stats = Some(stats);
+                }
+            }
+            Ui::SaveDonation(url) => {
+                if matches!(self.dialogs.last(), Some(Dialog::ConfigurePayment)) {
+                    self.dialogs.pop();
+                }
+                self.donation_url = url.clone();
+                return self.action(Action::DonationSave(url));
             }
             Ui::BlockDm(peer) => {
                 if let Some(online) = &self.online {
@@ -1679,7 +2180,8 @@ impl App {
                     if profile.blocked_by_me {
                         return self.action(Action::BlockUser(peer, false));
                     }
-                    self.dialog = Some(Dialog::Confirm(Action::BlockUser(peer, true)));
+                    self.dialogs
+                        .push(Dialog::Confirm(Action::BlockUser(peer, true)));
                 }
                 Err(e) => self.status = e,
             },
@@ -1698,12 +2200,8 @@ impl App {
                 }
                 if ended {
                     self.status = match source {
-                        video::Source::Camera => {
-                            "Camera capture ended or permission was denied"
-                        }
-                        video::Source::Screen => {
-                            "Screen sharing ended or permission was denied"
-                        }
+                        video::Source::Camera => "Camera capture ended or permission was denied",
+                        video::Source::Screen => "Screen sharing ended or permission was denied",
                     }
                     .into();
                     self.broadcast_media_state();
@@ -1776,7 +2274,7 @@ impl App {
                         let mut link = online.api.origin().to_owned();
                         link.push_str("/?invite=");
                         link.push_str(&invite.code);
-                        self.dialog = Some(Dialog::InviteLink(link));
+                        self.dialogs.push(Dialog::InviteLink(link));
                     }
                 }
                 Err(e) => self.status = e,
@@ -1823,6 +2321,275 @@ impl App {
         Task::none()
     }
 
+    fn open_dialog(&mut self, mut dialog: Dialog) -> Task<Ui> {
+        match &mut dialog {
+            Dialog::DeleteAccount => {
+                self.delete_password = Zeroizing::default();
+                self.delete_totp = Zeroizing::default();
+            }
+            Dialog::AddServer => self.server_url.clear(),
+            Dialog::Prompt(prompt) => match &prompt.action {
+                PromptAction::RenameServer(server) => {
+                    if let Some(server) = self.lists.servers.iter().find(|item| item.id == *server)
+                    {
+                        prompt.value = server.name.clone();
+                    }
+                }
+                _ => {}
+            },
+            Dialog::MediaSettings => {
+                self.audio_outputs = belka_media::output_devices();
+                self.audio_inputs = belka_media::input_devices();
+            }
+            _ => {}
+        }
+        self.dialogs.push(dialog);
+        match self.dialogs.last() {
+            Some(Dialog::PatchNotes) => {
+                self.patch_version.clear();
+                self.patch_title.clear();
+                self.patch_body.clear();
+                return self.load_patch_notes();
+            }
+            Some(Dialog::PublicServers) => return self.load_public_servers(),
+            Some(Dialog::Donation) => return self.load_donation(),
+            Some(Dialog::ConfigurePayment) => {
+                if let Some(info) = &self.donation {
+                    self.donation_url = info.url.clone();
+                }
+                return self.load_donation();
+            }
+            Some(Dialog::BadgeRequests) => return self.load_badge_requests(),
+            Some(Dialog::Workshop) => return self.load_workshop_info(),
+            Some(Dialog::ServerConsole(tab)) => {
+                if let Some(server) = self
+                    .server
+                    .and_then(|id| self.lists.servers.iter().find(|server| server.id == id))
+                    .cloned()
+                {
+                    if matches!(tab, ConsoleTab::Overview) {
+                        self.name = server.name.clone();
+                    }
+                    let id = server.id;
+                    return Task::batch([
+                        self.load_channels(id),
+                        self.load_roles(id),
+                        self.load_console_members(id),
+                    ]);
+                }
+                self.dialogs.pop();
+            }
+            Some(Dialog::RoleEditor(_)) => {}
+            _ => {}
+        }
+        Task::none()
+    }
+
+    fn prompt_submit(&mut self) -> Task<Ui> {
+        let Some(Dialog::Prompt(prompt)) = self.dialogs.last().cloned() else {
+            return Task::none();
+        };
+        let value = prompt.value.trim().to_owned();
+        match prompt.action {
+            PromptAction::CreateRoom => {
+                if value.is_empty() {
+                    self.status = self.language.get("Enter a name").into();
+                    return Task::none();
+                }
+                self.dialogs.pop();
+                self.name = value;
+                self.action(Action::CreateRoom)
+            }
+            PromptAction::CreateServer => {
+                let count = value.chars().count();
+                if !(2..=48).contains(&count) {
+                    self.status = self.language.get("Server name: 2–48 characters").into();
+                    return Task::none();
+                }
+                self.dialogs.pop();
+                self.name = value;
+                self.action(Action::CreateServer)
+            }
+            PromptAction::Dm => {
+                let username = value.trim_start_matches('@').to_owned();
+                if username.is_empty() {
+                    self.status = self.language.get("Enter a username").into();
+                    return Task::none();
+                }
+                self.dialogs.pop();
+                self.action(Action::Dm(username))
+            }
+            PromptAction::JoinInvite => {
+                if value.is_empty() {
+                    self.status = self.language.get("Enter an invitation link or code").into();
+                    return Task::none();
+                }
+                self.dialogs.pop();
+                self.invite = value;
+                self.action(Action::JoinServer)
+            }
+            PromptAction::RenameServer(server) => {
+                self.dialogs.pop();
+                self.action(Action::RenameServer(server, value))
+            }
+            PromptAction::MakeAdmin { user_id, .. } => {
+                if value != self.language.admin_confirm_phrase() {
+                    self.status = self.language.get("Confirmation text does not match").into();
+                    return Task::none();
+                }
+                self.dialogs.pop();
+                self.action(Action::GrantAdmin(user_id, value))
+            }
+            PromptAction::DeleteUser { user_id, username } => {
+                if value != username {
+                    self.status = self.language.get("Type the username to confirm").into();
+                    return Task::none();
+                }
+                self.dialogs.pop();
+                self.dialogs
+                    .push(Dialog::Confirm(Action::AdminDeleteUser(user_id)));
+                Task::none()
+            }
+            PromptAction::NewChannel { server } => {
+                if value.is_empty() {
+                    self.status = self.language.get("Enter a channel name").into();
+                    return Task::none();
+                }
+                self.dialogs.pop();
+                self.channel_name = value;
+                self.channel_kind = "text".into();
+                self.action(Action::CreateChannel(server, "text"))
+            }
+            PromptAction::CallAdd => {
+                if value.is_empty() {
+                    self.status = self.language.get("Enter a username").into();
+                    return Task::none();
+                }
+                self.dialogs.pop();
+                self.group_user = value;
+                self.update(Ui::CallAdd)
+            }
+            PromptAction::InviteToVoice => {
+                if value.is_empty() {
+                    self.status = self.language.get("Enter a username").into();
+                    return Task::none();
+                }
+                self.dialogs.pop();
+                self.invite = value.clone();
+                self.action(Action::InviteToVoice(value))
+            }
+        }
+    }
+
+    fn restart_media(&mut self) {
+        if let Some(call) = &self.call {
+            if call.phase == CallPhase::Active {
+                let room = call.room;
+                self.stop_media = None;
+                self.stop_rtc();
+                self.media_generation = self.media_generation.wrapping_add(1);
+                self.join(room);
+            }
+        }
+    }
+
+    fn load_admin_settings(&self) -> Task<Ui> {
+        let Some(online) = &self.online else {
+            return Task::none();
+        };
+        let api = online.api.clone();
+        let gen = self.generation;
+        Task::perform(
+            async move {
+                api.get::<AdminSettings>("/admin/settings")
+                    .await
+                    .map_err(error)
+            },
+            move |result| Ui::AdminLoaded(gen, result),
+        )
+    }
+
+    fn load_console_members(&self, id: i64) -> Task<Ui> {
+        let Some(online) = &self.online else {
+            return Task::none();
+        };
+        let api = online.api.clone();
+        let gen = self.generation;
+        Task::perform(
+            async move {
+                api.get::<Vec<Member>>(&format!("/servers/{id}/members"))
+                    .await
+                    .map_err(error)
+            },
+            move |result| Ui::ConsoleMembers(gen, id, result),
+        )
+    }
+
+    fn load_profile(&self, id: i64) -> Task<Ui> {
+        let Some(online) = &self.online else {
+            return Task::none();
+        };
+        let api = online.api.clone();
+        let gen = self.generation;
+        let path = match self.server {
+            Some(server) => format!("/users/{id}/profile?server={server}"),
+            None => format!("/users/{id}/profile"),
+        };
+        Task::perform(
+            async move { api.get(&path).await.map_err(error) },
+            move |result| Ui::ProfileLoaded(gen, id, result),
+        )
+    }
+
+    fn load_reactions(&self, message_id: i64) -> Task<Ui> {
+        let (Some(room), Some(online)) = (self.room(), &self.online) else {
+            return Task::none();
+        };
+        let api = online.api.clone();
+        let gen = self.generation;
+        Task::perform(
+            async move {
+                api.get::<Vec<belka_protocol::Reaction>>(&format!(
+                    "/conversations/{room}/messages/{message_id}/reactions"
+                ))
+                .await
+                .map_err(error)
+            },
+            move |result| Ui::ReactionsLoaded(gen, room, message_id, result),
+        )
+    }
+
+    fn load_stats(&self) -> Task<Ui> {
+        let Some(prepared) = &self.prepared else {
+            return Task::none();
+        };
+        let api = prepared.api.anonymous();
+        Task::perform(
+            async move { api.get::<PublicStats>("/stats").await.map_err(error) },
+            Ui::StatsLoaded,
+        )
+    }
+
+    fn set_call_notice(&mut self, key: &'static str) {
+        self.call_notice = Some((self.language.get(key).to_owned(), Instant::now()));
+        self.status = self.language.get(key).into();
+    }
+
+    /// Raw chosen presence preference (online / dnd / invisible).
+    pub fn own_raw_status(&self) -> &str {
+        self.mine()
+            .and_then(|id| self.presence.get(&id))
+            .and_then(|presence| presence.raw_status.as_deref())
+            .or_else(|| {
+                self.lists
+                    .profile
+                    .as_ref()
+                    .map(|profile| profile.presence_status.as_str())
+            })
+            .filter(|value| !value.is_empty())
+            .unwrap_or("online")
+    }
+
     pub fn room(&self) -> Option<i64> {
         self.active.as_ref().map(|a| a.0)
     }
@@ -1839,7 +2606,9 @@ impl App {
     }
 
     fn record_voice(&mut self) -> Task<Ui> {
-        self.dialog = None;
+        if matches!(self.dialogs.last(), Some(Dialog::RecordVoice)) {
+            self.dialogs.pop();
+        }
         if !self.can_record_voice() {
             return Task::none();
         }
@@ -1882,7 +2651,7 @@ impl App {
         };
         if self.totp_busy
             || self.password.is_empty()
-            || !matches!(self.dialog, Some(Dialog::Totp { .. }))
+            || !matches!(self.dialogs.last(), Some(Dialog::Totp { .. }))
         {
             return Task::none();
         }
@@ -1962,7 +2731,9 @@ impl App {
 
     pub fn instance_name(&self, network: Network, endpoint: &str) -> Option<&str> {
         let endpoint = Api::parse_origin(endpoint, network).ok()?;
-        self.instances.iter().find(|(net, item)| *net == network && item.url == endpoint.as_str())
+        self.instances
+            .iter()
+            .find(|(net, item)| *net == network && item.url == endpoint.as_str())
             .map(|(_, item)| item.name.as_str())
     }
 
@@ -2013,18 +2784,14 @@ impl App {
             entries.truncate(200);
             store.save_instance_list("custom", &custom);
         }
-        self.dialog = None;
+        self.dialogs.clear();
         self.server_url.clear();
         let (current_network, origin) = self.prepared.as_ref().map_or(
             (self.settings.network, self.settings.endpoint.clone()),
             |p| (p.api.network(), p.api.origin().to_owned()),
         );
-        self.instances = connection::instances(
-            self.store.as_deref(),
-            current_network,
-            &origin,
-            &[],
-        );
+        self.instances =
+            connection::instances(self.store.as_deref(), current_network, &origin, &[]);
         let mut target = self.picker.clone().unwrap_or_else(|| self.settings.clone());
         target.network = network;
         target.endpoint = url.to_string();
@@ -2069,15 +2836,21 @@ impl App {
             let (network, endpoint) = match target.network {
                 Network::Clear => {
                     let network = Network::Ygg;
-                    let endpoint = target.last_good(network)
+                    let endpoint = target
+                        .last_good(network)
                         .unwrap_or_else(|| connection::default_endpoint(network));
                     (network, Some(endpoint.to_owned()))
                 }
                 Network::Ygg => {
                     let network = Network::Ygg;
-                    let endpoint = self.instances.iter()
-                        .find(|(net, item)| *net == network
-                            && item.url.trim_end_matches('/') != target.endpoint.trim_end_matches('/'))
+                    let endpoint = self
+                        .instances
+                        .iter()
+                        .find(|(net, item)| {
+                            *net == network
+                                && item.url.trim_end_matches('/')
+                                    != target.endpoint.trim_end_matches('/')
+                        })
                         .map(|(_, item)| item.url.clone());
                     (network, endpoint)
                 }
@@ -2087,42 +2860,52 @@ impl App {
             None
         };
         let failed_target = target.clone();
-        let task = Task::perform(async move {
-            let mut target = target;
-            target.ca.clear();
-            target.ca_sha256 = None;
-            target.proxy.clear();
-            target.remember = true;
-            let progress = |message, _attempt| {
-                let _ = tx.try_send(Ui::ConnectionProgress(gen, message));
-            };
-            let result = connection::prepare(&target, node.clone(), progress).await;
-            if result.as_ref().is_err_and(|e| ygg::is_unreachable(e))
-            {
-                if let Some((network, endpoint)) = fallback {
-                    let _ = tx.try_send(Ui::ConnectionFallback(gen, network, endpoint.clone()));
-                    target.network = network;
-                    target.endpoint = endpoint;
-                    target.remember = true;
-                    target.proxy.clear();
-                    target.ca.clear();
-                    target.ca_sha256 = None;
-                    let result = connection::prepare(&target, node, progress).await;
-                    return Some((target, result));
+        let task = Task::perform(
+            async move {
+                let mut target = target;
+                target.ca.clear();
+                target.ca_sha256 = None;
+                target.proxy.clear();
+                target.remember = true;
+                let progress = |message, _attempt| {
+                    let _ = tx.try_send(Ui::ConnectionProgress(gen, message));
+                };
+                let result = connection::prepare(&target, node.clone(), progress).await;
+                if result.as_ref().is_err_and(|e| ygg::is_unreachable(e)) {
+                    if let Some((network, endpoint)) = fallback {
+                        let _ = tx.try_send(Ui::ConnectionFallback(gen, network, endpoint.clone()));
+                        target.network = network;
+                        target.endpoint = endpoint;
+                        target.remember = true;
+                        target.proxy.clear();
+                        target.ca.clear();
+                        target.ca_sha256 = None;
+                        let result = connection::prepare(&target, node, progress).await;
+                        return Some((target, result));
+                    }
                 }
-            }
-            Some((target, result))
-        }, move |result| match result {
-            Some((target, result)) => Ui::Prepared(gen, target, result),
-            None => Ui::Prepared(gen, failed_target.clone(), Err("Could not load connection settings")),
-        });
+                Some((target, result))
+            },
+            move |result| match result {
+                Some((target, result)) => Ui::Prepared(gen, target, result),
+                None => Ui::Prepared(
+                    gen,
+                    failed_target.clone(),
+                    Err("Could not load connection settings"),
+                ),
+            },
+        );
         let progress = Task::run(receiver_stream(rx), |message| message);
         let (task, handle) = Task::batch([task, progress]).abortable();
         self.connection_task = Some(handle.abort_on_drop());
         task
     }
 
-    fn finish_preparation(&mut self, target: Settings, result: Result<Prepared, &'static str>) -> Task<Ui> {
+    fn finish_preparation(
+        &mut self,
+        target: Settings,
+        result: Result<Prepared, &'static str>,
+    ) -> Task<Ui> {
         let open_picker = std::mem::take(&mut self.open_picker_after_prepare);
         let prepared = match result {
             Ok(prepared) => prepared,
@@ -2142,7 +2925,10 @@ impl App {
         self.settings.record_good();
         self.save();
         self.instances = connection::instances(
-            self.store.as_deref(), self.settings.network, prepared.api.origin(), &[],
+            self.store.as_deref(),
+            self.settings.network,
+            prepared.api.origin(),
+            &[],
         );
         let api = prepared.api.clone();
         self.prepared = Some(prepared);
@@ -2154,30 +2940,47 @@ impl App {
             picker.ca_sha256 = None;
             picker.proxy.clear();
             self.picker = Some(picker);
-            return self.update(Ui::Discover);
+            let discover = self.update(Ui::Discover);
+            return Task::batch([discover, self.load_stats()]);
         }
         self.startup = Startup::Restoring;
         self.watchdog_due = Instant::now() + Duration::from_secs(30);
         let gen = self.generation;
         let network = self.settings.network;
         let store = self.store.clone();
-        let restore = Task::perform(async move {
-            let store = store?;
-            let origin = api.origin().to_owned();
-            if !store.restoration_allowed(network, &origin) {
-                return None;
-            }
-            let saved = tokio::time::timeout(Duration::from_secs(5), tokio::task::spawn_blocking(move || {
-                store::device_session(network, &origin)
-            })).await.ok()?.ok()??;
-            let pins = Arc::new(InstancePins::new(store, network, api.origin()));
-            let (api, session) = tokio::time::timeout(Duration::from_secs(5), api.resume_device(&saved))
-                .await.ok()?.ok()?;
-            Some(Arc::new(Online { api, session, pins, saved: true }))
-        }, move |online| Ui::Restored(gen, online));
+        let restore = Task::perform(
+            async move {
+                let store = store?;
+                let origin = api.origin().to_owned();
+                if !store.restoration_allowed(network, &origin) {
+                    return None;
+                }
+                let saved = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    tokio::task::spawn_blocking(move || store::device_session(network, &origin)),
+                )
+                .await
+                .ok()?
+                .ok()??;
+                let pins = Arc::new(InstancePins::new(store, network, api.origin()));
+                let (api, session) =
+                    tokio::time::timeout(Duration::from_secs(5), api.resume_device(&saved))
+                        .await
+                        .ok()?
+                        .ok()?;
+                Some(Arc::new(Online {
+                    api,
+                    session,
+                    pins,
+                    saved: true,
+                }))
+            },
+            move |online| Ui::Restored(gen, online),
+        );
+        let stats = self.load_stats();
         let (task, handle) = restore.abortable();
         self.connection_task = Some(handle.abort_on_drop());
-        task
+        Task::batch([task, stats])
     }
 
     fn authenticate(&mut self, register: bool) -> Task<Ui> {
@@ -2190,10 +2993,15 @@ impl App {
         {
             return Task::none();
         }
-        let Some(prepared) = &self.prepared else { return Task::none() };
+        let Some(prepared) = &self.prepared else {
+            return Task::none();
+        };
         let api = prepared.api.anonymous();
         let Some(store) = self.store.clone() else {
-            self.status = self.language.get("Could not open the identity pin database").into();
+            self.status = self
+                .language
+                .get("Could not open the identity pin database")
+                .into();
             return Task::none();
         };
         self.busy = true;
@@ -2210,8 +3018,15 @@ impl App {
             async move {
                 let pins = Arc::new(InstancePins::new(store, settings.network, api.origin()));
                 if settings.remember && !register && totp.is_empty() {
-                    if let Some((api, session)) = resume_saved(&api, settings.network, &name, &password).await {
-                        return Ok(Arc::new(Online { api, session, pins, saved: true }));
+                    if let Some((api, session)) =
+                        resume_saved(&api, settings.network, &name, &password).await
+                    {
+                        return Ok(Arc::new(Online {
+                            api,
+                            session,
+                            pins,
+                            saved: true,
+                        }));
                     }
                 }
                 let (api, session, mut record) = api
@@ -2335,7 +3150,18 @@ impl App {
         self.group_user.clear();
         self.show_profile = None;
         self.profile_requested = None;
-        self.dialog = None;
+        self.dialogs.clear();
+        self.call_notice = None;
+        self.console_members.clear();
+        self.console_loaded = None;
+        self.admin_loaded = false;
+        self.admin_status.clear();
+        self.key_peers.clear();
+        self.role_edit_id = None;
+        self.role_permissions = ServerPermissions::default();
+        self.channel_name.clear();
+        self.channel_kind = "text".into();
+        self.role_rank.clear();
         self.message_limit = 500;
         self.rtc_config = RtcConfig::default();
         self.status.clear();
@@ -2344,6 +3170,8 @@ impl App {
         self.mute_until = None;
         self.sending = false;
         self.account_deleting = false;
+        self.cleanup_pending = false;
+        self.reaction_pending = None;
         self.pending_success = None;
         self.swap_guard = None;
         self.last_send = None;
@@ -2508,10 +3336,7 @@ impl App {
                         if older {
                             Ok(Vec::new())
                         } else if let Some(server) = server_id {
-                            online
-                                .api
-                                .get(&format!("/servers/{server}/members"))
-                                .await
+                            online.api.get(&format!("/servers/{server}/members")).await
                         } else {
                             online
                                 .api
@@ -2688,7 +3513,7 @@ impl App {
     fn action(&mut self, action: Action) -> Task<Ui> {
         if let Action::OpenServer(id) = &action {
             let id = *id;
-            self.dialog = None;
+            self.dialogs.clear();
             return self.update(Ui::Server(id));
         }
         if let Action::CreateInvite(server) = &action {
@@ -2698,7 +3523,7 @@ impl App {
             };
             let api = online.api.clone();
             let gen = self.generation;
-            self.dialog = None;
+            self.dialogs.clear();
             return Task::perform(
                 async move {
                     api.post(
@@ -2713,6 +3538,47 @@ impl App {
                 move |result| Ui::InviteCreated(gen, server, result.map_err(error)),
             );
         }
+        if let Action::UpdateBio(value) = &action {
+            if value.chars().count() > 100 {
+                self.status = self
+                    .language
+                    .get("About me is longer than 100 characters")
+                    .into();
+                return Task::none();
+            }
+            let lowered = value.to_lowercase();
+            if lowered.contains("http://")
+                || lowered.contains("https://")
+                || lowered.contains("www.")
+                || lowered.contains("://")
+            {
+                self.status = self
+                    .language
+                    .get("Links in the bio are prohibited — apply for a badge")
+                    .into();
+                return Task::none();
+            }
+        }
+        if let Action::RenameServer(_, value) = &action {
+            let count = value.trim().chars().count();
+            if !(2..=48).contains(&count) {
+                self.status = self.language.get("Server name: 2–48 characters").into();
+                return Task::none();
+            }
+        }
+        if let Action::CreateChannel(_, _) = &action {
+            if self.channel_name.trim().is_empty() {
+                self.status = self.language.get("Enter a channel name").into();
+                return Task::none();
+            }
+        }
+        if let Action::SaveRole(_, _) = &action {
+            let count = self.role_name.trim().chars().count();
+            if !(1..=32).contains(&count) {
+                self.status = self.language.get("Role name: 1–32 characters").into();
+                return Task::none();
+            }
+        }
         if let Action::Nickname = &action {
             let count = self.nickname.trim().chars().count();
             if count < 2 {
@@ -2724,21 +3590,52 @@ impl App {
                 return Task::none();
             }
         }
-        let Some(online) = &self.online else {
-            return Task::none();
-        };
+        if let Action::DeleteServer(server) = &action {
+            self.dialogs.clear();
+            let server = *server;
+            if self.server == Some(server) {
+                self.server = None;
+                self.channels.clear();
+                self.roles.clear();
+                self.console_members.clear();
+                self.console_loaded = None;
+                if self
+                    .active
+                    .as_ref()
+                    .is_some_and(|(id, _)| self.conversations.iter().all(|c| c.id != *id))
+                {
+                    self.clear_chat();
+                }
+            }
+        }
+        if let Action::AdminDeleteUser(id) = &action {
+            if self
+                .show_profile
+                .as_ref()
+                .is_some_and(|profile| profile.id == *id)
+            {
+                self.show_profile = None;
+                self.profile_requested = None;
+            }
+        }
         let keep_dialog = matches!(
-            self.dialog,
+            self.dialogs.last(),
             Some(
                 Dialog::PatchNotes
                     | Dialog::PublicServers
                     | Dialog::BadgeRequests
                     | Dialog::Donation
+                    | Dialog::ConfigurePayment
+                    | Dialog::ReactionPicker(_)
+                    | Dialog::ServerConsole(_)
             )
         );
         if !keep_dialog {
-            self.dialog = None;
+            self.dialogs.clear();
         }
+        let Some(online) = &self.online else {
+            return Task::none();
+        };
         let api = online.api.clone();
         let pins = online.pins.clone();
         let local_username = online.session.username.clone();
@@ -2758,20 +3655,26 @@ impl App {
         let dm_policy = self.dm_policy.clone();
         let role_name = self.role_name.trim().to_owned();
         let role_color = self.role_color.trim().to_owned();
+        let role_rank = self
+            .role_rank
+            .trim()
+            .parse::<i64>()
+            .unwrap_or(0)
+            .clamp(0, 99);
+        let role_permissions = self.role_permissions;
+        let channel_name = self.channel_name.trim().to_owned();
+        let key_peers = self.key_peers.clone();
         let patch_version = self.patch_version.trim().to_owned();
         let patch_title = self.patch_title.trim().to_owned();
         let patch_body = self.patch_body.trim().to_owned();
         let donation_url = self.donation_url.trim().to_owned();
-        let pin_peer = self.show_profile.as_ref().and_then(|profile| {
-            profile
-                .crypto_public_key
-                .as_ref()
-                .map(|key| belka_protocol::Peer {
-                    user_id: profile.id,
-                    username: profile.username.clone(),
-                    crypto_public_key: key.clone(),
-                })
-        });
+        if matches!(action, Action::AdminCleanup) {
+            self.cleanup_pending = true;
+        }
+        self.reaction_pending = match &action {
+            Action::Reaction(id, _) => Some(*id),
+            _ => None,
+        };
         self.pending_success = match &action {
             Action::InstallUpdate => Some("Server update started"),
             Action::RequestBadge(_) => Some("Request sent to the administrators"),
@@ -2791,9 +3694,17 @@ impl App {
             Action::ResetPin(_) => Some("Key pin reset"),
             Action::Nickname => Some("Nickname updated"),
             Action::AdminDeleteUser(_) => Some("Account deleted"),
-            Action::CreateRole(_, _) => Some("Role created"),
             Action::DeleteRole(_, _) => Some("Role deleted"),
             Action::AssignRole(_, _, _) => Some("Role updated"),
+            Action::RemoveFriend(_) => Some("Friend removed"),
+            Action::RenameServer(_, _) => Some("Server name saved"),
+            Action::DeleteServer(_) => Some("Server deleted"),
+            Action::GrantAdmin(_, _) => Some("Administrator granted"),
+            Action::SaveAdmin(_) => Some("Limits saved"),
+            Action::AdminCleanup => Some("Messages cleared"),
+            Action::KickMember(_, _, "kick") => Some("Member kicked"),
+            Action::KickMember(_, _, "ban") => Some("Member banned"),
+            Action::KickMember(_, _, "unban") => Some("Member unbanned"),
             _ => None,
         };
         Task::perform(
@@ -2849,7 +3760,7 @@ impl App {
                     Action::CreateChannel(server, kind) => api
                         .post(
                             &format!("/servers/{server}/channels"),
-                            &json!({ "name": name, "kind": kind }),
+                            &json!({ "name": channel_name, "kind": kind }),
                         )
                         .await
                         .map(|_| None),
@@ -2858,7 +3769,20 @@ impl App {
                         .await
                         .map(|_| None),
                     Action::JoinServer => {
-                        let code = invite.rsplit('/').find(|s| !s.is_empty()).unwrap_or("");
+                        let code = match url::Url::parse(invite.trim()) {
+                            Ok(url) => url
+                                .query_pairs()
+                                .find(|(key, _)| key == "invite")
+                                .map(|(_, value)| value.into_owned())
+                                .unwrap_or_default(),
+                            Err(_) => invite
+                                .trim()
+                                .trim_matches('/')
+                                .rsplit('/')
+                                .next()
+                                .unwrap_or("")
+                                .to_owned(),
+                        };
                         if code.is_empty()
                             || !code
                                 .bytes()
@@ -2885,13 +3809,45 @@ impl App {
                         .delete(&format!("/admin/users/{id}"))
                         .await
                         .map(|_| None),
-                    Action::CreateRole(server, _name) => api
+                    Action::SaveRole(server, role_id) => {
+                        let body = json!({
+                            "name": role_name,
+                            "color": role_color,
+                            "rank": role_rank,
+                            "permissions": role_permissions,
+                        });
+                        let path = match role_id {
+                            Some(role_id) => format!("/servers/{server}/roles/{role_id}"),
+                            None => format!("/servers/{server}/roles"),
+                        };
+                        api.post(&path, &body).await.map(|_| None)
+                    }
+                    Action::RemoveFriend(id) => api
+                        .delete(&format!("/friends/{id}"))
+                        .await
+                        .map(|_| None),
+                    Action::RenameServer(server, value) => api
+                        .post(&format!("/servers/{server}"), &json!({ "name": value }))
+                        .await
+                        .map(|_| None),
+                    Action::DeleteServer(server) => api
+                        .delete(&format!("/servers/{server}"))
+                        .await
+                        .map(|_| None),
+                    Action::GrantAdmin(id, confirm) => api
                         .post(
-                            &format!("/servers/{server}/roles"),
-                            &json!({ "name": role_name, "color": role_color }),
+                            &format!("/admin/users/{id}/grant-admin"),
+                            &json!({ "confirm": confirm }),
                         )
                         .await
                         .map(|_| None),
+                    Action::SaveAdmin(settings) => api
+                        .post("/admin/settings", &settings)
+                        .await
+                        .map(|_| None),
+                    Action::AdminCleanup => {
+                        post_empty(&api, "/admin/cleanup-now").await.map(|_| None)
+                    }
                     Action::DeleteRole(server, role_id) => api
                         .delete(&format!("/servers/{server}/roles/{role_id}"))
                         .await
@@ -2967,7 +3923,7 @@ impl App {
                         }
                     }
                     Action::ResetPin(id) => {
-                        if let Some(peer) = pin_peer.as_ref().filter(|peer| peer.user_id == id) {
+                        if let Some(peer) = key_peers.iter().find(|peer| peer.user_id == id) {
                             pins.reset(&local_username, peer)
                                 .map_err(belka_api::Error::Crypto)?;
                         }
@@ -3062,7 +4018,7 @@ impl App {
                     Action::DonationSave(_) => api
                         .post(
                             "/donation",
-                            &json!({ "url": donation_url, "links": Value::Null }),
+                            &json!({ "url": donation_url, "links": { "sbp": "", "card": "", "eur": "", "usd": "" } }),
                         )
                         .await
                         .map(|_| None),
@@ -3088,26 +4044,27 @@ impl App {
         let api = online.api.clone();
         Task::perform(
             async move {
-                let members: Vec<belka_protocol::Peer> = api
+                let members: Vec<Peer> = api
                     .get(&format!("/conversations/{id}/keys"))
                     .await
                     .map_err(error)?;
-                members
-                    .into_iter()
+                let keys = members
+                    .iter()
                     .map(|m| {
                         Ok((
-                            m.username,
+                            m.username.clone(),
                             belka_crypto::fingerprint(&m.crypto_public_key).map_err(error)?,
                         ))
                     })
-                    .collect()
+                    .collect::<Result<Vec<_>, String>>()?;
+                Ok((keys, members))
             },
             move |result| Ui::GetKeys(gen, id, result),
         )
     }
 
     fn upload(&mut self) -> Task<Ui> {
-        self.dialog = None;
+        self.dialogs.clear();
         let Some(id) = self.room() else {
             return Task::none();
         };
@@ -3128,15 +4085,20 @@ impl App {
     pub fn voice_owner(&self, voice_id: i64) -> Option<i64> {
         self.messages
             .iter()
-            .find(|item| item.voice.as_ref().is_some_and(|voice| voice.id == voice_id))
+            .find(|item| {
+                item.voice
+                    .as_ref()
+                    .is_some_and(|voice| voice.id == voice_id)
+            })
             .map(|item| item.wire.sender.user_id)
     }
 
     fn next_unplayed_voice(&self, current_id: i64) -> Option<i64> {
-        let index = self
-            .messages
-            .iter()
-            .position(|item| item.voice.as_ref().is_some_and(|voice| voice.id == current_id))?;
+        let index = self.messages.iter().position(|item| {
+            item.voice
+                .as_ref()
+                .is_some_and(|voice| voice.id == current_id)
+        })?;
         self.messages[index + 1..]
             .iter()
             .filter_map(|item| item.voice.as_ref())
@@ -3325,9 +4287,7 @@ impl App {
                 if let Some(voice_id) = event.voice_id {
                     let before = self.messages.len();
                     self.messages.retain(|item| {
-                        item.voice
-                            .as_ref()
-                            .is_none_or(|voice| voice.id != voice_id)
+                        item.voice.as_ref().is_none_or(|voice| voice.id != voice_id)
                     });
                     removed |= self.messages.len() != before;
                     self.voice_played.remove(&voice_id);
@@ -3443,14 +4403,8 @@ impl App {
                     .server
                     .map_or_else(Task::none, |id| self.load_channels(id));
             }
-            Update::Event(Event::CallIncoming(call)) => {
-                self.incoming(call, true);
-                return Task::none();
-            }
-            Update::Event(Event::CallInvite(call)) => {
-                self.incoming(call, false);
-                return Task::none();
-            }
+            Update::Event(Event::CallIncoming(call)) => return self.incoming(call, true),
+            Update::Event(Event::CallInvite(call)) => return self.incoming(call, false),
             Update::Event(Event::CallAvailable(call)) => {
                 self.available_calls
                     .insert(call.conversation_id, call.group);
@@ -3473,6 +4427,7 @@ impl App {
                         if let Some(call) = &mut self.call {
                             call.phase = CallPhase::Active;
                         }
+                        self.call_notice = None;
                         self.join(room);
                     }
                 }
@@ -3508,6 +4463,7 @@ impl App {
                         .or_else(|| self.active.as_ref().map(|(_, title)| title.clone()))
                         .unwrap_or_default();
                     let batch = Task::batch([self.select(event.conversation_id, title)]);
+                    self.stop_rtc();
                     self.join(event.conversation_id);
                     return batch;
                 }
@@ -3517,10 +4473,7 @@ impl App {
                     call.room == event.conversation_id && call.phase == CallPhase::Incoming
                 }) {
                     self.stop_call();
-                    self.status = self
-                        .language
-                        .get("Call answered on another device")
-                        .into();
+                    self.set_call_notice("Call answered on another device");
                 }
             }
             Update::Event(Event::CallEnded(event)) => {
@@ -3531,7 +4484,7 @@ impl App {
                             && call.invite.as_ref().and_then(|c| c.invite_id) == event.invite_id
                 }) {
                     self.stop_call();
-                    self.status = self.language.get("Call ended").into();
+                    self.set_call_notice("Call ended");
                 }
                 return self.directory();
             }
@@ -3549,7 +4502,7 @@ impl App {
                     call.room == event.conversation_id || call.phase == CallPhase::Outgoing
                 }) {
                     self.stop_call();
-                    self.status = self.language.get("Call declined").into();
+                    self.set_call_notice("Call declined");
                 }
                 self.available_calls.remove(&event.conversation_id);
             }
@@ -3560,7 +4513,7 @@ impl App {
                             && call.invite.as_ref().and_then(|c| c.invite_id) == event.invite_id
                 }) {
                     self.stop_call();
-                    self.status = self.language.get("Call cancelled").into();
+                    self.set_call_notice("Call cancelled");
                 }
                 self.available_calls.remove(&event.conversation_id);
             }
@@ -3589,10 +4542,12 @@ impl App {
                             && call.invite.as_ref().and_then(|c| c.invite_id) == event.invite_id
                 }) {
                     self.stop_call();
-                    self.status = event
+                    let message = event
                         .message
                         .clone()
                         .unwrap_or_else(|| self.language.get("Could not start the call").into());
+                    self.status = message.clone();
+                    self.call_notice = Some((message, Instant::now()));
                 }
             }
             Update::Event(Event::VoiceRoster(roster)) => return self.relay(roster),
@@ -3677,23 +4632,9 @@ impl App {
                     }
                 }
             }
-            Update::Event(Event::VoiceReaction(event)) => {
-                if self
-                    .call
-                    .as_ref()
-                    .is_some_and(|call| call.room == event.conversation_id)
-                    && self.mine() != Some(event.from_user)
-                    && !event.emoji.is_empty()
-                {
-                    if let Some(call) = &mut self.call {
-                        call.reactions
-                            .push((Instant::now(), event.emoji.clone(), event.from_user));
-                        if call.reactions.len() > 24 {
-                            call.reactions.remove(0);
-                        }
-                    }
-                }
-            }
+            // The web client deliberately does not animate or persist incoming
+            // call reactions; they are a lightweight signalling event only.
+            Update::Event(Event::VoiceReaction(_)) => {}
             Update::Event(Event::VoiceUserJoined(event)) => {
                 let matched = self
                     .call
@@ -3724,8 +4665,7 @@ impl App {
                 if matched {
                     let mut rtc_roster = None;
                     if let Some(call) = &mut self.call {
-                        call.roster
-                            .retain(|user| user.user_id != event.user_id);
+                        call.roster.retain(|user| user.user_id != event.user_id);
                         call.rtc_users.retain(|id| *id != event.user_id);
                         call.speaking.remove(&event.user_id);
                         call.media_state_sent.remove(&event.user_id);
@@ -3749,7 +4689,7 @@ impl App {
                         .is_some_and(|started| started.elapsed() < Duration::from_secs(8))
                 {
                     self.stop_call();
-                    self.status = self.language.get("Voice is open in another tab").into();
+                    self.set_call_notice("Voice is open in another tab");
                 }
             }
             Update::Event(Event::VoiceError(value)) => {
@@ -3765,14 +4705,12 @@ impl App {
                 {
                     self.stop_call();
                 }
-                self.status = message;
+                self.status = message.clone();
+                self.call_notice = Some((message, Instant::now()));
             }
             Update::Event(Event::AdminGranted(event)) => {
                 if self.mine() == Some(event.user_id) {
-                    self.status = self
-                        .language
-                        .get("You are now an administrator")
-                        .into();
+                    self.status = self.language.get("You are now an administrator").into();
                 }
                 return self.directory();
             }
@@ -3832,7 +4770,10 @@ impl App {
                     &prepared.api,
                 )
                 .await?;
-                Some(Prepared { api: transport.anonymous(), ..prepared })
+                Some(Prepared {
+                    api: transport.anonymous(),
+                    ..prepared
+                })
             },
             move |candidate| Ui::Alternate(gen, socket, candidate),
         )
@@ -3862,9 +4803,14 @@ impl App {
             self.watchdog_failures = 0;
             return Task::none();
         }
-        let Some(prepared) = &self.prepared else { return Task::none() };
-        if prepared.node.is_none() || self.watchdog_pending || self.recovery_task.is_some()
-            || !matches!(self.startup, Startup::Ready) || self.busy
+        let Some(prepared) = &self.prepared else {
+            return Task::none();
+        };
+        if prepared.node.is_none()
+            || self.watchdog_pending
+            || self.recovery_task.is_some()
+            || !matches!(self.startup, Startup::Ready)
+            || self.busy
             || self.watchdog_due > Instant::now()
         {
             return Task::none();
@@ -3873,17 +4819,30 @@ impl App {
         self.watchdog_pending = true;
         let api = prepared.api.anonymous();
         let (gen, socket) = (self.generation, self.socket_generation);
-        Task::perform(async move { ygg::probe(&api).await.is_ok() },
-            move |ok| Ui::Watchdog(gen, socket, ok))
+        Task::perform(async move { ygg::probe(&api).await.is_ok() }, move |ok| {
+            Ui::Watchdog(gen, socket, ok)
+        })
     }
 
     fn recover_node(&mut self) -> Task<Ui> {
-        let Some(prepared) = self.prepared.clone() else { return Task::none() };
+        let Some(prepared) = self.prepared.clone() else {
+            return Task::none();
+        };
         let (gen, socket) = (self.generation, self.socket_generation);
-        let (task, handle) = Task::perform(async move {
-            let (api, node) = ygg::embedded(prepared.api.origin(), &prepared.ca, |_, _| {}).await.ok()?;
-            Some(Prepared { api: api.anonymous(), node, ca: prepared.ca })
-        }, move |candidate| Ui::Recovered(gen, socket, candidate)).abortable();
+        let (task, handle) = Task::perform(
+            async move {
+                let (api, node) = ygg::embedded(prepared.api.origin(), &prepared.ca, |_, _| {})
+                    .await
+                    .ok()?;
+                Some(Prepared {
+                    api: api.anonymous(),
+                    node,
+                    ca: prepared.ca,
+                })
+            },
+            move |candidate| Ui::Recovered(gen, socket, candidate),
+        )
+        .abortable();
         self.recovery_task = Some(handle.abort_on_drop());
         task
     }
@@ -3891,6 +4850,7 @@ impl App {
     fn notify(&mut self, message: &Message, _open: bool) {
         let now = Instant::now();
         if !self.settings.mute
+            && self.settings.notification_sound
             && self.stop_ring.is_none()
             && self
                 .last_notice
@@ -3941,19 +4901,20 @@ impl App {
     }
 
     fn command(&self, command: Command) -> bool {
-        self.connected
-            && self
-                .ctl
-                .as_ref()
-                .is_some_and(|tx| tx.send(command).is_ok())
+        self.connected && self.ctl.as_ref().is_some_and(|tx| tx.send(command).is_ok())
     }
 
     fn start_call(&mut self, id: i64, label: String, direct: bool) {
         if self.call.is_some() || !self.connected {
             return;
         }
+        self.dialogs.clear();
         self.stop_recording = None;
         self.recording_since = None;
+        self.controls
+            .push_to_talk
+            .store(self.settings.push_to_talk, Ordering::Relaxed);
+        self.controls.ptt_held.store(false, Ordering::Relaxed);
         let group = self
             .conversations
             .iter()
@@ -3963,8 +4924,13 @@ impl App {
         } else {
             CallPhase::Active
         };
+        if !direct {
+            // Voice channel view: keep the active room anchored to the channel.
+            self.active = Some((id, label.clone()));
+        }
         let mut call = Call::new(id, label, phase, None, direct);
         call.group = group;
+        call.camera_index = self.settings.camera.parse().unwrap_or(0);
         self.call = Some(call);
         if direct {
             self.command(Command::CallInvite {
@@ -3979,11 +4945,17 @@ impl App {
         if self.call.is_some() || !self.connected {
             return;
         }
+        self.dialogs.clear();
         self.stop_recording = None;
         self.recording_since = None;
+        self.controls
+            .push_to_talk
+            .store(self.settings.push_to_talk, Ordering::Relaxed);
+        self.controls.ptt_held.store(false, Ordering::Relaxed);
         let group = self.available_calls.get(&id).copied().unwrap_or(false);
         let mut call = Call::new(id, label, CallPhase::Active, None, direct);
         call.group = group;
+        call.camera_index = self.settings.camera.parse().unwrap_or(0);
         self.call = Some(call);
         self.command(Command::CallJoin {
             conversation_id: id,
@@ -3991,16 +4963,20 @@ impl App {
         self.join(id);
     }
 
-    fn incoming(&mut self, event: &CallEvent, direct: bool) {
+    fn incoming(&mut self, event: &CallEvent, direct: bool) -> Task<Ui> {
         if self.call.is_some() {
-            return;
+            return Task::none();
         }
         let room = event.voice_conversation_id.unwrap_or(event.conversation_id);
         if room == 0 {
-            return;
+            return Task::none();
         }
         self.stop_recording = None;
         self.recording_since = None;
+        self.controls
+            .push_to_talk
+            .store(self.settings.push_to_talk, Ordering::Relaxed);
+        self.controls.ptt_held.store(false, Ordering::Relaxed);
         let label = if direct {
             event
                 .caller_name
@@ -4016,7 +4992,7 @@ impl App {
         };
         let mut call = Call::new(
             room,
-            label,
+            label.clone(),
             CallPhase::Incoming,
             (!direct).then(|| event.clone()),
             direct,
@@ -4026,6 +5002,28 @@ impl App {
         let (stop, rx) = oneshot::channel();
         self.stop_ring = Some(stop);
         belka_media::play(RING.to_vec(), true, Some(rx));
+        if direct && event.conversation_id > 0 && self.room() != Some(event.conversation_id) {
+            // Open the caller's conversation so the incoming-call context is
+            // visible behind the overlay, matching the web client.
+            if event.server_id.is_none() {
+                self.server = None;
+                self.channels.clear();
+                self.roles.clear();
+            }
+            let title = event
+                .title
+                .clone()
+                .or_else(|| event.caller_name.clone())
+                .or_else(|| {
+                    self.conversations
+                        .iter()
+                        .find(|c| c.id == event.conversation_id)
+                        .and_then(|c| c.name.clone())
+                })
+                .unwrap_or_else(|| label);
+            return self.select(event.conversation_id, title);
+        }
+        Task::none()
     }
 
     fn answer(&mut self, accept: bool) -> Task<Ui> {
@@ -4094,6 +5092,10 @@ impl App {
     }
 
     fn hangup(&mut self) {
+        let ended_direct = self
+            .call
+            .as_ref()
+            .is_some_and(|call| call.phase == CallPhase::Active && call.direct);
         if let Some(call) = &self.call {
             let conversation_id = call.room;
             let command = match call.phase {
@@ -4105,11 +5107,15 @@ impl App {
             self.command(command);
         }
         self.stop_call();
+        if ended_direct {
+            self.set_call_notice("Call ended");
+        }
     }
 
     fn stop_call(&mut self) {
         self.stop_rtc();
         self.controls.admin_muted.store(false, Ordering::Relaxed);
+        self.controls.ptt_held.store(false, Ordering::Relaxed);
         self.call = None;
         self.stop_ring = None;
         self.stop_media = None;
@@ -4121,17 +5127,27 @@ impl App {
         if let Some(audio) = self.rtc_audio.take() {
             audio.abort();
         }
-        if let Some(call) = &self.call {
+        if let Some(call) = &mut self.call {
+            call.rtc_enabled = false;
+            call.rtc_bridge = false;
             call.playback.clear_rtc();
         }
     }
 
     fn sync_rtc(&mut self) {
-        if self.rtc_config.media_transport.as_deref() != Some("webrtc") {
+        let enabled = self.rtc_config.media_transport.as_deref() == Some("webrtc");
+        if !enabled {
             self.stop_rtc();
             return;
         }
+        let bridge = self.rtc_config.bridge_web_rtc_to_ws.unwrap_or(false);
+        if let Some(call) = &mut self.call {
+            call.rtc_bridge = bridge;
+        }
         if self.rtc.as_ref().is_some_and(|rtc| !rtc.is_closed()) {
+            if let Some(call) = &mut self.call {
+                call.rtc_enabled = true;
+            }
             return;
         }
         let (Some(call), Some(control), Some(id)) = (&self.call, &self.ctl, self.mine()) else {
@@ -4146,21 +5162,34 @@ impl App {
         let servers = self.rtc_config.ice_servers.clone();
         let room = call.room;
         let control = control.clone();
+        let capture = call.rtc_capture.subscribe();
+        let controls = self.controls.clone();
         let _ = tx.send(belka_webrtc::Input::Roster(call.rtc_users.clone()));
         self.rtc = Some(tx);
+        if let Some(call) = &mut self.call {
+            call.rtc_enabled = true;
+        }
         self.rtc_audio = Some(tokio::spawn(async move {
             while let Some(frame) = audio.recv().await {
                 playback.rtc(frame.peer, frame.received, frame.samples);
             }
         }));
         tokio::spawn(async move {
-            let _ = belka_webrtc::receive(room, id, servers, rx, control, samples).await;
+            let enabled = Arc::new(move || !controls.microphone_blocked())
+                as Arc<dyn Fn() -> bool + Send + Sync>;
+            let local = belka_webrtc::LocalAudio {
+                samples: capture,
+                enabled,
+            };
+            let _ =
+                belka_webrtc::send_receive(room, id, servers, rx, control, samples, local).await;
         });
     }
 
     fn relay(&mut self, roster: &VoiceRoster) -> Task<Ui> {
         let own = self.mine().unwrap_or(0);
         self.audio_outputs = belka_media::output_devices();
+        self.audio_inputs = belka_media::input_devices();
         let (Some(call), Some(online), Some(control)) = (&mut self.call, &self.online, &self.ctl)
         else {
             return Task::none();
@@ -4214,6 +5243,10 @@ impl App {
             video: video_rx,
             recipients: peers,
             output_device: self.settings.output_device.clone(),
+            microphone: self.settings.microphone.clone(),
+            screen_audio_device: self.settings.screen_audio.clone(),
+            noise_suppression: self.settings.noise_suppression,
+            rtc_audio: Some(call.rtc_capture.clone()),
         };
         tokio::spawn(relay.run(tx, ended));
         self.sync_rtc();
@@ -4245,8 +5278,7 @@ impl App {
                             call.captures.insert(source, (sequence, handle));
                             toggled = true;
                             task = Task::perform(rx, move |value| {
-                                value
-                                    .map_or(Ui::Noop, |source| Ui::CaptureEnded(sequence, source))
+                                value.map_or(Ui::Noop, |source| Ui::CaptureEnded(sequence, source))
                             });
                         }
                         Err(_) => {
@@ -4358,7 +5390,10 @@ impl App {
                 if !output {
                     self.status = self.language.get("No audio output is available").into();
                 } else if !microphone {
-                    self.status = self.language.get("Microphone unavailable. Listening only.").into();
+                    self.status = self
+                        .language
+                        .get("Microphone unavailable. Listening only.")
+                        .into();
                 }
             }
             Notice::Video {
@@ -4388,13 +5423,15 @@ impl App {
                 call.captures.clear();
                 call.video_tx = None;
                 call.attempts += 1;
+                let attempts = call.attempts;
                 if let Notice::Failed(message) = notice {
                     self.status = message;
                 }
-                if call.attempts > 10 {
+                self.stop_rtc();
+                if attempts > 10 {
                     return Task::none();
                 }
-                let delay = Duration::from_millis((1200 * u64::from(call.attempts)).min(8000));
+                let delay = Duration::from_millis((1200 * u64::from(attempts)).min(8000));
                 let (gen, media) = (self.generation, self.media_generation);
                 return Task::perform(tokio::time::sleep(delay), move |_| Ui::Rejoin(gen, media));
             }
@@ -4419,6 +5456,35 @@ impl App {
     }
 
     fn tick(&mut self) -> Task<Ui> {
+        if self
+            .call_notice
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed() >= Duration::from_secs(3))
+        {
+            self.call_notice = None;
+        }
+        // Missed/ignored calls expire after 30 seconds, matching the web
+        // client's incoming and outgoing timers.
+        let expired = self.call.as_ref().and_then(|call| {
+            (matches!(call.phase, CallPhase::Incoming | CallPhase::Outgoing)
+                && call.started.elapsed() >= Duration::from_secs(30))
+            .then_some((call.room, call.phase))
+        });
+        if let Some((room, phase)) = expired {
+            if phase == CallPhase::Outgoing {
+                self.command(Command::CallCancel {
+                    conversation_id: room,
+                });
+                self.stop_call();
+                self.set_call_notice("No answer");
+            } else {
+                self.command(Command::CallDecline {
+                    conversation_id: room,
+                });
+                self.stop_call();
+                self.set_call_notice("Missed call");
+            }
+        }
         if self.status != self.status_seen {
             self.status_seen = self.status.clone();
             self.status_at = Instant::now();
@@ -4521,13 +5587,17 @@ impl App {
         let api = online.api.clone();
         let gen = self.generation;
         Task::perform(
-            async move { api.get::<Vec<Value>>("/badge/requests").await.map_err(error) },
+            async move {
+                api.get::<Vec<Value>>("/badge/requests")
+                    .await
+                    .map_err(error)
+            },
             move |result| Ui::BadgeRequestsLoaded(gen, result),
         )
     }
 
     fn delete_account(&mut self) -> Task<Ui> {
-        if !matches!(self.dialog, Some(Dialog::DeleteAccount)) {
+        if !matches!(self.dialogs.last(), Some(Dialog::DeleteAccount)) {
             return Task::none();
         }
         if self.delete_password.is_empty() {
@@ -4556,6 +5626,33 @@ mod startup_tests {
     use super::*;
 
     #[test]
+    fn effective_presence_never_marks_offline_users_online() {
+        assert_eq!(effective_presence(false, "online"), "offline");
+        assert_eq!(effective_presence(false, "dnd"), "offline");
+        assert_eq!(effective_presence(false, "invisible"), "offline");
+        assert_eq!(effective_presence(true, "online"), "online");
+        assert_eq!(effective_presence(true, "dnd"), "dnd");
+        assert_eq!(effective_presence(true, "invisible"), "offline");
+        assert_eq!(effective_presence(true, ""), "online");
+    }
+
+    #[test]
+    fn modal_stack_closes_only_the_top_window() {
+        let (mut app, _) = App::with_store(None);
+        let _ = app.update(Ui::OpenDialog(Dialog::ReactionPicker(7)));
+        let _ = app.update(Ui::OpenDialog(Dialog::MessageActions(7)));
+        assert_eq!(app.dialogs.len(), 2);
+        let _ = app.update(Ui::Close);
+        assert_eq!(app.dialogs.len(), 1);
+        assert!(matches!(
+            app.dialogs.last(),
+            Some(Dialog::ReactionPicker(7))
+        ));
+        let _ = app.update(Ui::Close);
+        assert!(app.dialogs.is_empty());
+    }
+
+    #[test]
     fn canceled_preparation_cannot_commit_a_stale_route() {
         let (mut app, _) = App::with_store(None);
         assert!(matches!(app.startup, Startup::Choose));
@@ -4565,7 +5662,11 @@ mod startup_tests {
         assert!(matches!(app.startup, Startup::Preparing(..)));
         let _ = app.update(Ui::CancelConnection);
         let api = Api::new(&target.endpoint, Network::Ygg, "", &[]).unwrap();
-        let prepared = Prepared { api, ca: Arc::default(), node: None };
+        let prepared = Prepared {
+            api,
+            ca: Arc::default(),
+            node: None,
+        };
         let _ = app.update(Ui::Prepared(generation, target, Ok(prepared)));
         assert!(matches!(app.startup, Startup::Choose));
         assert!(app.settings.last_good(Network::Ygg).is_none());
@@ -4586,7 +5687,7 @@ mod startup_tests {
             assert!(app.picker.is_some());
             assert!(matches!(app.startup, Startup::Choose));
             let _ = app.update(Ui::SwitchNetwork);
-            assert!(app.dialog.is_none());
+            assert!(app.dialogs.is_empty());
         }
     }
 
@@ -4608,6 +5709,20 @@ mod startup_tests {
         assert!(app.connection_ready());
         assert!(!app.open_picker_after_prepare);
         assert_eq!(app.settings.network, Network::Clear);
+    }
+}
+
+fn set_role_permission(permissions: &mut ServerPermissions, key: &str) {
+    match key {
+        "manage_server" => permissions.manage_server = !permissions.manage_server,
+        "manage_roles" => permissions.manage_roles = !permissions.manage_roles,
+        "manage_channels" => permissions.manage_channels = !permissions.manage_channels,
+        "invite" => permissions.invite = !permissions.invite,
+        "kick" => permissions.kick = !permissions.kick,
+        "ban" => permissions.ban = !permissions.ban,
+        "send_messages" => permissions.send_messages = !permissions.send_messages,
+        "join_voice" => permissions.join_voice = !permissions.join_voice,
+        _ => {}
     }
 }
 
@@ -4643,6 +5758,12 @@ impl Call {
             video_tx: None,
             recipients: None,
             attempts: 0,
+            started: Instant::now(),
+            rtc_enabled: false,
+            rtc_bridge: false,
+            rtc_capture: broadcast::channel(8).0,
+            heart_color: 0,
+            laugh_color: 0,
         }
     }
 }

@@ -8,7 +8,7 @@ use belka_protocol::{AUDIO_RATE, AUDIO_SAMPLES, Command, IceServer, IceUrls, Voi
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{
-    sync::mpsc,
+    sync::{broadcast, mpsc},
     task::JoinHandle,
     time::{self, timeout},
 };
@@ -19,6 +19,7 @@ use webrtc::{
     },
     ice_transport::{ice_candidate::RTCIceCandidateInit, ice_server::RTCIceServer},
     interceptor::registry::Registry,
+    media::Sample,
     peer_connection::{
         RTCPeerConnection,
         configuration::RTCConfiguration,
@@ -26,11 +27,14 @@ use webrtc::{
         peer_connection_state::RTCPeerConnectionState,
         sdp::{sdp_type::RTCSdpType, session_description::RTCSessionDescription},
     },
+    rtp_transceiver::rtp_codec::RTCRtpCodecCapability,
     rtp_transceiver::{
         RTCRtpTransceiverInit, rtp_codec::RTPCodecType,
         rtp_transceiver_direction::RTCRtpTransceiverDirection,
     },
-    track::track_remote::TrackRemote,
+    track::{
+        track_local::track_local_static_sample::TrackLocalStaticSample, track_remote::TrackRemote,
+    },
 };
 
 const OFFER_WATCHDOG: Duration = Duration::from_secs(5);
@@ -40,6 +44,12 @@ pub struct Frame {
     pub peer: i64,
     pub received: Instant,
     pub samples: [i16; AUDIO_SAMPLES],
+}
+
+/// Local microphone frames and an enabled predicate (mute/deafen/PTT gate).
+pub struct LocalAudio {
+    pub samples: broadcast::Receiver<[i16; AUDIO_SAMPLES]>,
+    pub enabled: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 pub enum Input {
@@ -82,17 +92,48 @@ struct Receiver {
     own_id: i64,
     outbound: mpsc::UnboundedSender<Command>,
     audio: mpsc::Sender<Frame>,
+    local: Option<LocalAudio>,
     peers: HashMap<i64, Peer>,
     roster: Vec<i64>,
 }
 
+/// Receive-only WebRTC audio (kept for compatibility and Android-style peers).
 pub async fn receive(
+    room: i64,
+    own_id: i64,
+    servers: Vec<IceServer>,
+    inbound: mpsc::UnboundedReceiver<Input>,
+    outbound: mpsc::UnboundedSender<Command>,
+    audio: mpsc::Sender<Frame>,
+) -> webrtc::error::Result<()> {
+    run(room, own_id, servers, inbound, outbound, audio, None).await
+}
+
+/// Bidirectional WebRTC audio: sends local microphone audio over RTP and
+/// decodes remote audio. `local.enabled()` gates transmission (mute, deafen,
+/// moderator mute, push-to-talk).
+#[allow(clippy::too_many_arguments)]
+pub async fn send_receive(
+    room: i64,
+    own_id: i64,
+    servers: Vec<IceServer>,
+    inbound: mpsc::UnboundedReceiver<Input>,
+    outbound: mpsc::UnboundedSender<Command>,
+    audio: mpsc::Sender<Frame>,
+    local: LocalAudio,
+) -> webrtc::error::Result<()> {
+    run(room, own_id, servers, inbound, outbound, audio, Some(local)).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run(
     room: i64,
     own_id: i64,
     servers: Vec<IceServer>,
     mut inbound: mpsc::UnboundedReceiver<Input>,
     outbound: mpsc::UnboundedSender<Command>,
     audio: mpsc::Sender<Frame>,
+    local: Option<LocalAudio>,
 ) -> webrtc::error::Result<()> {
     let mut engine = MediaEngine::default();
     engine.register_default_codecs()?;
@@ -122,6 +163,7 @@ pub async fn receive(
         own_id,
         outbound,
         audio,
+        local,
         peers: HashMap::new(),
         roster: Vec::new(),
     };
@@ -218,7 +260,7 @@ impl Receiver {
         }
         peer.offer_sent = Some(Instant::now());
         peer.unhealthy_since = None;
-        send(&self.outbound, self.room, id, json!({ "sdp": offer }));
+        self.send(id, json!({ "sdp": offer }));
     }
 
     async fn watchdog(&mut self) {
@@ -257,8 +299,8 @@ impl Receiver {
                 RTCPeerConnectionState::Disconnected => {
                     let now = Instant::now();
                     let since = unhealthy_since.unwrap_or(now);
-                    let should_restart =
-                        now.duration_since(since) >= DISCONNECT_GRACE && (offerer || id < self.own_id);
+                    let should_restart = now.duration_since(since) >= DISCONNECT_GRACE
+                        && (offerer || id < self.own_id);
                     if let Some(peer) = self.peers.get_mut(&id) {
                         peer.unhealthy_since.get_or_insert(now);
                     }
@@ -281,27 +323,56 @@ impl Receiver {
 
     async fn open(&self, id: i64) -> webrtc::error::Result<Peer> {
         let connection = Arc::new(self.api.new_peer_connection(self.config.clone()).await?);
-        connection
-            .add_transceiver_from_kind(
-                RTPCodecType::Audio,
-                Some(RTCRtpTransceiverInit {
-                    direction: RTCRtpTransceiverDirection::Recvonly,
-                    send_encodings: Vec::new(),
-                }),
-            )
-            .await?;
+        let encode_task = if let Some(local) = &self.local {
+            // A local audio track gives us a sendrecv audio transceiver; the
+            // remote answerer receives the mirrored stream and its own audio
+            // arrives on the mirrored receiver.
+            let track = Arc::new(TrackLocalStaticSample::new(
+                RTCRtpCodecCapability {
+                    mime_type: "audio/opus".into(),
+                    clock_rate: 48_000,
+                    channels: 1,
+                    ..Default::default()
+                },
+                "belka-audio".into(),
+                format!("peer-{id}"),
+            ));
+            connection.add_track(track.clone()).await?;
+            Some(tokio::spawn(encode(
+                track,
+                local.samples.resubscribe(),
+                local.enabled.clone(),
+            )))
+        } else {
+            connection
+                .add_transceiver_from_kind(
+                    RTPCodecType::Audio,
+                    Some(RTCRtpTransceiverInit {
+                        direction: RTCRtpTransceiverDirection::Recvonly,
+                        send_encodings: Vec::new(),
+                    }),
+                )
+                .await?;
+            None
+        };
         let room = self.room;
         let outbound = self.outbound.clone();
+        let can_send = self.local.is_some();
         connection.on_ice_candidate(Box::new(move |candidate| {
             let tx = outbound.clone();
             Box::pin(async move {
                 if let Some(ice) = candidate.and_then(|candidate| candidate.to_json().ok()) {
-                    send(&tx, room, id, json!({ "ice": ice }));
+                    send_signal(&tx, room, id, can_send, json!({ "ice": ice }));
                 }
             })
         }));
         let audio = self.audio.clone();
         let decode_tasks = Arc::new(Mutex::new(Vec::new()));
+        if let Some(handle) = encode_task {
+            if let Ok(mut tasks) = decode_tasks.lock() {
+                tasks.push(handle);
+            }
+        }
         let track_tasks = decode_tasks.clone();
         connection.on_track(Box::new(move |track, _, _| {
             let audio = audio.clone();
@@ -329,6 +400,11 @@ impl Receiver {
             offer_sent: None,
             unhealthy_since: None,
         })
+    }
+
+    fn send(&self, peer: i64, mut body: Value) {
+        body["caps"] = json!({ "send": self.local.is_some(), "recv": true });
+        send_signal(&self.outbound, self.room, peer, self.local.is_some(), body);
     }
 
     async fn signal(&mut self, message: VoiceSignal) -> webrtc::error::Result<()> {
@@ -377,7 +453,7 @@ impl Receiver {
                 peer.connection
                     .set_local_description(answer.clone())
                     .await?;
-                send(&self.outbound, self.room, from, json!({ "sdp": answer }));
+                self.send(from, json!({ "sdp": answer }));
             }
         } else if let Some(ice) = signal.ice {
             if peer.connection.remote_description().await.is_some() {
@@ -390,13 +466,66 @@ impl Receiver {
     }
 }
 
-fn send(sender: &mpsc::UnboundedSender<Command>, room: i64, peer: i64, mut body: Value) {
-    body["caps"] = json!({ "send": false, "recv": true });
+fn send_signal(
+    sender: &mpsc::UnboundedSender<Command>,
+    room: i64,
+    peer: i64,
+    can_send: bool,
+    mut body: Value,
+) {
+    body["caps"] = json!({ "send": can_send, "recv": true });
     let _ = sender.send(Command::VoiceSignal {
         conversation_id: room,
         target_user: peer,
         signal: json!({ "rtc": body }),
     });
+}
+
+/// Encodes local microphone PCM into 20 ms Opus RTP samples. When the local
+/// gate is closed (muted, deafened, moderator-muted, or push-to-talk released)
+/// silence is sent so remote jitter buffers stay primed without leaking audio.
+async fn encode(
+    track: Arc<TrackLocalStaticSample>,
+    mut source: broadcast::Receiver<[i16; AUDIO_SAMPLES]>,
+    enabled: Arc<dyn Fn() -> bool + Send + Sync>,
+) {
+    let Ok(mut encoder) =
+        opus::Encoder::new(AUDIO_RATE, opus::Channels::Mono, opus::Application::Voip)
+    else {
+        return;
+    };
+    let mut clock = time::interval(Duration::from_millis(20));
+    clock.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+    let mut pcm = [0i16; AUDIO_SAMPLES];
+    let mut output = [0u8; 1024];
+    loop {
+        clock.tick().await;
+        loop {
+            match source.try_recv() {
+                Ok(frame) => pcm = frame,
+                Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
+                Err(broadcast::error::TryRecvError::Empty) => break,
+                Err(broadcast::error::TryRecvError::Closed) => return,
+            }
+        }
+        if !enabled() {
+            pcm.fill(0);
+        }
+        let Ok(size) = encoder.encode(&pcm, &mut output) else {
+            continue;
+        };
+        if track
+            .write_sample(&Sample {
+                data: output[..size].to_vec().into(),
+                duration: Duration::from_millis(20),
+                ..Default::default()
+            })
+            .await
+            .is_err()
+        {
+            return;
+        }
+    }
 }
 
 async fn decode(track: Arc<TrackRemote>, peer: i64, sink: mpsc::Sender<Frame>) {
@@ -434,12 +563,13 @@ async fn decode(track: Arc<TrackRemote>, peer: i64, sink: mpsc::Sender<Frame>) {
             samples[filled] = sample;
             filled += 1;
             if filled == samples.len() {
-                if sink.try_send(Frame {
-                    peer,
-                    received: now,
-                    samples,
-                })
-                .is_err()
+                if sink
+                    .try_send(Frame {
+                        peer,
+                        received: now,
+                        samples,
+                    })
+                    .is_err()
                     && sink.is_closed()
                 {
                     return;
