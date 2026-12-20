@@ -2,19 +2,20 @@ use std::sync::atomic::Ordering;
 
 use chrono::{DateTime, Local};
 use iced::{
-    Alignment, Background, Border, Color, ContentFit, Element, Length, Shadow, Theme, application,
+    application,
     font::Weight,
     widget::{
-        Space, button, checkbox, column, container, horizontal_space, image, mouse_area, pick_list,
-        row, scrollable, slider, stack, svg, text_input, tooltip,
+        button, checkbox, column, container, horizontal_space, image, mouse_area, pick_list, row,
+        scrollable, slider, stack, svg, text_input, tooltip, Space,
     },
+    Alignment, Background, Border, Color, ContentFit, Element, Length, Shadow, Theme,
 };
 
 use crate::{
     connection::{default_endpoint, network_name},
     state::{
-        Action, App, Call, CallPhase, ChatMessage, ConsoleTab, Dialog, Field, Panel, ProfileAnchor,
-        PromptAction, PromptState, Startup, TotpAction, Ui, effective_presence,
+        effective_presence, Action, App, Call, CallPhase, ChatMessage, ConsoleTab, Dialog, Field,
+        Panel, ProfileAnchor, PromptAction, PromptState, Startup, TotpAction, Ui,
     },
 };
 use belka_media::video::Source;
@@ -35,14 +36,14 @@ fn text<'a>(value: impl iced::widget::text::IntoFragment<'a>) -> iced::widget::T
 }
 
 fn heading<'a>(value: impl iced::widget::text::IntoFragment<'a>) -> iced::widget::Text<'a> {
-    text(value).font(ui_font(Weight::Bold))
+    text(value).font(ui_font(Weight::Medium))
 }
 
 fn eyebrow<'a>(value: impl iced::widget::text::IntoFragment<'a>) -> iced::widget::Text<'a> {
     text(value)
         .size(9)
-        .font(ui_font(Weight::Bold))
-        .line_height(1.3)
+        .font(ui_font(Weight::Medium))
+        .line_height(1.5)
 }
 
 fn clean_scrollable<'a>(content: impl Into<Element<'a, Ui>>) -> scrollable::Scrollable<'a, Ui> {
@@ -71,20 +72,30 @@ struct Colors {
     text: Color,
     muted: Color,
     accent: Color,
+    accent_hover: Color,
     button: Color,
     ink: Color,
     soft: Color,
     hint: Color,
+    /// Website runtime `--bg-dark` equals the theme background.
     bg_dark: Color,
+    /// Website runtime `--bg-darker` equals the theme surface.
+    bg_darker: Color,
     bg_hover: Color,
     green: Color,
+    danger: Color,
+    danger_surface: Color,
     radius: f32,
     square: bool,
 }
 
 impl Colors {
     fn radius(self, value: f32) -> f32 {
-        if self.square { 0.0 } else { value }
+        if self.square {
+            0.0
+        } else {
+            value
+        }
     }
 }
 
@@ -129,10 +140,11 @@ impl From<&App> for Colors {
             _ => BG,
         }
         .map(rgb);
+        let accent_hover = mix(accent, Color::WHITE, 0.07);
         let ink = if luminance(accent) >= 0.179 {
             rgb(0x0b0d0e)
         } else {
-            Color::WHITE
+            rgb(0xf7f4f0)
         };
         let square = app.settings.square;
         Self {
@@ -143,17 +155,17 @@ impl From<&App> for Colors {
             text,
             muted,
             accent,
+            accent_hover,
             button: accent,
             ink,
             soft: mix(surface, accent, 0.16),
             hint: if theme == 0 { rgb(0xa3a3a9) } else { muted },
-            bg_dark: match theme {
-                1 => rgb(0x0a130f),
-                2 => rgb(0x081019),
-                _ => rgb(0x171210),
-            },
+            bg_dark: bg,
+            bg_darker: surface,
             bg_hover: raised,
             green: rgb(0x4ade80),
+            danger: rgb(0xffa6b0),
+            danger_surface: rgb(0x48232e),
             radius: if square { 0.0 } else { 12.0 },
             square,
         }
@@ -168,12 +180,38 @@ pub fn application_style(app: &App, _: &Theme) -> application::Appearance {
     }
 }
 
+fn flat(_c: Colors, color: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(color.into()),
+        ..Default::default()
+    }
+}
+
+fn bordered_box(
+    c: Colors,
+    color: Color,
+    border: Color,
+    radius: f32,
+) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(color.into()),
+        border: Border {
+            color: border,
+            width: 1.0,
+            radius: c.radius(radius).into(),
+        },
+        ..Default::default()
+    }
+}
+
+/// Optional full outline; call sites that need only one edge draw that edge
+/// explicitly instead of outlining a whole region.
 fn surface(c: Colors, color: Color, rounded: bool) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(color.into()),
         border: Border {
             color: c.border,
-            width: 1.0,
+            width: 0.0,
             radius: if rounded { c.radius.into() } else { 0.0.into() },
         },
         ..Default::default()
@@ -181,20 +219,30 @@ fn surface(c: Colors, color: Color, rounded: bool) -> impl Fn(&Theme) -> contain
 }
 
 fn plain_container(c: Colors, color: Color) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style {
-        background: Some(color.into()),
-        border: Border {
-            color: c.border,
-            width: 1.0,
-            radius: c.radius.into(),
-        },
-        ..Default::default()
+    flat(c, color)
+}
+
+fn border_px<'a>(c: Colors, vertical: bool) -> Element<'a, Ui> {
+    if vertical {
+        container(Space::new(Length::Fixed(1.0), Length::Fill))
+            .width(1)
+            .height(Length::Fill)
+            .style(flat(c, c.border))
+            .into()
+    } else {
+        container(Space::new(Length::Fill, Length::Fixed(1.0)))
+            .width(Length::Fill)
+            .height(1)
+            .style(flat(c, c.border))
+            .into()
     }
 }
 
 #[derive(Clone, Copy)]
 enum ButtonKind {
+    /// Website `button.secondary` / neutral `.ui-button`.
     Plain,
+    /// Website `button.primary` (mixed accent) or `.ui-button.primary` depending on helper.
     Primary,
     Selected,
     Danger,
@@ -210,22 +258,69 @@ fn button_style(c: Colors, kind: ButtonKind) -> impl Fn(&Theme, button::Status) 
                 mix(c.border, c.accent, 0.62),
             ),
             ButtonKind::Selected => (c.bg_hover, c.text, mix(c.border, c.accent, 0.45)),
-            ButtonKind::Danger => (rgb(0x48232e), rgb(DANGER_TEXT), rgb(DANGER_TEXT)),
+            ButtonKind::Danger => (c.danger_surface, c.danger, c.danger),
         };
         let (fill, border) = match status {
             button::Status::Hovered => match kind {
                 ButtonKind::Primary => (c.accent, c.accent),
-                ButtonKind::Danger => (rgb(0x572a37), rgb(DANGER_TEXT)),
-                _ => (c.bg_hover, mix(c.border, c.accent, 0.30)),
+                ButtonKind::Danger => (mix(c.danger_surface, c.danger, 0.12), c.danger),
+                _ => (
+                    mix(c.bg_hover, c.accent, 0.14),
+                    mix(c.border, c.accent, 0.30),
+                ),
             },
             button::Status::Pressed => (mix(base, c.bg, 0.16), border_color),
-            button::Status::Disabled => (mix(base, c.bg, 0.62), c.border),
+            button::Status::Disabled => (mix(base, c.bg, 0.55), c.border),
             _ => (base, border_color),
         };
         button::Style {
             background: Some(Background::Color(fill)),
             text_color: if status == button::Status::Disabled {
-                c.muted
+                mix(text_color, c.bg, 0.45)
+            } else {
+                text_color
+            },
+            border: Border {
+                color: border,
+                width: 1.0,
+                radius: c.radius.into(),
+            },
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+/// Website `.ui-button` used by modal/dialog action rows: padding 9x15,
+/// inherited body font, `--bg-hover` neutral background, and solid accent
+/// primary / danger-surface variants.
+fn ui_button_style(
+    c: Colors,
+    kind: ButtonKind,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let (base, text_color, border_color) = match kind {
+            ButtonKind::Primary => (c.accent, c.ink, c.accent),
+            ButtonKind::Danger => (c.danger_surface, c.danger, c.danger),
+            ButtonKind::Selected => (c.bg_hover, c.text, mix(c.border, c.accent, 0.45)),
+            ButtonKind::Plain => (c.bg_hover, c.text, c.border),
+        };
+        let (fill, border) = match status {
+            button::Status::Hovered => match kind {
+                ButtonKind::Primary => (c.accent_hover, c.accent_hover),
+                ButtonKind::Danger => (mix(c.danger_surface, c.danger, 0.14), c.danger),
+                _ => (
+                    mix(c.bg_hover, c.accent, 0.14),
+                    mix(c.border, c.accent, 0.30),
+                ),
+            },
+            button::Status::Pressed => (mix(base, c.bg, 0.15), border_color),
+            button::Status::Disabled => (mix(base, c.bg, 0.55), c.border),
+            _ => (base, border_color),
+        };
+        button::Style {
+            background: Some(Background::Color(fill)),
+            text_color: if status == button::Status::Disabled {
+                mix(text_color, c.bg, 0.45)
             } else {
                 text_color
             },
@@ -328,14 +423,10 @@ fn action<'a>(
     event: Ui,
     kind: ButtonKind,
 ) -> button::Button<'a, Ui> {
-    button(
-        text(app.language.get(label))
-            .size(13)
-            .font(ui_font(Weight::Medium)),
-    )
-    .padding([9, 12])
-    .on_press(event)
-    .style(button_style(app.into(), kind))
+    button(text(app.language.get(label)).size(15))
+        .padding([9, 15])
+        .on_press(event)
+        .style(ui_button_style(app.into(), kind))
 }
 
 fn label_action<'a>(
@@ -344,10 +435,89 @@ fn label_action<'a>(
     event: Ui,
     kind: ButtonKind,
 ) -> button::Button<'a, Ui> {
-    button(text(label).size(13).font(ui_font(Weight::Medium)))
-        .padding([9, 12])
+    button(text(label).size(15))
+        .padding([9, 15])
         .on_press(event)
-        .style(button_style(app.into(), kind))
+        .style(ui_button_style(app.into(), kind))
+}
+
+/// `button.primary` / `button.secondary` controls used on the main surfaces
+/// (not inside `.ui-actions`).
+fn base_button<'a>(
+    app: &App,
+    label: String,
+    event: Option<Ui>,
+    primary: bool,
+) -> button::Button<'a, Ui> {
+    button(
+        container(text(label).size(13).font(ui_font(Weight::Medium)))
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+    )
+    .height(40)
+    .padding([8, 12])
+    .on_press_maybe(event)
+    .style(button_style(
+        app.into(),
+        if primary {
+            ButtonKind::Primary
+        } else {
+            ButtonKind::Plain
+        },
+    ))
+}
+
+fn mini_button<'a>(
+    app: &App,
+    label: String,
+    event: Option<Ui>,
+    danger: bool,
+) -> button::Button<'a, Ui> {
+    let c = Colors::from(app);
+    button(text(label).size(12).line_height(1.4))
+        .padding([4, 9])
+        .on_press_maybe(event)
+        .style(move |_, status| {
+            let base_text = if danger { c.danger } else { c.muted };
+            let (fill, border, ink) = match status {
+                button::Status::Hovered => (
+                    if danger {
+                        Color::from_rgba(1.0, 0.36, 0.36, 0.12)
+                    } else {
+                        c.bg_hover
+                    },
+                    if danger {
+                        Color::from_rgba(1.0, 0.36, 0.36, 0.28)
+                    } else {
+                        Color::from_rgba(1.0, 1.0, 1.0, 0.2)
+                    },
+                    if danger { c.danger } else { c.text },
+                ),
+                button::Status::Pressed => (mix(c.bg, c.text, 0.08), c.border, base_text),
+                button::Status::Disabled => {
+                    (Color::TRANSPARENT, c.border, mix(base_text, c.bg, 0.45))
+                }
+                _ => (
+                    Color::TRANSPARENT,
+                    if danger {
+                        Color::from_rgba(1.0, 0.36, 0.36, 0.28)
+                    } else {
+                        c.border
+                    },
+                    base_text,
+                ),
+            };
+            button::Style {
+                background: Some(Background::Color(fill)),
+                text_color: ink,
+                border: Border {
+                    color: border,
+                    width: 1.0,
+                    radius: c.radius(0.0).into(),
+                },
+                shadow: Shadow::default(),
+            }
+        })
 }
 
 fn tool_action<'a>(
@@ -356,19 +526,79 @@ fn tool_action<'a>(
     event: Option<Ui>,
     kind: ButtonKind,
 ) -> button::Button<'a, Ui> {
-    button(text(label).size(11).font(ui_font(Weight::Bold)))
+    let c = Colors::from(app);
+    button(text(label).size(11).font(ui_font(Weight::Medium)))
+        .height(36)
         .padding([7, 10])
         .on_press_maybe(event)
-        .style(button_style(app.into(), kind))
+        .style(move |_, status| {
+            let (fill, text_color, border) = match kind {
+                ButtonKind::Primary => (mix(c.surface, c.accent, 0.74), c.ink, c.accent),
+                ButtonKind::Selected => (c.bg_hover, c.text, mix(c.border, c.accent, 0.45)),
+                ButtonKind::Danger => (c.danger_surface, c.danger, c.danger),
+                ButtonKind::Plain => (
+                    c.surface,
+                    c.text,
+                    if status == button::Status::Hovered {
+                        c.accent
+                    } else {
+                        c.border
+                    },
+                ),
+            };
+            let fill = match status {
+                button::Status::Hovered => match kind {
+                    ButtonKind::Primary => c.accent,
+                    _ => mix(c.bg_hover, c.accent, 0.14),
+                },
+                button::Status::Pressed => mix(fill, c.bg, 0.15),
+                button::Status::Disabled => mix(fill, c.bg, 0.55),
+                _ => fill,
+            };
+            button::Style {
+                background: Some(Background::Color(fill)),
+                text_color: if status == button::Status::Disabled {
+                    mix(text_color, c.bg, 0.45)
+                } else {
+                    text_color
+                },
+                border: Border {
+                    color: border,
+                    width: 1.0,
+                    radius: c.radius.into(),
+                },
+                shadow: Shadow::default(),
+            }
+        })
 }
 
 fn reply_cancel<'a>(app: &App, event: Ui) -> button::Button<'a, Ui> {
-    button(text("×").size(16).line_height(1.0))
-        .padding(0)
-        .width(28)
-        .height(28)
+    let c = Colors::from(app);
+    button(text("×").size(16).line_height(1.0).color(c.text))
+        .height(36)
+        .padding([7, 10])
         .on_press(event)
-        .style(button_style(app.into(), ButtonKind::Plain))
+        .style(move |_, status| {
+            let fill = if status == button::Status::Hovered {
+                c.bg_hover
+            } else {
+                c.surface
+            };
+            button::Style {
+                background: Some(Background::Color(fill)),
+                text_color: c.text,
+                border: Border {
+                    color: if status == button::Status::Hovered {
+                        c.accent
+                    } else {
+                        c.border
+                    },
+                    width: 1.0,
+                    radius: c.radius.into(),
+                },
+                shadow: Shadow::default(),
+            }
+        })
 }
 
 fn chip<'a>(app: &App, label: String, event: Ui, selected: bool) -> button::Button<'a, Ui> {
@@ -407,7 +637,17 @@ fn icon_button<'a>(
     kind: ButtonKind,
 ) -> Element<'a, Ui> {
     let c = Colors::from(app);
-    let ink = if matches!(kind, ButtonKind::Primary) {
+    let ink = if event.is_none() {
+        mix(
+            if matches!(kind, ButtonKind::Primary) {
+                c.ink
+            } else {
+                c.text
+            },
+            c.bg,
+            0.45,
+        )
+    } else if matches!(kind, ButtonKind::Primary) {
         c.ink
     } else {
         c.text
@@ -445,7 +685,17 @@ fn glyph_button<'a>(
     kind: ButtonKind,
 ) -> Element<'a, Ui> {
     let c = Colors::from(app);
-    let ink = if matches!(kind, ButtonKind::Primary) {
+    let ink = if event.is_none() {
+        mix(
+            if matches!(kind, ButtonKind::Primary) {
+                c.ink
+            } else {
+                c.text
+            },
+            c.bg,
+            0.45,
+        )
+    } else if matches!(kind, ButtonKind::Primary) {
         c.ink
     } else {
         c.text
@@ -693,17 +943,17 @@ fn avatar_for(value: &str, fallback: &str) -> String {
     if value.is_empty() {
         fallback.into()
     } else {
-        value.chars().take(12).collect()
+        value.to_owned()
     }
 }
 
 /// Browser avatar spans render the server string as-is (empty stays empty).
 fn avatar(value: &str) -> String {
-    value.chars().take(12).collect()
+    value.to_owned()
 }
 
 fn identity_avatar(value: &str) -> String {
-    avatar_for(value, "🙂")
+    value.to_owned()
 }
 
 fn presence_online(app: &App, user_id: i64, fallback: bool, fallback_status: &str) -> bool {
@@ -807,22 +1057,33 @@ fn unread_pill<'a>(app: &App, count: u64) -> Element<'a, Ui> {
     } else {
         count.to_string()
     };
-    container(text(label).size(10).color(c.ink))
-        .padding([1, 6])
-        .style(move |_| container::Style {
-            background: Some(c.button.into()),
-            border: Border {
-                color: c.button,
-                width: 0.0,
-                radius: if c.radius == 0.0 {
-                    0.0.into()
-                } else {
-                    9.0.into()
-                },
-            },
-            ..Default::default()
-        })
-        .into()
+    let width = if label.chars().count() <= 2 {
+        20.0
+    } else {
+        30.0
+    };
+    container(
+        text(label)
+            .size(11)
+            .font(ui_font(Weight::Bold))
+            .color(c.ink)
+            .line_height(1.0),
+    )
+    .padding([0, 6])
+    .height(20)
+    .width(Length::Fixed(width))
+    .center_x(Length::Fill)
+    .center_y(Length::Fill)
+    .style(move |_| container::Style {
+        background: Some(c.accent.into()),
+        border: Border {
+            color: c.accent,
+            width: 0.0,
+            radius: if c.square { 0.0.into() } else { 10.0.into() },
+        },
+        ..Default::default()
+    })
+    .into()
 }
 
 fn badge_names(badge: Option<&str>) -> Vec<&'static str> {
@@ -842,7 +1103,11 @@ fn badge_names(badge: Option<&str>) -> Vec<&'static str> {
     kinds
 }
 
-fn profile_badge_pills<'a>(app: &'a App, badge: Option<&str>, is_admin: bool) -> Element<'a, Ui> {
+fn profile_badge_pills<'a>(
+    app: &'a App,
+    badge: Option<&str>,
+    is_admin: bool,
+) -> Option<Element<'a, Ui>> {
     let c = Colors::from(app);
     let mut kinds: Vec<&'static str> = Vec::new();
     if is_admin {
@@ -850,7 +1115,7 @@ fn profile_badge_pills<'a>(app: &'a App, badge: Option<&str>, is_admin: bool) ->
     }
     kinds.extend(badge_names(badge));
     if kinds.is_empty() {
-        return Space::new(0, 0).into();
+        return None;
     }
     let mut row = row![].spacing(6).align_y(Alignment::Center);
     for kind in kinds {
@@ -861,17 +1126,18 @@ fn profile_badge_pills<'a>(app: &'a App, badge: Option<&str>, is_admin: bool) ->
             _ => ("🧪", true),
         };
         let color = if tester { c.green } else { c.accent };
+        let background = mix(c.surface, c.accent, 0.14);
         let label = format!("{icon} {}", app.language.get(kind)).to_uppercase();
         let pill = container(
             text(label)
                 .size(10)
-                .font(ui_font(Weight::Bold))
+                .font(ui_font(Weight::Medium))
                 .color(color)
                 .line_height(1.0),
         )
         .padding([7, 10])
         .style(move |_| container::Style {
-            background: Some(c.surface.into()),
+            background: Some(background.into()),
             border: Border {
                 color,
                 width: 1.0,
@@ -881,7 +1147,7 @@ fn profile_badge_pills<'a>(app: &'a App, badge: Option<&str>, is_admin: bool) ->
         });
         row = row.push(pill);
     }
-    row.wrap().into()
+    Some(row.wrap().into())
 }
 
 pub fn view(app: &App) -> Element<'_, Ui> {
@@ -901,10 +1167,71 @@ pub fn view(app: &App) -> Element<'_, Ui> {
     } else {
         page
     };
-    if app.status.is_empty() {
+    let page: Element<'_, Ui> = if let Some((notice, at)) = &app.admin_update_notice {
+        if at.elapsed() < std::time::Duration::from_secs(10) {
+            let c = Colors::from(app);
+            let width = (app.window_width * 0.92).min(520.0).max(240.0);
+            let banner = container(
+                text(notice.clone())
+                    .size(14)
+                    .line_height(1.45)
+                    .color(c.text)
+                    .align_x(Alignment::Center),
+            )
+            .width(width)
+            .padding([12, 16])
+            .style(move |_| container::Style {
+                background: Some(c.raised.into()),
+                border: Border {
+                    color: c.accent,
+                    width: 1.0,
+                    radius: c.radius(14.0).into(),
+                },
+                ..Default::default()
+            });
+            stack![
+                page,
+                mouse_area(
+                    container(banner)
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .align_x(Alignment::Center)
+                        .align_y(Alignment::Start)
+                        .padding(iced::Padding {
+                            top: 14.0,
+                            right: 0.0,
+                            bottom: 0.0,
+                            left: 0.0,
+                        }),
+                )
+                .on_press(Ui::DismissAdminUpdate),
+            ]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+        } else {
+            page
+        }
+    } else {
+        page
+    };
+    if app.status.is_empty()
+        || app.online.is_none()
+        || app.picker.is_some()
+        || app.panel == Panel::Settings
+    {
         page
     } else {
         let c = Colors::from(app);
+        let lower = app.status.to_lowercase();
+        let error = lower.contains("error")
+            || lower.contains("could not")
+            || lower.contains("failed")
+            || lower.contains("unavailable")
+            || lower.contains("denied")
+            || lower.contains("invalid")
+            || lower.contains("too long")
+            || lower.contains("not ");
         let toast = container(
             text(&app.status)
                 .size(13)
@@ -912,11 +1239,11 @@ pub fn view(app: &App) -> Element<'_, Ui> {
                 .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
         )
         .padding([10, 14])
-        .max_width(460)
+        .max_width(380)
         .style(move |_| container::Style {
-            background: Some(c.bg_dark.into()),
+            background: Some(c.bg_darker.into()),
             border: Border {
-                color: c.border,
+                color: if error { c.danger } else { c.border },
                 width: 1.0,
                 radius: c.radius(12.0).into(),
             },
@@ -937,6 +1264,63 @@ pub fn view(app: &App) -> Element<'_, Ui> {
     }
 }
 
+fn call_action_button<'a>(
+    app: &App,
+    label: &'static str,
+    event: Ui,
+    accept: bool,
+) -> button::Button<'a, Ui> {
+    let c = Colors::from(app);
+    let label_text = app.language.get(label);
+    button(
+        container(text(label_text).size(13).font(ui_font(Weight::Medium)))
+            .width(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+    )
+    .width(128)
+    .height(42)
+    .padding(0)
+    .on_press(event)
+    .style(move |_, status| {
+        let (fill, border, ink) = if accept {
+            let base = rgb(0x4ade80);
+            let fill = if status == button::Status::Hovered {
+                mix(base, Color::WHITE, 0.12)
+            } else {
+                base
+            };
+            (fill, base, c.bg)
+        } else {
+            let base = Color::from_rgba(255.0 / 255.0, 101.0 / 255.0, 122.0 / 255.0, 0.12);
+            let fill = if status == button::Status::Hovered {
+                Color::from_rgba(255.0 / 255.0, 101.0 / 255.0, 122.0 / 255.0, 0.20)
+            } else {
+                base
+            };
+            (
+                fill,
+                Color::from_rgba(255.0 / 255.0, 101.0 / 255.0, 122.0 / 255.0, 0.22),
+                rgb(0xff9aa7),
+            )
+        };
+        button::Style {
+            background: Some(Background::Color(fill)),
+            text_color: if status == button::Status::Disabled {
+                mix(ink, c.bg, 0.45)
+            } else {
+                ink
+            },
+            border: Border {
+                color: border,
+                width: 1.0,
+                radius: c.radius.into(),
+            },
+            shadow: Shadow::default(),
+        }
+    })
+}
+
 fn call_overlay<'a>(app: &'a App, page: Element<'a, Ui>) -> Element<'a, Ui> {
     let Some(call) = &app.call else {
         return page;
@@ -947,23 +1331,31 @@ fn call_overlay<'a>(app: &'a App, page: Element<'a, Ui>) -> Element<'a, Ui> {
     let c = Colors::from(app);
     let t = app.language;
     let incoming = call.phase == CallPhase::Incoming;
-    let eyebrow_key = if incoming {
-        if call.invite.is_some() {
-            "Voice channel invitation"
-        } else {
+    let eyebrow_text = t
+        .get(if incoming {
             "Incoming call"
+        } else {
+            "Outgoing call"
+        })
+        .to_uppercase();
+    let title = if call.label.is_empty() {
+        if incoming {
+            t.get("Incoming call").to_owned()
+        } else {
+            t.get("Belka").to_owned()
         }
     } else {
-        "Outgoing call"
+        call.label.clone()
     };
     let subtitle = if incoming {
-        if call.invite.is_some() {
-            "Voice channel invitation"
+        let caller = call.label.split(" · ").next().unwrap_or("").trim();
+        if call.invite.is_some() || call.group {
+            format!("{} {}", caller, t.get("invites you to a group call"))
         } else {
-            "Direct audio call"
+            t.get("calling you").to_owned()
         }
     } else {
-        "Waiting for answer…"
+        t.get("Waiting for answer…").to_owned()
     };
     let avatar = container(text("☎").size(30).color(Color::WHITE))
         .width(76)
@@ -979,42 +1371,39 @@ fn call_overlay<'a>(app: &'a App, page: Element<'a, Ui>) -> Element<'a, Ui> {
             },
             ..Default::default()
         });
-    let mut card = column![avatar]
-        .spacing(0)
-        .align_x(Alignment::Center)
-        .width(Length::Fill);
-    card = card
-        .push(eyebrow(t.get(eyebrow_key)).color(c.muted))
-        .push(
-            heading(if call.label.is_empty() {
-                t.get("Belka").to_owned()
-            } else {
-                call.label.clone()
-            })
-            .size(23),
+    let mut card = column![
+        container(avatar)
+            .center_x(Length::Fill)
+            .padding(iced::Padding::default().bottom(18)),
+        container(
+            text(eyebrow_text)
+                .size(9)
+                .font(ui_font(Weight::Medium))
+                .color(c.muted)
         )
-        .push(text(t.get(subtitle)).size(13).color(rgb(0x999bad)));
+        .center_x(Length::Fill)
+        .padding(iced::Padding::default().bottom(8)),
+        container(heading(title).size(23).color(c.text)).center_x(Length::Fill),
+        container(text(subtitle).size(13).color(rgb(0x999bad)))
+            .center_x(Length::Fill)
+            .padding(iced::Padding::default().top(7)),
+    ]
+    .spacing(0)
+    .align_x(Alignment::Center)
+    .width(Length::Fill);
     let actions: Element<'a, Ui> = if incoming {
         row![
-            action(app, "Decline", Ui::Answer(false), ButtonKind::Danger)
-                .width(128)
-                .height(42),
-            action(app, "Accept", Ui::Answer(true), ButtonKind::Primary)
-                .width(128)
-                .height(42),
+            call_action_button(app, "Decline", Ui::Answer(false), false),
+            call_action_button(app, "Accept", Ui::Answer(true), true),
         ]
         .spacing(10)
         .align_y(Alignment::Center)
         .into()
     } else {
-        row![
-            action(app, "Cancel call", Ui::Hangup, ButtonKind::Danger)
-                .width(156)
-                .height(42),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center)
-        .into()
+        row![call_action_button(app, "Cancel call", Ui::Hangup, false)]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .into()
     };
     card = card.push(
         container(actions)
@@ -1031,7 +1420,7 @@ fn call_overlay<'a>(app: &'a App, page: Element<'a, Ui>) -> Element<'a, Ui> {
                 bottom: 24.0,
                 left: 26.0,
             })
-            .style(surface(c, c.surface, true)),
+            .style(bordered_box(c, c.surface, c.border, 18.0)),
     )
     .padding(20)
     .width(Length::Fill)
@@ -1061,14 +1450,12 @@ fn network_badge(app: &App, network: Network) -> Element<'_, Ui> {
 fn startup(app: &App) -> Element<'_, Ui> {
     let c = Colors::from(app);
     let t = app.language;
-    let mut body = column![
-        row![
-            icon(svg_bytes!("icon-belka"), 55, c.text),
-            text("Belka").size(30)
-        ]
-        .spacing(14)
-        .align_y(Alignment::Center)
+    let mut body = column![row![
+        icon(svg_bytes!("icon-belka"), 55, c.text),
+        text("Belka").size(30)
     ]
+    .spacing(14)
+    .align_y(Alignment::Center)]
     .spacing(14);
     match app.startup {
         Startup::Choose => {
@@ -1164,40 +1551,53 @@ fn login(app: &App) -> Element<'_, Ui> {
         )
         .center_x(Length::Fill)
         .padding(iced::Padding::default().bottom(30)),
-        input(app, "Username", &app.username, Field::Username),
-        password,
+        container(input(app, "Username", &app.username, Field::Username))
+            .width(Length::Fill)
+            .padding(iced::Padding::default().bottom(13)),
+        container(password)
+            .width(Length::Fill)
+            .padding(iced::Padding::default().bottom(13)),
     ]
-    .spacing(13);
+    .spacing(0);
     if app.settings.endpoint.trim_end_matches('/')
         != default_endpoint(app.settings.network).trim_end_matches('/')
     {
         if let Some(name) = app.instance_name(app.settings.network, &app.settings.endpoint) {
             fields = fields.push(
-                text(instance_label(
-                    app,
-                    app.settings.network,
-                    name,
-                    &app.settings.endpoint,
-                ))
-                .size(11)
-                .color(c.muted),
+                container(
+                    text(instance_label(
+                        app,
+                        app.settings.network,
+                        name,
+                        &app.settings.endpoint,
+                    ))
+                    .size(11)
+                    .color(c.muted),
+                )
+                .width(Length::Fill)
+                .padding(iced::Padding::default().bottom(13)),
             );
         }
     }
     if app.needs_totp {
         fields = fields.push(
-            input(app, "Two-factor code", &app.totp, Field::Totp)
-                .secure(true)
-                .on_submit_maybe(submit.clone()),
+            container(
+                input(app, "Two-factor code", &app.totp, Field::Totp)
+                    .secure(true)
+                    .on_submit_maybe(submit.clone()),
+            )
+            .width(Length::Fill)
+            .padding(iced::Padding::default().bottom(13)),
         );
     }
     let login = button(
         container(
             text(t.get(if app.busy { "Connecting…" } else { "Log in" }))
+                .size(15)
                 .font(ui_font(Weight::Medium)),
         )
-        .width(Length::Fill)
-        .center_x(Length::Fill),
+        .center_x(Length::Fill)
+        .center_y(Length::Fill),
     )
     .on_press_maybe(submit)
     .height(40)
@@ -1205,22 +1605,16 @@ fn login(app: &App) -> Element<'_, Ui> {
     .width(Length::Fill)
     .style(button_style(c, ButtonKind::Primary));
     let register = button(
-        container(text(t.get("Register")).font(ui_font(Weight::Medium)))
-            .width(Length::Fill)
-            .center_x(Length::Fill),
+        container(
+            text(t.get("Register"))
+                .size(15)
+                .font(ui_font(Weight::Medium)),
+        )
+        .center_x(Length::Fill)
+        .center_y(Length::Fill),
     )
-    .on_press_maybe((!app.busy && !app.needs_totp).then_some(Ui::Authenticate(true)))
+    .on_press_maybe((!app.busy).then_some(Ui::Authenticate(true)))
     .height(40)
-    .padding([8, 12])
-    .width(Length::Fill)
-    .style(button_style(c, ButtonKind::Plain));
-    let back = button(
-        container(text(t.get("Go back to instances")))
-            .width(Length::Fill)
-            .center_x(Length::Fill),
-    )
-    .on_press(Ui::Panel(Panel::Instances))
-    .height(38)
     .padding([8, 12])
     .width(Length::Fill)
     .style(button_style(c, ButtonKind::Plain));
@@ -1245,20 +1639,36 @@ fn login(app: &App) -> Element<'_, Ui> {
             .into()
     };
     let box_ = fields
-        .push(row![login, register].spacing(10))
-        .push(back)
         .push(
-            text(t.get("Only a nickname and password are needed."))
-                .size(12)
-                .color(c.hint)
-                .line_height(1.7)
-                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+            container(row![login, register].spacing(10))
+                .width(Length::Fill)
+                .padding(iced::Padding::default().top(5)),
         )
-        .push(error_line)
-        .push(stats_line);
-    container(
+        .push(
+            container(
+                text(t.get("Only a nickname and password are needed."))
+                    .size(12)
+                    .color(c.hint)
+                    .line_height(1.75)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+            )
+            .width(Length::Fill)
+            .padding(iced::Padding::default().top(15)),
+        )
+        .push(
+            container(error_line)
+                .width(Length::Fill)
+                .padding(iced::Padding::default().top(6)),
+        )
+        .push(
+            container(stats_line)
+                .width(Length::Fill)
+                .padding(iced::Padding::default().top(10)),
+        );
+    let card_width = (app.window_width - 48.0).clamp(280.0, 420.0);
+    let box_card = container(
         container(box_)
-            .width(420)
+            .width(card_width)
             .padding(38)
             .style(move |_| container::Style {
                 background: Some(c.surface.into()),
@@ -1269,6 +1679,32 @@ fn login(app: &App) -> Element<'_, Ui> {
                 },
                 ..Default::default()
             }),
+    );
+    let back = button(text(t.get("Go back to instances")).size(12).color(c.muted))
+        .padding([4, 8])
+        .on_press(Ui::Panel(Panel::Instances))
+        .style(move |_, status| button::Style {
+            background: if status == button::Status::Hovered {
+                Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.04)))
+            } else {
+                None
+            },
+            text_color: if status == button::Status::Hovered {
+                c.text
+            } else {
+                c.muted
+            },
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 1.0,
+                radius: c.radius.into(),
+            },
+            shadow: Shadow::default(),
+        });
+    container(
+        column![box_card, container(back).center_x(Length::Fill)]
+            .spacing(14)
+            .align_x(Alignment::Center),
     )
     .center_x(Length::Fill)
     .center_y(Length::Fill)
@@ -1293,14 +1729,16 @@ fn instances<'a>(app: &'a App, target: &'a crate::store::Settings) -> Element<'a
     let transport_url = app
         .transport_origin()
         .map(|origin| origin.trim_end_matches('/').to_owned());
-    let back = if app.online.is_some() {
+    let back_event = if app.online.is_some() {
         Ui::Close
     } else {
         Ui::CancelConnection
     };
     let header = row![
         column![
-            text(t.get("Server selection")).size(24),
+            text(t.get("Server selection"))
+                .size(18)
+                .font(ui_font(Weight::Medium)),
             text(app.language.server_selection_status(
                 t.get(network_name(target.network)),
                 app.connection_ready(),
@@ -1308,12 +1746,13 @@ fn instances<'a>(app: &'a App, target: &'a crate::store::Settings) -> Element<'a
             .size(13)
             .color(c.muted),
         ]
-        .spacing(4),
-        horizontal_space(),
-        action(app, "Back", back, ButtonKind::Plain),
+        .spacing(4)
+        .width(Length::Fill),
+        secondary_natural(app, t.get("Back").to_owned(), back_event),
     ]
-    .align_y(Alignment::Center);
-    let mut list = column![].spacing(14);
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+    let mut list = column![].spacing(14).width(Length::Fill);
     let other = match target.network {
         Network::Clear => Network::Ygg,
         Network::Ygg => Network::Clear,
@@ -1327,8 +1766,12 @@ fn instances<'a>(app: &'a App, target: &'a crate::store::Settings) -> Element<'a
         if entries.is_empty() {
             continue;
         }
-        let mut section =
-            column![text(t.get(network_name(network))).size(13).color(c.accent)].spacing(8);
+        let mut section = column![text(t.get(network_name(network)).to_uppercase())
+            .size(11)
+            .font(ui_font(Weight::Medium))
+            .color(c.muted)]
+        .spacing(8)
+        .width(Length::Fill);
         for (_, instance) in entries {
             let name = instance_label(app, network, &instance.name, &instance.url);
             let connected_now =
@@ -1338,43 +1781,76 @@ fn instances<'a>(app: &'a App, target: &'a crate::store::Settings) -> Element<'a
             } else {
                 name
             };
-            section = section.push(
-                button(
-                    column![
-                        text(title).size(15),
-                        text(&instance.url)
-                            .size(11)
-                            .color(c.muted)
-                            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-                    ]
-                    .spacing(3),
-                )
-                .width(Length::Fill)
-                .padding(10)
-                .style(button_style(
-                    c,
-                    if connected_now {
-                        ButtonKind::Selected
-                    } else {
-                        ButtonKind::Plain
+            let button = button(
+                column![
+                    text(title)
+                        .size(15)
+                        .font(ui_font(Weight::Medium))
+                        .color(if connected_now { c.ink } else { c.text }),
+                    text(&instance.url)
+                        .size(11)
+                        .color(if connected_now {
+                            mix(c.ink, mix(c.surface, c.accent, 0.74), 0.35)
+                        } else {
+                            c.muted
+                        })
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                ]
+                .spacing(3)
+                .width(Length::Fill),
+            )
+            .width(Length::Fill)
+            .padding([10, 12])
+            .on_press(Ui::Instance(network, instance.url.clone()))
+            .style(move |_, status| {
+                let (fill, border, ink) = if connected_now {
+                    (mix(c.surface, c.accent, 0.74), c.accent, c.ink)
+                } else if status == button::Status::Hovered {
+                    (c.bg_hover, c.accent, c.text)
+                } else {
+                    (c.bg, c.border, c.text)
+                };
+                button::Style {
+                    background: Some(Background::Color(fill)),
+                    text_color: ink,
+                    border: Border {
+                        color: border,
+                        width: 1.0,
+                        radius: c.radius(12.0).into(),
                     },
-                ))
-                .on_press(Ui::Instance(network, instance.url.clone())),
-            );
+                    shadow: Shadow::default(),
+                }
+            });
+            section = section.push(button);
         }
         list = list.push(section);
     }
-    let add = button(container(text(t.get("Add your server"))).center_x(Length::Fill))
-        .on_press(Ui::OpenDialog(Dialog::AddServer))
-        .padding(10)
+    let add = button(
+        container(
+            text(t.get("Add your server"))
+                .size(13)
+                .font(ui_font(Weight::Medium)),
+        )
         .width(Length::Fill)
-        .style(button_style(c, ButtonKind::Plain));
+        .center_x(Length::Fill)
+        .center_y(Length::Fill),
+    )
+    .on_press(Ui::OpenDialog(Dialog::AddServer))
+    .height(40)
+    .padding([8, 12])
+    .width(Length::Fill)
+    .style(button_style(c, ButtonKind::Plain));
+    let card_width = (app.window_width - 32.0).clamp(320.0, 560.0);
     container(
-        container(column![header, clean_scrollable(list).height(Length::Shrink), add].spacing(14))
-            .width(560)
-            .max_height(720)
-            .padding(28)
-            .style(surface(c, c.surface, true)),
+        container(
+            column![header, clean_scrollable(list).height(Length::Shrink), add,]
+                .spacing(14)
+                .width(Length::Fill),
+        )
+        .width(card_width)
+        .max_height((app.window_height - 32.0).clamp(300.0, 720.0))
+        .padding(20)
+        .style(bordered_box(c, c.surface, c.border, 18.0)),
     )
     .padding(16)
     .center_x(Length::Fill)
@@ -1451,19 +1927,90 @@ fn desktop(app: &App) -> Element<'_, Ui> {
         layers = layers.push(shade).push(drawer);
     }
 
+    if let Some(started) = app.history_reset_at {
+        if started.elapsed() < std::time::Duration::from_secs(3) {
+            let c = Colors::from(app);
+            let t = app.language;
+            let width = (app.window_width - 24.0).clamp(240.0, 460.0);
+            let notice = container(
+                column![
+                    text(t.get("History cleared"))
+                        .size(15)
+                        .font(ui_font(Weight::Medium)),
+                    text(t.get(
+                        "Messages older than the retention period were removed from the server."
+                    ))
+                    .size(12)
+                    .color(c.text)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                ]
+                .spacing(4)
+                .width(Length::Fill),
+            )
+            .width(width)
+            .padding([13, 15])
+            .style(move |_| container::Style {
+                background: Some(c.surface.into()),
+                border: Border {
+                    color: c.accent,
+                    width: 1.0,
+                    radius: c.radius(7.0).into(),
+                },
+                ..Default::default()
+            });
+            layers = layers.push(
+                container(notice)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::End)
+                    .padding(iced::Padding {
+                        top: 0.0,
+                        right: 0.0,
+                        bottom: 86.0,
+                        left: 0.0,
+                    }),
+            );
+        }
+    }
     if let Some(profile) = &app.show_profile {
         layers = layers.push(profile_popover(app, profile));
+    } else if app.profile_requested.is_some() {
+        layers = layers.push(profile_loading_popover(app));
+    }
+    if let Some(user) = zoom_target(app) {
+        layers = layers.push(zoomed_camera_overlay(app, user));
     }
     layers.width(Length::Fill).height(Length::Fill).into()
 }
 
 fn profile_field_title<'a>(app: &App, key: &'static str) -> iced::widget::Text<'a> {
     let c = Colors::from(app);
-    text(app.language.get(key))
+    text(app.language.get(key).to_uppercase())
         .size(10)
-        .font(ui_font(Weight::Bold))
+        .font(ui_font(Weight::Medium))
         .color(c.muted)
-        .line_height(1.3)
+        .line_height(1.5)
+}
+
+fn profile_field_block<'a>(
+    app: &App,
+    key: &'static str,
+    value: Element<'a, Ui>,
+) -> Element<'a, Ui> {
+    let c = Colors::from(app);
+    column![
+        container(profile_field_title(app, key))
+            .padding(iced::Padding::default().top(6).bottom(4))
+            .width(Length::Fill),
+        container(value).style(move |_| container::Style {
+            text_color: Some(c.text),
+            ..Default::default()
+        }),
+    ]
+    .spacing(2)
+    .width(Length::Fill)
+    .into()
 }
 
 fn profile_popover<'a>(app: &'a App, profile: &'a belka_protocol::Profile) -> Element<'a, Ui> {
@@ -1487,15 +2034,17 @@ fn profile_popover<'a>(app: &'a App, profile: &'a belka_protocol::Profile) -> El
             },
             ..Default::default()
         });
+    let display = if profile.display_name.is_empty() {
+        profile.username.clone()
+    } else {
+        profile.display_name.clone()
+    };
     let header = row![
         avatar_box,
         column![
-            heading(if profile.display_name.is_empty() {
-                profile.username.clone()
-            } else {
-                profile.display_name.clone()
-            })
-            .size(17),
+            container(heading(display).size(17))
+                .width(Length::Fill)
+                .clip(true),
             text(if profile.account_no > 0 {
                 format!("#{}", profile.account_no)
             } else {
@@ -1511,29 +2060,32 @@ fn profile_popover<'a>(app: &'a App, profile: &'a belka_protocol::Profile) -> El
     .align_y(Alignment::Center);
 
     let mut content = column![header].spacing(10).width(Length::Fill);
-    content = content.push(profile_badge_pills(
+    if let Some(badges) = profile_badge_pills(app, profile.badge.as_deref(), profile.is_admin) {
+        content = content.push(badges);
+    }
+    content = content.push(profile_field_block(
         app,
-        profile.badge.as_deref(),
-        profile.is_admin,
-    ));
-    content = content.push(profile_field_title(app, "About me")).push(
+        "About me",
         text(if profile.bio.trim().is_empty() {
             t.get("Nothing yet")
         } else {
             profile.bio.as_str()
         })
         .size(13)
-        .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-    );
+        .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+        .into(),
+    ));
     if let Some(role) = &profile.role {
         let role_text = text(role.name.clone()).size(13);
         let role_text = match role.color.as_deref().and_then(hex_color) {
             Some(color) => role_text.color(color),
             None => role_text,
         };
-        content = content
-            .push(profile_field_title(app, "Role on the server"))
-            .push(role_text);
+        content = content.push(profile_field_block(
+            app,
+            "Role on the server",
+            role_text.into(),
+        ));
     }
     let shared = if profile.shared_servers.is_empty() {
         t.get("None").to_owned()
@@ -1545,18 +2097,21 @@ fn profile_popover<'a>(app: &'a App, profile: &'a belka_protocol::Profile) -> El
             .collect::<Vec<_>>()
             .join(", ")
     };
-    content = content
-        .push(profile_field_title(app, "Shared servers"))
-        .push(
-            text(shared)
-                .size(13)
-                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-        );
+    content = content.push(profile_field_block(
+        app,
+        "Shared servers",
+        text(shared)
+            .size(13)
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+            .into(),
+    ));
     let registered = format_date(profile.created_at);
     if !registered.is_empty() {
-        content = content
-            .push(profile_field_title(app, "Registration date"))
-            .push(text(registered).size(13));
+        content = content.push(profile_field_block(
+            app,
+            "Registration date",
+            text(registered).size(13).into(),
+        ));
     }
     if has_artist_link {
         content = content.push(
@@ -1589,13 +2144,11 @@ fn profile_popover<'a>(app: &'a App, profile: &'a belka_protocol::Profile) -> El
             .collect::<Vec<_>>();
         let mut admin = column![].spacing(8).width(Length::Fill);
         admin = admin.push(
-            container(
-                text(t.get("Administration"))
-                    .size(13)
-                    .font(ui_font(Weight::Bold)),
-            )
-            .padding(iced::Padding::default().top(12)),
+            text(t.get("Administration"))
+                .size(15)
+                .font(ui_font(Weight::Medium)),
         );
+        let pending = app.profile_action_pending;
         for (kind, remove_key) in [
             ("artist", "Remove artist badge"),
             ("sponsor", "Remove sponsor badge"),
@@ -1603,79 +2156,93 @@ fn profile_popover<'a>(app: &'a App, profile: &'a belka_protocol::Profile) -> El
         ] {
             if kinds.contains(&kind) {
                 admin = admin.push(
-                    label_action(
-                        app,
-                        t.get(remove_key).to_owned(),
-                        Ui::Confirm(Action::RemoveBadge(profile.id, kind.into())),
-                        ButtonKind::Danger,
-                    )
-                    .width(Length::Fill),
+                    button(text(t.get(remove_key)).size(15))
+                        .padding([9, 15])
+                        .on_press_maybe((!pending).then(|| {
+                            Ui::Confirm(Action::RemoveBadge(
+                                profile.id,
+                                kind.into(),
+                                profile.username.clone(),
+                            ))
+                        }))
+                        .style(ui_button_style(c, ButtonKind::Danger))
+                        .width(Length::Fill),
                 );
             }
         }
         if !kinds.contains(&"tester") {
             admin = admin.push(
-                label_action(
-                    app,
-                    t.get("Grant tester badge").to_owned(),
-                    Ui::Run(Action::GrantBadge(profile.id, "tester".into())),
-                    ButtonKind::Plain,
-                )
-                .width(Length::Fill),
+                button(text(t.get("Grant tester badge")).size(15))
+                    .padding([9, 15])
+                    .on_press_maybe(
+                        (!pending)
+                            .then(|| Ui::Run(Action::GrantBadge(profile.id, "tester".into()))),
+                    )
+                    .style(ui_button_style(c, ButtonKind::Plain))
+                    .width(Length::Fill),
             );
         }
         if !profile.is_admin && !mine {
             admin = admin.push(
-                label_action(
-                    app,
-                    t.get("Make administrator").to_owned(),
-                    Ui::OpenDialog(Dialog::Prompt(PromptState {
-                        action: PromptAction::MakeAdmin {
-                            user_id: profile.id,
-                            username: profile.username.clone(),
-                        },
-                        value: String::new(),
-                    })),
-                    ButtonKind::Danger,
-                )
-                .width(Length::Fill),
+                button(text(t.get("Make administrator")).size(15))
+                    .padding([9, 15])
+                    .on_press_maybe((!pending).then(|| {
+                        Ui::OpenDialog(Dialog::Prompt(PromptState {
+                            action: PromptAction::MakeAdmin {
+                                user_id: profile.id,
+                                username: profile.username.clone(),
+                            },
+                            value: String::new(),
+                        }))
+                    }))
+                    .style(ui_button_style(c, ButtonKind::Danger))
+                    .width(Length::Fill),
             );
             admin = admin.push(
-                label_action(
-                    app,
-                    t.get("Delete account").to_owned(),
-                    Ui::OpenDialog(Dialog::Prompt(PromptState {
-                        action: PromptAction::DeleteUser {
-                            user_id: profile.id,
-                            username: profile.username.clone(),
-                        },
-                        value: String::new(),
-                    })),
-                    ButtonKind::Danger,
-                )
-                .width(Length::Fill),
+                button(text(t.get("Delete account")).size(15))
+                    .padding([9, 15])
+                    .on_press_maybe((!pending).then(|| {
+                        Ui::OpenDialog(Dialog::Prompt(PromptState {
+                            action: PromptAction::DeleteUser {
+                                user_id: profile.id,
+                                username: profile.username.clone(),
+                            },
+                            value: String::new(),
+                        }))
+                    }))
+                    .style(ui_button_style(c, ButtonKind::Danger))
+                    .width(Length::Fill),
             );
         }
-        content = content.push(admin);
-    }
-    if mine {
         content = content.push(
-            label_action(
-                app,
-                t.get("Delete my account").to_owned(),
-                Ui::OpenDialog(Dialog::DeleteAccount),
-                ButtonKind::Danger,
-            )
+            column![
+                border_px(c, false),
+                container(admin).padding(iced::Padding::default().top(12)),
+            ]
+            .spacing(0)
             .width(Length::Fill),
         );
     }
+    if mine {
+        content = content.push(
+            button(text(t.get("Delete my account")).size(15))
+                .padding([9, 15])
+                .on_press(Ui::OpenDialog(Dialog::Prompt(PromptState {
+                    action: PromptAction::SelfDeletePassword,
+                    value: String::new(),
+                })))
+                .style(ui_button_style(c, ButtonKind::Danger))
+                .width(Length::Fill),
+        );
+    }
 
+    let max_height = (app.window_height - 24.0).max(220.0).min(900.0);
     let card = container(clean_scrollable(content))
         .width(340)
-        .max_height(640)
+        .max_height(max_height)
         .padding(16)
         .style(move |_| container::Style {
-            background: Some(c.bg_dark.into()),
+            background: Some(c.bg_darker.into()),
             border: Border {
                 color: c.border,
                 width: 1.0,
@@ -1683,18 +2250,29 @@ fn profile_popover<'a>(app: &'a App, profile: &'a belka_protocol::Profile) -> El
             },
             ..Default::default()
         });
-    let (horizontal, pad) = match app.profile_anchor {
-        ProfileAnchor::Sidebar => (Alignment::Start, iced::Padding::default().top(120).left(76)),
-        ProfileAnchor::Chat => (Alignment::Start, iced::Padding::default().top(96).left(360)),
-        ProfileAnchor::Roster => (Alignment::End, iced::Padding::default().top(84).right(250)),
-        ProfileAnchor::Voice => (Alignment::Center, iced::Padding::default().top(120)),
-        ProfileAnchor::Settings => (Alignment::End, iced::Padding::default().top(84).right(430)),
-    };
+    profile_layer(app, card.into())
+}
+
+fn profile_layer<'a>(app: &'a App, card: Element<'a, Ui>) -> Element<'a, Ui> {
+    let width = 340.0;
+    let max_height = (app.window_height - 24.0).max(220.0).min(900.0);
+    let estimated_height = max_height.min(560.0);
+    let left = (app.cursor_x - 16.0).clamp(12.0, (app.window_width - width - 12.0).max(12.0));
+    let mut top = app.cursor_y + 8.0;
+    if top + estimated_height > app.window_height - 12.0 {
+        top = (app.cursor_y - estimated_height - 8.0).max(12.0);
+    }
+    top = top.clamp(12.0, (app.window_height - 60.0).max(12.0));
     let layer = container(card)
-        .padding(pad)
+        .padding(iced::Padding {
+            top,
+            right: 0.0,
+            bottom: 0.0,
+            left,
+        })
         .width(Length::Fill)
         .height(Length::Fill)
-        .align_x(horizontal)
+        .align_x(Alignment::Start)
         .align_y(Alignment::Start);
     stack![
         mouse_area(Space::new(Length::Fill, Length::Fill)).on_press(Ui::Close),
@@ -1705,128 +2283,765 @@ fn profile_popover<'a>(app: &'a App, profile: &'a belka_protocol::Profile) -> El
     .into()
 }
 
+fn profile_loading_popover<'a>(app: &'a App) -> Element<'a, Ui> {
+    let c = Colors::from(app);
+    let card = container(text(app.language.get("Loading…")).size(13).color(c.muted))
+        .width(340)
+        .padding(16)
+        .style(move |_| container::Style {
+            background: Some(c.bg_darker.into()),
+            border: Border {
+                color: c.border,
+                width: 1.0,
+                radius: c.radius(18.0).into(),
+            },
+            ..Default::default()
+        });
+    profile_layer(app, card.into())
+}
+
+fn rail_icon<'a>(
+    app: &'a App,
+    bytes: &'static [u8],
+    label: &'static str,
+    event: Ui,
+    selected: bool,
+    glyph: u16,
+    home_accent: bool,
+) -> Element<'a, Ui> {
+    let c = Colors::from(app);
+    let ink = if selected {
+        c.ink
+    } else if home_accent {
+        c.accent
+    } else {
+        c.text
+    };
+    let button = button(
+        container(icon(bytes, glyph, ink))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+    )
+    .width(42)
+    .height(42)
+    .padding(0)
+    .on_press(event)
+    .style(server_icon_style(c, selected));
+    tooltip(
+        button,
+        text(app.language.get(label)).size(12),
+        tooltip::Position::Right,
+    )
+    .into()
+}
+
+fn rail_text<'a>(
+    app: &'a App,
+    glyph: &'static str,
+    label: &'static str,
+    event: Ui,
+    selected: bool,
+) -> Element<'a, Ui> {
+    let c = Colors::from(app);
+    let button = button(
+        container(
+            text(glyph)
+                .size(19)
+                .color(if selected { c.ink } else { c.text }),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill),
+    )
+    .width(42)
+    .height(42)
+    .padding(0)
+    .on_press(event)
+    .style(server_icon_style(c, selected));
+    tooltip(
+        button,
+        text(app.language.get(label)).size(12),
+        tooltip::Position::Right,
+    )
+    .into()
+}
+
+fn server_icon_style(
+    c: Colors,
+    selected: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let base = if selected {
+            mix(c.surface, c.accent, 0.74)
+        } else {
+            c.surface
+        };
+        let fill = match status {
+            button::Status::Hovered => {
+                if selected {
+                    mix(c.surface, c.accent, 0.84)
+                } else {
+                    c.bg_hover
+                }
+            }
+            button::Status::Pressed => mix(base, c.bg, 0.15),
+            button::Status::Disabled => mix(base, c.bg, 0.55),
+            _ => base,
+        };
+        button::Style {
+            background: Some(Background::Color(fill)),
+            text_color: if selected { c.ink } else { c.text },
+            border: Border {
+                color: if status == button::Status::Hovered && !selected {
+                    c.accent
+                } else {
+                    c.border
+                },
+                width: 1.0,
+                radius: c.radius(12.0).into(),
+            },
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+fn link_button<'a>(app: &'a App, label: String, event: Ui) -> button::Button<'a, Ui> {
+    let c = Colors::from(app);
+    button(text(label).size(12))
+        .padding([4, 7])
+        .on_press(event)
+        .style(move |_, status| button::Style {
+            background: if status == button::Status::Hovered {
+                Some(Background::Color(Color::from_rgba(
+                    255.0 / 255.0,
+                    101.0 / 255.0,
+                    122.0 / 255.0,
+                    0.10,
+                )))
+            } else {
+                None
+            },
+            text_color: if status == button::Status::Hovered {
+                rgb(0xff8491)
+            } else {
+                c.muted
+            },
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 1.0,
+                radius: c.radius.into(),
+            },
+            shadow: Shadow::default(),
+        })
+}
+
+fn account_icon_button<'a>(
+    app: &'a App,
+    bytes: &'static [u8],
+    label: &'static str,
+    event: Ui,
+    danger_state: bool,
+) -> Element<'a, Ui> {
+    let c = Colors::from(app);
+    let ink = if danger_state { rgb(0xff8491) } else { c.muted };
+    let button = button(
+        container(icon(bytes, 18, ink))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+    )
+    .width(30)
+    .height(30)
+    .padding(0)
+    .on_press(event)
+    .style(move |_, status| {
+        let (fill, text_color) = if danger_state {
+            (Some(Background::Color(c.bg_hover)), rgb(0xff8491))
+        } else if status == button::Status::Hovered {
+            (
+                Some(Background::Color(Color::from_rgba(
+                    255.0 / 255.0,
+                    101.0 / 255.0,
+                    122.0 / 255.0,
+                    0.10,
+                ))),
+                rgb(0xff8491),
+            )
+        } else {
+            (None, c.muted)
+        };
+        button::Style {
+            background: fill,
+            text_color,
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 1.0,
+                radius: c.radius.into(),
+            },
+            shadow: Shadow::default(),
+        }
+    });
+    tooltip(
+        button,
+        text(app.language.get(label)).size(12),
+        tooltip::Position::Top,
+    )
+    .into()
+}
+
 fn rail(app: &App) -> Element<'_, Ui> {
     let c = Colors::from(app);
-    let mut rail = column![icon_button(
+    let mut rail = column![rail_icon(
         app,
         svg_bytes!("icon-belka"),
         "Groups and friends",
-        Some(Ui::Home),
-        42,
-        if app.server.is_none() {
-            ButtonKind::Primary
-        } else {
-            ButtonKind::Plain
-        }
+        Ui::Home,
+        app.server.is_none(),
+        28,
+        true,
     )]
-    .spacing(9)
-    .align_x(Alignment::Center);
-    for server in &app.lists.servers {
-        let letter: String = server.name.chars().take(2).collect();
-        let selected = app.server == Some(server.id);
-        rail = rail.push(tooltip(
-            chip(app, letter, Ui::Server(server.id), selected)
-                .width(42)
-                .height(42),
-            text(server.name.clone()).size(12),
-            tooltip::Position::Right,
-        ));
-    }
-    // Website rail order: Home, servers, create server, Donation, Workshop,
-    // Join by invite.
-    rail = rail
-        .push(tooltip(
-            button(
-                container(text("+").size(20).color(c.text))
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill),
+    .spacing(8)
+    .align_x(Alignment::Center)
+    .width(Length::Fill);
+    if !app.lists.servers.is_empty() {
+        let mut servers = column![border_px(c, false)].spacing(8);
+        for server in &app.lists.servers {
+            let letter: String = server
+                .name
+                .chars()
+                .take(2)
+                .flat_map(char::to_uppercase)
+                .collect();
+            let selected = app.server == Some(server.id);
+            let button = button(
+                container(
+                    text(letter)
+                        .size(15)
+                        .font(ui_font(Weight::Medium))
+                        .color(if selected { c.ink } else { c.text }),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill),
             )
             .width(42)
             .height(42)
             .padding(0)
-            .on_press(Ui::OpenDialog(Dialog::Prompt(PromptState {
+            .on_press(Ui::Server(server.id))
+            .style(server_icon_style(c, selected));
+            servers = servers.push(tooltip(
+                button,
+                text(server.name.clone()).size(12),
+                tooltip::Position::Right,
+            ));
+        }
+        servers = servers.push(border_px(c, false));
+        rail = rail.push(
+            container(servers.align_x(Alignment::Center).width(Length::Fill))
+                .padding(iced::Padding {
+                    top: 8.0,
+                    right: 0.0,
+                    bottom: 8.0,
+                    left: 0.0,
+                })
+                .width(Length::Fill),
+        );
+    }
+    rail = rail
+        .push(rail_text(
+            app,
+            "+",
+            "Create server",
+            Ui::OpenDialog(Dialog::Prompt(PromptState {
                 action: PromptAction::CreateServer,
                 value: String::new(),
-            })))
-            .style(button_style(c, ButtonKind::Plain)),
-            text(app.language.get("Create server")).size(12),
-            tooltip::Position::Right,
+            })),
+            false,
         ))
-        .push(tooltip(
-            icon_button(
-                app,
-                svg_bytes!("donate_hand"),
-                "Support Belka",
-                Some(Ui::OpenDialog(Dialog::Donation)),
-                42,
-                ButtonKind::Plain,
-            ),
-            text(app.language.get("Support Belka")).size(12),
-            tooltip::Position::Right,
+        .push(rail_icon(
+            app,
+            svg_bytes!("donate_hand"),
+            "Support Belka",
+            Ui::OpenDialog(Dialog::Donation),
+            false,
+            23,
+            false,
         ))
-        .push(tooltip(
-            icon_button(
-                app,
-                svg_bytes!("hammer"),
-                "Belka Workshop",
-                Some(Ui::OpenDialog(Dialog::Workshop)),
-                42,
-                ButtonKind::Plain,
-            ),
-            text(app.language.get("Belka Workshop")).size(12),
-            tooltip::Position::Right,
+        .push(rail_icon(
+            app,
+            svg_bytes!("hammer"),
+            "Belka Workshop",
+            Ui::OpenDialog(Dialog::Workshop),
+            false,
+            23,
+            false,
         ))
-        .push(tooltip(
-            glyph_button(
-                app,
-                "↪",
-                "Join by invitation",
-                Some(Ui::OpenDialog(Dialog::Prompt(PromptState {
-                    action: PromptAction::JoinInvite,
-                    value: String::new(),
-                }))),
-                42,
-                ButtonKind::Plain,
-            ),
-            text(app.language.get("Join by invitation")).size(12),
-            tooltip::Position::Right,
+        .push(rail_text(
+            app,
+            "↪",
+            "Join by invitation",
+            Ui::OpenDialog(Dialog::Prompt(PromptState {
+                action: PromptAction::JoinInvite,
+                value: String::new(),
+            })),
+            false,
         ));
-    let _ = c;
-    container(clean_scrollable(rail).width(Length::Fill))
-        .width(62)
-        .height(Length::Fill)
-        .padding(9)
-        .style(surface(c, c.bg, false))
+    container(
+        row![
+            container(clean_scrollable(rail).width(Length::Fill))
+                .width(62)
+                .height(Length::Fill)
+                .padding(iced::Padding {
+                    top: 12.0,
+                    right: 6.0,
+                    bottom: 12.0,
+                    left: 6.0,
+                })
+                .style(flat(c, c.bg)),
+            border_px(c, true),
+        ]
+        .height(Length::Fill),
+    )
+    .height(Length::Fill)
+    .into()
+}
+
+fn list_item_style(c: Colors, active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered) && !active;
+        button::Style {
+            background: Some(Background::Color(if active || hovered {
+                c.bg_hover
+            } else {
+                Color::TRANSPARENT
+            })),
+            text_color: if active || hovered { c.text } else { c.muted },
+            border: Border {
+                color: if active {
+                    mix(c.border, c.accent, 0.45)
+                } else if hovered {
+                    c.border
+                } else {
+                    Color::TRANSPARENT
+                },
+                width: 1.0,
+                radius: c.radius(14.0).into(),
+            },
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+fn list_avatar<'a>(app: &App, value: String) -> Element<'a, Ui> {
+    let c = Colors::from(app);
+    container(text(value).size(12).color(c.text))
+        .width(30)
+        .height(30)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .style(bordered_box(c, c.bg, c.border, 12.0))
+        .into()
+}
+
+fn action_square<'a>(
+    app: &App,
+    glyph: &'static str,
+    label: &'static str,
+    event: Ui,
+    accept: bool,
+) -> Element<'a, Ui> {
+    let c = Colors::from(app);
+    let (base_bg, ink) = if accept {
+        (mix(c.surface, c.accent, 0.74), c.ink)
+    } else {
+        (c.surface, c.text)
+    };
+    let button = button(
+        container(text(glyph).size(15).line_height(1.0).color(ink))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+    )
+    .width(27)
+    .height(27)
+    .padding(0)
+    .on_press(event)
+    .style(move |_, status| {
+        let fill = if status == button::Status::Hovered && accept {
+            c.accent
+        } else if status == button::Status::Hovered {
+            c.bg_hover
+        } else {
+            base_bg
+        };
+        button::Style {
+            background: Some(Background::Color(fill)),
+            text_color: ink,
+            border: Border {
+                color: Color::from_rgba(1.0, 1.0, 1.0, 0.07),
+                width: 1.0,
+                radius: c.radius.into(),
+            },
+            shadow: Shadow::default(),
+        }
+    });
+    tooltip(
+        button,
+        text(app.language.get(label)).size(12),
+        tooltip::Position::Top,
+    )
+    .into()
+}
+
+fn sidebar_action_secondary<'a>(
+    app: &'a App,
+    label: String,
+    event: Option<Ui>,
+    compact: bool,
+) -> button::Button<'a, Ui> {
+    let c = Colors::from(app);
+    button(
+        container(
+            text(label)
+                .size(if compact { 12 } else { 13 })
+                .font(ui_font(Weight::Medium)),
+        )
+        .center_x(Length::Fill)
+        .center_y(Length::Fill),
+    )
+    .height(if compact { 37 } else { 40 })
+    .padding(if compact { [8, 8] } else { [8, 12] })
+    .on_press_maybe(event)
+    .style(button_style(c, ButtonKind::Plain))
+}
+
+fn section_block<'a>(app: &App, key: &'static str) -> Element<'a, Ui> {
+    container(section_title(app, key))
+        .padding(iced::Padding {
+            top: 17.0,
+            right: 9.0,
+            bottom: 7.0,
+            left: 9.0,
+        })
+        .width(Length::Fill)
         .into()
 }
 
 fn sidebar(app: &App) -> Element<'_, Ui> {
     let c = Colors::from(app);
     let t = app.language;
-    let mut items = column![
-        row![
-            text("Belka").size(22),
-            network_badge(app, app.settings.network)
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center)
-        .wrap()
-    ]
-    .spacing(12);
-    if let Some(server) = app
+    let active_server = app
         .lists
         .servers
         .iter()
-        .find(|server| app.server == Some(server.id))
-    {
-        items = items.push(text(server.name.clone()).size(17));
-        let mut server_actions = row![].spacing(6);
-        server_actions = server_actions.push(label_action(
-            app,
-            t.get("Members").to_owned(),
-            Ui::OpenDialog(Dialog::ServerConsole(ConsoleTab::Members)),
-            ButtonKind::Plain,
-        ));
+        .find(|server| app.server == Some(server.id));
+    let brand_text = active_server.map_or_else(|| "Belka".to_owned(), |server| server.name.clone());
+    let mut content = column![container(
+        text(brand_text)
+            .size(18)
+            .font(ui_font(Weight::Medium))
+            .color(rgb(0xf4f3ff))
+    )
+    .padding(iced::Padding {
+        top: 5.0,
+        right: 8.0,
+        bottom: 17.0,
+        left: 8.0,
+    })
+    .width(Length::Fill),]
+    .spacing(0)
+    .width(Length::Fill);
+
+    if let Some(server) = active_server {
+        let current_voice = app
+            .call
+            .as_ref()
+            .filter(|call| call.phase == CallPhase::Active && !call.direct)
+            .map(|call| call.room);
+        let mut head = row![section_title(app, "Channels")].align_y(Alignment::Center);
+        if server.permissions.manage_channels {
+            head = head.push(horizontal_space()).push(
+                button(text("+").size(12).line_height(1.4).color(c.muted))
+                    .padding([4, 9])
+                    .on_press(Ui::OpenDialog(Dialog::Prompt(PromptState {
+                        action: PromptAction::NewChannel { server: server.id },
+                        value: String::new(),
+                    })))
+                    .style(move |_, status| button::Style {
+                        background: if status == button::Status::Hovered {
+                            Some(Background::Color(c.bg_hover))
+                        } else {
+                            None
+                        },
+                        text_color: if status == button::Status::Hovered {
+                            c.text
+                        } else {
+                            c.muted
+                        },
+                        border: Border {
+                            color: c.border,
+                            width: 1.0,
+                            radius: c.radius.into(),
+                        },
+                        shadow: Shadow::default(),
+                    }),
+            );
+        }
+        content = content.push(
+            container(head)
+                .padding(iced::Padding {
+                    top: 17.0,
+                    right: 9.0,
+                    bottom: 7.0,
+                    left: 9.0,
+                })
+                .width(Length::Fill),
+        );
+        let mut channel_list = column![].spacing(2).width(Length::Fill);
+        if app.channels.is_empty() {
+            channel_list = channel_list.push(
+                container(text(t.get("No channels yet")).size(12).color(c.muted))
+                    .padding([8, 9])
+                    .width(Length::Fill),
+            );
+        }
+        let can_delete = server.owner_id == app.mine().unwrap_or_default()
+            || server.permissions.manage_server
+            || server.permissions.manage_channels;
+        let capacity = app.rtc_config.voice_capacity.unwrap_or(8);
+        for channel in &app.channels {
+            let voice = channel.kind == "voice";
+            let current = if voice {
+                current_voice == Some(channel.id)
+            } else {
+                app.room() == Some(channel.id)
+            };
+            let icon_glyph = if voice {
+                if current {
+                    "🔊"
+                } else {
+                    "🔈"
+                }
+            } else {
+                "#"
+            };
+            let event = if voice {
+                Ui::StartCall(channel.id, channel.name.clone(), false)
+            } else {
+                Ui::Select(channel.id, format!("# {}", channel.name))
+            };
+            let mut row = row![
+                container(
+                    text(icon_glyph)
+                        .size(13)
+                        .color(if current { c.text } else { c.muted })
+                )
+                .width(18)
+                .center_x(Length::Fill),
+                container(text(channel.name.clone()).size(14).color(if current {
+                    c.text
+                } else {
+                    c.muted
+                }))
+                .width(Length::Fill)
+                .clip(true),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Length::Fill);
+            if voice {
+                row = row.push(
+                    text(format!("{}/{}", channel.voice_members.len(), capacity))
+                        .size(11)
+                        .color(c.muted),
+                );
+            }
+            let channel_button = button(row)
+                .padding([7, 10])
+                .width(Length::Fill)
+                .on_press(event)
+                .style(move |_, status| {
+                    let (fill, border, ink) = if current {
+                        (Color::from_rgba(1.0, 1.0, 1.0, 0.07), c.border, c.text)
+                    } else if status == button::Status::Hovered {
+                        (c.bg_hover, Color::TRANSPARENT, c.text)
+                    } else {
+                        (Color::TRANSPARENT, Color::TRANSPARENT, c.muted)
+                    };
+                    button::Style {
+                        background: Some(Background::Color(fill)),
+                        text_color: ink,
+                        border: Border {
+                            color: border,
+                            width: 1.0,
+                            radius: c.radius(0.0).into(),
+                        },
+                        shadow: Shadow::default(),
+                    }
+                });
+            let mut entry =
+                column![
+                    mouse_area(channel_button).on_right_press(Ui::ChannelContext {
+                        server: server.id,
+                        channel: channel.id,
+                        name: channel.name.clone(),
+                        voice,
+                        can_delete,
+                    })
+                ]
+                .spacing(0)
+                .width(Length::Fill);
+            if voice {
+                for member in &channel.voice_members {
+                    let speaking = member.speaking;
+                    let avatar_box =
+                        container(text(avatar_for(&member.avatar_emoji, "👤")).size(12))
+                            .width(24)
+                            .height(24)
+                            .center_x(Length::Fill)
+                            .center_y(Length::Fill)
+                            .style(move |_| container::Style {
+                                background: Some(c.bg_hover.into()),
+                                border: Border {
+                                    color: if speaking {
+                                        c.accent
+                                    } else {
+                                        Color::TRANSPARENT
+                                    },
+                                    width: 2.0,
+                                    radius: c.radius(8.0).into(),
+                                },
+                                ..Default::default()
+                            });
+                    let name = if member.display_name.is_empty() {
+                        member.username.clone()
+                    } else {
+                        member.display_name.clone()
+                    };
+                    let profile = button(text(name).size(12).color(c.text))
+                        .padding(0)
+                        .style(move |_, status| button::Style {
+                            background: None,
+                            text_color: if status == button::Status::Hovered {
+                                c.accent
+                            } else {
+                                c.text
+                            },
+                            border: Border::default(),
+                            shadow: Shadow::default(),
+                            ..button::Style::default()
+                        })
+                        .on_press(Ui::Profile(member.user_id, ProfileAnchor::Sidebar));
+                    let local_muted = app
+                        .call
+                        .as_ref()
+                        .filter(|call| call.room == channel.id)
+                        .is_some_and(|call| call.playback.is_muted(member.user_id));
+                    let mut person = row![
+                        avatar_box,
+                        container(profile).width(Length::Fill).clip(true)
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill);
+                    if member.deafened || member.self_muted || member.admin_muted || local_muted {
+                        let (bytes, tint) = if member.deafened {
+                            (svg_bytes!("headphones_off"), rgb(0xff9aa7))
+                        } else {
+                            (
+                                svg_bytes!("mic_off"),
+                                if member.admin_muted {
+                                    c.danger
+                                } else {
+                                    rgb(0xff9aa7)
+                                },
+                            )
+                        };
+                        person = person.push(icon(bytes, 15, tint));
+                    }
+                    if member.user_id != app.mine().unwrap_or(0) && server.permissions.kick {
+                        person = person.push(mini_button(
+                            app,
+                            t.get(if member.admin_muted { "Unmute" } else { "Mute" })
+                                .to_owned(),
+                            Some(Ui::Run(Action::VoiceMute(
+                                channel.id,
+                                member.user_id,
+                                !member.admin_muted,
+                            ))),
+                            false,
+                        ));
+                    }
+                    let person: Element<'_, Ui> = container(person)
+                        .padding(iced::Padding {
+                            top: 3.0,
+                            right: 4.0,
+                            bottom: 3.0,
+                            left: 20.0,
+                        })
+                        .width(Length::Fill)
+                        .into();
+                    if current_voice == Some(channel.id)
+                        && member.user_id != app.mine().unwrap_or(0)
+                    {
+                        entry = entry.push(mouse_area(person).on_right_press(Ui::OpenDialog(
+                            Dialog::ParticipantMenu(member.user_id),
+                        )));
+                    } else {
+                        entry = entry.push(person);
+                    }
+                }
+            }
+            channel_list = channel_list.push(entry);
+        }
+        content = content.push(
+            container(channel_list)
+                .padding(iced::Padding {
+                    top: 6.0,
+                    right: 2.0,
+                    bottom: 10.0,
+                    left: 2.0,
+                })
+                .width(Length::Fill),
+        );
+        let summary = container(
+            text(
+                format!(
+                    "{} · {} / 64",
+                    t.role_label(&server.role),
+                    server.member_count.max(0)
+                )
+                .to_uppercase(),
+            )
+            .size(10)
+            .font(ui_font(Weight::Medium))
+            .color(c.muted),
+        )
+        .padding(iced::Padding {
+            top: 10.0,
+            right: 9.0,
+            bottom: 7.0,
+            left: 9.0,
+        })
+        .width(Length::Fill);
+        content = content.push(summary);
+        let mut actions = column![].spacing(0).width(Length::Fill);
+        actions = actions.push(
+            container(sidebar_action_secondary(
+                app,
+                t.get("Members").to_owned(),
+                Some(Ui::OpenDialog(Dialog::ServerConsole(ConsoleTab::Members))),
+                false,
+            ))
+            .width(Length::Fill)
+            .padding(iced::Padding::default().bottom(6)),
+        );
         let can_manage = server.owner_id == app.mine().unwrap_or_default()
             || server.permissions.manage_server
             || server.permissions.manage_roles
@@ -1834,137 +3049,110 @@ fn sidebar(app: &App) -> Element<'_, Ui> {
             || server.permissions.kick
             || server.permissions.ban;
         if can_manage {
-            server_actions = server_actions.push(label_action(
-                app,
-                t.get("Server settings").to_owned(),
-                Ui::OpenDialog(Dialog::ServerConsole(if server.permissions.manage_server {
-                    ConsoleTab::Overview
-                } else {
-                    ConsoleTab::Roles
-                })),
-                ButtonKind::Plain,
-            ));
+            actions = actions.push(
+                container(sidebar_action_secondary(
+                    app,
+                    t.get("Server settings").to_owned(),
+                    Some(Ui::OpenDialog(Dialog::ServerConsole(
+                        if server.permissions.manage_server {
+                            ConsoleTab::Overview
+                        } else {
+                            ConsoleTab::Roles
+                        },
+                    ))),
+                    false,
+                ))
+                .width(Length::Fill)
+                .padding(iced::Padding::default().bottom(6)),
+            );
         }
         if server.permissions.invite {
-            server_actions = server_actions.push(label_action(
-                app,
-                t.get("Create invite").to_owned(),
-                Ui::Run(Action::CreateInvite(server.id)),
-                ButtonKind::Plain,
-            ));
+            actions = actions.push(
+                container(sidebar_action_secondary(
+                    app,
+                    t.get("Create invite").to_owned(),
+                    Some(Ui::Run(Action::CreateInvite(server.id))),
+                    false,
+                ))
+                .width(Length::Fill)
+                .padding(iced::Padding::default().bottom(6)),
+            );
+            actions = actions.push(
+                container(sidebar_action_secondary(
+                    app,
+                    t.get("Invite friend").to_owned(),
+                    Some(Ui::OpenDialog(Dialog::InviteFriend { server: server.id })),
+                    false,
+                ))
+                .width(Length::Fill)
+                .padding(iced::Padding::default().bottom(6)),
+            );
         }
-        items = items.push(server_actions.wrap());
-
-        let mut head = row![section_title(app, "Channels")].align_y(Alignment::Center);
-        if server.permissions.manage_channels {
-            head = head.push(horizontal_space()).push(icon_button(
-                app,
-                svg_bytes!("add"),
-                "New channel",
-                Some(Ui::OpenDialog(Dialog::Prompt(PromptState {
-                    action: PromptAction::NewChannel { server: server.id },
-                    value: String::new(),
-                }))),
-                30,
-                ButtonKind::Plain,
-            ));
-        }
-        items = items.push(head);
-        if app.channels.is_empty() {
-            items = items.push(label(app, "No channels yet"));
-        }
-        for channel in &app.channels {
-            let voice = channel.kind == "voice";
-            let event = if voice {
-                Ui::StartCall(channel.id, channel.name.clone(), false)
-            } else {
-                Ui::Select(channel.id, channel.name.clone())
-            };
-            let prefix = if voice {
-                if channel.voice_members.is_empty() {
-                    "🔈".to_owned()
-                } else {
-                    "🔊".to_owned()
-                }
-            } else {
-                "#".to_owned()
-            };
-            let mut label_text = format!("{prefix} {}", channel.name);
-            if voice && !channel.voice_members.is_empty() {
-                label_text.push_str(&format!(" · {}", channel.voice_members.len()));
-            }
-            let current = if voice {
-                app.call
-                    .as_ref()
-                    .is_some_and(|call| call.room == channel.id)
-            } else {
-                app.room() == Some(channel.id)
-            };
-            let item = chip(app, label_text, event, current).width(Length::Fill);
-            let can_delete = server.owner_id == app.mine().unwrap_or_default()
-                || server.permissions.manage_server
-                || server.permissions.manage_channels;
-            if can_delete {
-                items = items.push(
-                    mouse_area(item)
-                        .on_right_press(Ui::Confirm(Action::DeleteChannel(server.id, channel.id))),
-                );
-            } else {
-                items = items.push(item);
-            }
-        }
-        let summary = format!(
-            "{} {} / {} · {} {} / {}",
-            t.get("Text"),
-            app.channels
-                .iter()
-                .filter(|channel| channel.kind != "voice")
-                .count(),
-            app.rtc_config.text_channels_limit.unwrap_or(4),
-            t.get("Voice"),
-            app.channels
-                .iter()
-                .filter(|channel| channel.kind == "voice")
-                .count(),
-            app.rtc_config.voice_channels_limit.unwrap_or(2),
-        );
-        items = items.push(text(summary).size(11).color(c.muted));
+        content = content.push(actions);
     } else {
-        items = items
-            .push(
-                row![
-                    label_action(
-                        app,
-                        format!("+ {}", t.get("Group")),
-                        Ui::OpenDialog(Dialog::Prompt(PromptState {
-                            action: PromptAction::CreateRoom,
-                            value: String::new(),
-                        })),
-                        ButtonKind::Plain,
-                    ),
-                    label_action(
-                        app,
-                        format!("+ {}", t.get("DM")),
-                        Ui::OpenDialog(Dialog::Prompt(PromptState {
-                            action: PromptAction::Dm,
-                            value: String::new(),
-                        })),
-                        ButtonKind::Plain,
-                    ),
-                ]
-                .spacing(7)
-                .wrap(),
+        // Home actions row (.sidebar-actions)
+        let new_group = sidebar_action_secondary(
+            app,
+            format!("+ {}", t.get("Group")),
+            Some(Ui::OpenDialog(Dialog::Prompt(PromptState {
+                action: PromptAction::CreateRoom,
+                value: String::new(),
+            }))),
+            true,
+        );
+        let new_dm = sidebar_action_secondary(
+            app,
+            format!("+ {}", t.get("DM")),
+            Some(Ui::OpenDialog(Dialog::Prompt(PromptState {
+                action: PromptAction::Dm,
+                value: String::new(),
+            }))),
+            true,
+        );
+        content = content.push(
+            container(row![new_group, new_dm].spacing(8).width(Length::Fill))
+                .padding(iced::Padding {
+                    top: 2.0,
+                    right: 0.0,
+                    bottom: 13.0,
+                    left: 0.0,
+                })
+                .width(Length::Fill),
+        );
+        content = content.push(
+            container(
+                button(
+                    container(
+                        text(t.get("All Belka servers"))
+                            .size(13)
+                            .font(ui_font(Weight::Medium)),
+                    )
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill),
+                )
+                .height(40)
+                .padding([8, 12])
+                .width(Length::Fill)
+                .on_press(Ui::OpenDialog(Dialog::PublicServers))
+                .style(button_style(c, ButtonKind::Plain)),
             )
-            .push(
-                button(container(text(t.get("All Belka servers")).size(13)).center_x(Length::Fill))
-                    .padding([9, 12])
-                    .width(Length::Fill)
-                    .on_press(Ui::OpenDialog(Dialog::PublicServers))
-                    .style(button_style(c, ButtonKind::Plain)),
-            )
-            .push(section_title(app, "Groups"));
+            .padding(iced::Padding {
+                top: 0.0,
+                right: 0.0,
+                bottom: 12.0,
+                left: 0.0,
+            })
+            .width(Length::Fill),
+        );
+        // Groups / conversations
+        content = content.push(section_block(app, "Groups"));
+        let mut groups = column![].spacing(0).width(Length::Fill);
         if app.conversations.is_empty() {
-            items = items.push(label(app, "No conversations yet"));
+            groups = groups.push(
+                container(text(t.get("No conversations yet")).size(12).color(c.muted))
+                    .padding([12, 10])
+                    .width(Length::Fill),
+            );
         }
         for conversation in &app.conversations {
             let name = conversation.name.clone().unwrap_or_default();
@@ -1974,172 +3162,337 @@ fn sidebar(app: &App) -> Element<'_, Ui> {
             } else {
                 "@"
             };
-            let mut content = row![
-                text(icon).size(13).color(c.muted),
-                text(name.clone()).size(14)
+            let mut row_content = row![
+                list_avatar(app, icon.to_owned()),
+                container(
+                    text(if name.is_empty() {
+                        t.get("Untitled").to_owned()
+                    } else {
+                        name.clone()
+                    })
+                    .size(13)
+                    .color(if selected { c.text } else { c.muted })
+                )
+                .width(Length::Fill)
+                .clip(true),
             ]
-            .spacing(6)
-            .align_y(Alignment::Center);
-            content = content.push(horizontal_space());
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .width(Length::Fill);
             if conversation.unread > 0 {
-                content = content.push(unread_pill(app, conversation.unread));
+                row_content = row_content.push(unread_pill(app, conversation.unread));
             }
-            let open = button(content)
-                .padding([8, 10])
+            let open = button(row_content)
+                .height(43)
+                .padding([6, 9])
                 .width(Length::Fill)
                 .on_press(Ui::Select(conversation.id, name))
-                .style(button_style(
-                    c,
-                    if selected {
-                        ButtonKind::Selected
-                    } else {
-                        ButtonKind::Plain
-                    },
-                ));
-            // Website uses right-click to delete a conversation; there is no
-            // permanent × button in the row.
-            items = items.push(
-                mouse_area(open)
-                    .on_right_press(Ui::Confirm(Action::DeleteConversation(conversation.id))),
+                .style(list_item_style(c, selected));
+            groups = groups.push(
+                container(
+                    mouse_area(open)
+                        .on_right_press(Ui::Confirm(Action::DeleteConversation(conversation.id))),
+                )
+                .padding(iced::Padding {
+                    top: 2.0,
+                    right: 2.0,
+                    bottom: 2.0,
+                    left: 2.0,
+                })
+                .width(Length::Fill),
             );
         }
-        items = items.push(section_title(app, "Friends"));
+        content = content.push(groups);
+        // Friends
+        content = content.push(section_block(app, "Friends"));
+        let mut friends = column![].spacing(0).width(Length::Fill);
         if app.lists.friends.is_empty() {
-            items = items.push(label(app, "No friends yet"));
+            friends = friends.push(
+                container(text(t.get("No friends yet")).size(12).color(c.muted))
+                    .padding([8, 10])
+                    .width(Length::Fill),
+            );
         }
         for friend in &app.lists.friends {
             let presence = presence_status(app, friend.id, friend.online, &friend.presence_status);
-            let avatar_button = button(
-                container(text(avatar(&friend.avatar_emoji)).size(16))
-                    .width(30)
-                    .height(30)
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill),
-            )
-            .width(30)
-            .height(30)
-            .padding(0)
-            .style(button_style(c, ButtonKind::Plain))
-            .on_press(Ui::Profile(friend.id, ProfileAnchor::Sidebar));
-            let name_button = button(text(friend.display_name.clone()).size(13))
-                .padding([5, 5])
-                .style(button_style(c, ButtonKind::Plain))
+            let friend_name = if friend.display_name.is_empty() {
+                friend.username.clone()
+            } else {
+                friend.display_name.clone()
+            };
+            let label_button = button(text(friend_name).size(13).color(c.muted))
+                .padding(0)
+                .style(move |_, status| button::Style {
+                    background: None,
+                    text_color: if status == button::Status::Hovered {
+                        c.text
+                    } else {
+                        c.muted
+                    },
+                    border: Border::default(),
+                    shadow: Shadow::default(),
+                    ..button::Style::default()
+                })
                 .on_press(Ui::Profile(friend.id, ProfileAnchor::Sidebar));
-            items = items.push(
-                row![
-                    avatar_button,
-                    dot(app, presence),
-                    name_button,
-                    horizontal_space(),
-                    icon_button(
-                        app,
-                        svg_bytes!("chat"),
-                        "Direct message",
-                        Some(Ui::Run(Action::Dm(friend.username.clone()))),
-                        30,
-                        ButtonKind::Plain,
-                    ),
-                    glyph_button(
-                        app,
-                        "×",
-                        "Remove friend",
-                        Some(Ui::Run(Action::RemoveFriend(friend.id))),
-                        27,
-                        ButtonKind::Plain,
-                    ),
-                ]
-                .spacing(3)
-                .align_y(Alignment::Center),
+            let row_content = row![
+                list_avatar(app, avatar(&friend.avatar_emoji)),
+                container(label_button).width(Length::Fill).clip(true),
+                dot(app, presence),
+                action_square(
+                    app,
+                    "×",
+                    "Remove friend",
+                    Ui::Run(Action::RemoveFriend(friend.id)),
+                    false,
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Length::Fill);
+            let row_button = button(row_content)
+                .height(43)
+                .padding([6, 9])
+                .width(Length::Fill)
+                .on_press(Ui::Run(Action::Dm(friend.username.clone())))
+                .style(list_item_style(c, false));
+            friends = friends.push(
+                container(row_button)
+                    .padding(iced::Padding {
+                        top: 2.0,
+                        right: 2.0,
+                        bottom: 2.0,
+                        left: 2.0,
+                    })
+                    .width(Length::Fill),
             );
         }
-        items = items.push(section_title(app, "Friend requests"));
+        content = content.push(friends);
+        // Friend requests
+        content = content.push(section_block(app, "Friend requests"));
+        let mut requests = column![].spacing(0).width(Length::Fill);
         if app.lists.requests.is_empty() {
-            items = items.push(label(app, "No incoming requests"));
+            requests = requests.push(
+                container(text(t.get("No incoming requests")).size(12).color(c.muted))
+                    .padding([8, 10])
+                    .width(Length::Fill),
+            );
         }
         for request in &app.lists.requests {
-            items = items
-                .push(text(request.display_name.clone()).size(13))
-                .push(
-                    row![
-                        action(
-                            app,
-                            "Accept",
-                            Ui::Run(Action::FriendReply(request.id, true)),
-                            ButtonKind::Primary
-                        ),
-                        action(
-                            app,
-                            "Decline",
-                            Ui::Run(Action::FriendReply(request.id, false)),
-                            ButtonKind::Plain
-                        ),
-                    ]
-                    .spacing(7)
-                    .wrap(),
-                );
+            let display = if request.display_name.is_empty() {
+                request.username.clone()
+            } else {
+                request.display_name.clone()
+            };
+            let row_content = row![
+                list_avatar(app, avatar(&request.avatar_emoji)),
+                container(
+                    button(text(display).size(13).color(c.muted))
+                        .padding(0)
+                        .on_press(Ui::Profile(request.from_user, ProfileAnchor::Sidebar))
+                        .style(move |_, status| button::Style {
+                            background: None,
+                            text_color: if status == button::Status::Hovered {
+                                c.text
+                            } else {
+                                c.muted
+                            },
+                            border: Border::default(),
+                            shadow: Shadow::default(),
+                            ..button::Style::default()
+                        })
+                )
+                .width(Length::Fill)
+                .clip(true),
+                action_square(
+                    app,
+                    "✓",
+                    "Accept",
+                    Ui::Run(Action::FriendReply(request.id, true)),
+                    true,
+                ),
+                action_square(
+                    app,
+                    "✗",
+                    "Decline",
+                    Ui::Run(Action::FriendReply(request.id, false)),
+                    false,
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Length::Fill);
+            requests = requests.push(
+                container(
+                    container(row_content)
+                        .height(43)
+                        .padding([6, 9])
+                        .width(Length::Fill),
+                )
+                .padding(iced::Padding {
+                    top: 2.0,
+                    right: 2.0,
+                    bottom: 2.0,
+                    left: 2.0,
+                })
+                .width(Length::Fill),
+            );
         }
-        items = items.push(section_title(app, "Group invitations"));
+        content = content.push(requests);
+        // Group invitations
+        content = content.push(section_block(app, "Group invitations"));
+        let mut rooms = column![].spacing(0).width(Length::Fill);
         if app.lists.rooms.is_empty() {
-            items = items.push(label(app, "No group invitations"));
+            rooms = rooms.push(
+                container(text(t.get("No group invitations")).size(12).color(c.muted))
+                    .padding([8, 10])
+                    .width(Length::Fill),
+            );
         }
         for request in &app.lists.rooms {
-            items = items
-                .push(text(format!("{} {}", request.display_name, request.inviter_name)).size(13))
-                .push(
-                    row![
-                        action(
-                            app,
-                            "Accept",
-                            Ui::Run(Action::RoomReply(request.id, true)),
-                            ButtonKind::Primary
-                        ),
-                        action(
-                            app,
-                            "Decline",
-                            Ui::Run(Action::RoomReply(request.id, false)),
-                            ButtonKind::Plain
-                        ),
-                    ]
-                    .spacing(7)
-                    .wrap(),
-                );
-        }
-        items = items
-            .push(section_title(app, "Find friends"))
-            .push(input(app, "Search by name…", &app.search, Field::Search).on_submit(Ui::Search))
-            .push(action(app, "Search", Ui::Search, ButtonKind::Plain));
-        for profile in &app.found {
-            items = items
-                .push(chip(
+            let row_content = row![
+                container(
+                    text(
+                        app.language
+                            .room_invite_label(&request.inviter_name, &request.display_name)
+                    )
+                    .size(13)
+                    .color(c.muted)
+                )
+                .width(Length::Fill)
+                .clip(true),
+                action_square(
                     app,
-                    profile.display_name.clone(),
-                    Ui::Profile(profile.id, ProfileAnchor::Sidebar),
+                    "✓",
+                    "Accept",
+                    Ui::Run(Action::RoomReply(request.id, true)),
+                    true,
+                ),
+                action_square(
+                    app,
+                    "✗",
+                    "Decline",
+                    Ui::Run(Action::RoomReply(request.id, false)),
                     false,
-                ))
-                .push(
-                    row![
-                        action(
-                            app,
-                            "Direct message",
-                            Ui::Run(Action::Dm(profile.username.clone())),
-                            ButtonKind::Plain
-                        ),
-                        action(
-                            app,
-                            "Add friend",
-                            Ui::Run(Action::AddFriend(profile.username.clone())),
-                            ButtonKind::Plain
-                        ),
-                    ]
-                    .spacing(7)
-                    .wrap(),
-                );
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Length::Fill);
+            rooms = rooms.push(
+                container(
+                    container(row_content)
+                        .height(43)
+                        .padding([6, 9])
+                        .width(Length::Fill),
+                )
+                .padding(iced::Padding {
+                    top: 2.0,
+                    right: 2.0,
+                    bottom: 2.0,
+                    left: 2.0,
+                })
+                .width(Length::Fill),
+            );
         }
+        content = content.push(rooms);
+        // Find friends
+        content = content.push(section_block(app, "Find friends"));
+        let search_field = text_input(t.get("Search by name…"), &app.search)
+            .size(12)
+            .padding([9, 11])
+            .on_input(|value| Ui::Field(Field::Search, value))
+            .on_submit(Ui::Search)
+            .style(move |_, status| text_input::Style {
+                background: c.bg.into(),
+                border: Border {
+                    color: if matches!(status, text_input::Status::Focused) {
+                        c.accent
+                    } else {
+                        c.border
+                    },
+                    width: 1.0,
+                    radius: c.radius.into(),
+                },
+                icon: c.muted,
+                placeholder: rgb(0x707386),
+                value: c.text,
+                selection: c.soft,
+            });
+        content = content.push(
+            container(search_field)
+                .padding(iced::Padding {
+                    top: 4.0,
+                    right: 2.0,
+                    bottom: 7.0,
+                    left: 2.0,
+                })
+                .width(Length::Fill),
+        );
+        let mut results = column![].spacing(0).width(Length::Fill);
+        if !app.search.trim().is_empty() && app.found.is_empty() {
+            results = results.push(
+                container(text(t.get("No one found")).size(12).color(c.muted))
+                    .padding([8, 10])
+                    .width(Length::Fill),
+            );
+        }
+        for profile in &app.found {
+            let name = if profile.display_name.is_empty() {
+                profile.username.clone()
+            } else {
+                profile.display_name.clone()
+            };
+            let row_content = row![
+                list_avatar(app, avatar(&profile.avatar_emoji)),
+                container(
+                    button(text(name).size(13).color(c.muted))
+                        .padding(0)
+                        .on_press(Ui::Profile(profile.id, ProfileAnchor::Sidebar))
+                        .style(move |_, status| button::Style {
+                            background: None,
+                            text_color: if status == button::Status::Hovered {
+                                c.text
+                            } else {
+                                c.muted
+                            },
+                            border: Border::default(),
+                            shadow: Shadow::default(),
+                            ..button::Style::default()
+                        })
+                )
+                .width(Length::Fill)
+                .clip(true),
+                action_square(
+                    app,
+                    "+",
+                    "Add friend",
+                    Ui::Run(Action::AddFriend(profile.username.clone())),
+                    true,
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Length::Fill);
+            results = results.push(
+                container(
+                    container(row_content)
+                        .height(43)
+                        .padding([6, 9])
+                        .width(Length::Fill),
+                )
+                .padding(iced::Padding {
+                    top: 2.0,
+                    right: 2.0,
+                    bottom: 2.0,
+                    left: 2.0,
+                })
+                .width(Length::Fill),
+            );
+        }
+        content = content.push(results);
     }
 
-    // Bottom account area mirrors the website: identity + connection/presence
-    // dot, quick mic/deafen/sound/settings, 2FA, What's new, admin badge
-    // requests and logout. Donation and Workshop live in the left rail.
+    // Bottom account area (.sidebar-header.account-controls)
     let own_raw = app.own_raw_status();
     let own_status = if !app.connected {
         "connecting"
@@ -2168,118 +3521,108 @@ fn sidebar(app: &App) -> Element<'_, Ui> {
         || app.controls.deafened.load(Ordering::Relaxed)
         || app.controls.admin_muted.load(Ordering::Relaxed);
     let deafened = app.controls.deafened.load(Ordering::Relaxed);
-    let mut account_links = row![].spacing(4);
-    account_links = account_links
-        .push(label_action(
+    let current_user = button(
+        container(text(identity_label).size(13).font(ui_font(Weight::Medium)))
+            .width(Length::Fill)
+            .clip(true),
+    )
+    .padding(0)
+    .on_press(identity_event)
+    .style(move |_, status| button::Style {
+        background: None,
+        text_color: if status == button::Status::Hovered {
+            c.text
+        } else {
+            c.text
+        },
+        border: Border::default(),
+        shadow: Shadow::default(),
+        ..button::Style::default()
+    });
+    let mut links = row![
+        container(
+            row![current_user, dot(app, own_status)]
+                .spacing(6)
+                .align_y(Alignment::Center)
+        )
+        .width(Length::Fill)
+        .max_width(185)
+        .clip(true),
+        account_icon_button(app, svg_bytes!("mic"), "Microphone", Ui::Mic, mic_muted),
+        account_icon_button(
             app,
-            "2FA".to_owned(),
-            Ui::TotpSettings,
-            ButtonKind::Plain,
-        ))
-        .push(label_action(
+            svg_bytes!("headphones"),
+            "Deafen",
+            Ui::Deafen,
+            deafened
+        ),
+        account_icon_button(
+            app,
+            svg_bytes!("bell"),
+            "Notification sound",
+            Ui::NotificationSound(!app.settings.notification_sound),
+            app.settings.notification_sound,
+        ),
+        link_button(app, "2FA".to_owned(), Ui::TotpSettings),
+        account_icon_button(
+            app,
+            svg_bytes!("settings"),
+            "Settings",
+            Ui::Panel(Panel::Settings),
+            app.panel == Panel::Settings,
+        ),
+        link_button(
             app,
             t.get("What's new").to_owned(),
-            Ui::OpenDialog(Dialog::PatchNotes),
-            ButtonKind::Plain,
-        ));
+            Ui::OpenDialog(Dialog::PatchNotes)
+        ),
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center);
     if profile.is_some_and(|profile| profile.is_admin) {
-        account_links = account_links.push(label_action(
+        links = links.push(link_button(
             app,
             t.get("Badge requests").to_owned(),
             Ui::OpenDialog(Dialog::BadgeRequests),
-            ButtonKind::Plain,
         ));
     }
-    account_links = account_links.push(label_action(
-        app,
-        t.get("Log out").to_owned(),
-        Ui::Logout,
-        ButtonKind::Plain,
-    ));
+    links = links.push(link_button(app, t.get("Log out").to_owned(), Ui::Logout));
     let bottom = container(
-        column![
-            row![
-                button(text(identity_label).size(13))
-                    .padding([6, 7])
-                    .on_press(identity_event)
-                    .style(button_style(c, ButtonKind::Plain)),
-                horizontal_space(),
-                dot(app, own_status),
-                text(t.get(if own_status == "connecting" {
-                    "Reconnecting…"
-                } else {
-                    "Connected"
-                }))
-                .size(10)
-                .color(c.muted),
-            ]
-            .spacing(5)
-            .align_y(Alignment::Center),
-            row![
-                icon_button(
-                    app,
-                    svg_bytes!("mic"),
-                    "Microphone",
-                    Some(Ui::Mic),
-                    36,
-                    if mic_muted {
-                        ButtonKind::Danger
-                    } else {
-                        ButtonKind::Plain
-                    },
-                ),
-                icon_button(
-                    app,
-                    svg_bytes!("headphones"),
-                    "Deafen",
-                    Some(Ui::Deafen),
-                    36,
-                    if deafened {
-                        ButtonKind::Danger
-                    } else {
-                        ButtonKind::Plain
-                    },
-                ),
-                icon_button(
-                    app,
-                    svg_bytes!("bell"),
-                    "Notification sound",
-                    Some(Ui::NotificationSound(!app.settings.notification_sound)),
-                    36,
-                    if app.settings.notification_sound {
-                        ButtonKind::Selected
-                    } else {
-                        ButtonKind::Plain
-                    },
-                ),
-                icon_button(
-                    app,
-                    svg_bytes!("settings"),
-                    "Settings",
-                    Some(Ui::Panel(Panel::Settings)),
-                    36,
-                    if app.panel == Panel::Settings {
-                        ButtonKind::Selected
-                    } else {
-                        ButtonKind::Plain
-                    },
-                ),
-            ]
-            .spacing(5)
-            .wrap(),
-            account_links.wrap(),
-        ]
-        .spacing(7),
+        container(links.wrap())
+            .padding([10, 11])
+            .width(Length::Fill)
+            .style(bordered_box(c, c.bg, c.border, 18.0)),
     )
-    .padding(9)
-    .width(Length::Fill)
-    .style(surface(c, c.bg, true));
-    container(column![clean_scrollable(items).height(Length::Fill), bottom].spacing(10))
+    .padding(iced::Padding {
+        top: 0.0,
+        right: 6.0,
+        bottom: 6.0,
+        left: 6.0,
+    })
+    .width(Length::Fill);
+    row![
+        container(
+            column![
+                container(clean_scrollable(content).height(Length::Fill))
+                    .padding([14, 12])
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+                bottom,
+            ]
+            .spacing(0)
+            .width(260)
+            .height(Length::Fill),
+        )
         .width(260)
         .height(Length::Fill)
-        .padding(12)
-        .style(surface(c, c.surface, false))
-        .into()
+        .style(move |_| container::Style {
+            background: Some(mix(c.bg, c.surface, 0.88).into()),
+            ..Default::default()
+        }),
+        border_px(c, true),
+    ]
+    .height(Length::Fill)
+    .into()
 }
 
 fn conversation_kind<'a>(app: &'a App, id: i64) -> &'a str {
@@ -2297,32 +3640,12 @@ fn call_status_text(app: &App) -> String {
         }
     }
     let Some(call) = &app.call else {
-        if let Some((id, _)) = &app.active {
-            if app.available_calls.contains_key(id) {
-                return t.get("Group call in progress").to_owned();
-            }
-        }
         return String::new();
     };
     match call.phase {
-        CallPhase::Incoming if call.invite.is_some() => {
-            t.get("Voice channel invitation").to_owned()
-        }
         CallPhase::Incoming => format!("{}…", t.get("Incoming call")),
         CallPhase::Outgoing => format!("{}…", t.get("Calling")),
-        CallPhase::Active => {
-            if !app.connected {
-                t.get("Reconnecting to voice…").to_owned()
-            } else if call.rtc_enabled {
-                if call.rtc_bridge {
-                    t.get("WebRTC audio + WebSocket relay").to_owned()
-                } else {
-                    t.get("WebRTC audio").to_owned()
-                }
-            } else {
-                t.get("WebSocket relay").to_owned()
-            }
-        }
+        CallPhase::Active => String::new(),
     }
 }
 
@@ -2344,15 +3667,10 @@ fn voice_status_text(app: &App) -> String {
             t.get("Connecting audio and video…").to_owned()
         };
     }
-    let count = call.roster.len().max(1);
-    if call.rtc_enabled {
-        format!(
-            "{} · {} · {count}",
-            t.get("WebRTC audio"),
-            t.get("In voice")
-        )
+    if call.direct {
+        String::new()
     } else {
-        format!("{} · {count}", t.get("In voice"))
+        format!("{} · {}", t.get("In voice"), call.roster.len().max(1))
     }
 }
 
@@ -2408,14 +3726,22 @@ fn header_call_button<'a>(app: &'a App, id: i64, title: String, kind: &str) -> E
         row![
             icon(
                 svg_bytes!("phone"),
-                18,
-                if event.is_some() { text_color } else { c.muted }
+                15,
+                if event.is_some() {
+                    text_color
+                } else {
+                    mix(text_color, c.bg, 0.45)
+                }
             ),
             text(t.get(label))
                 .size(11)
-                .font(ui_font(Weight::Bold))
-                .line_height(1.2)
-                .color(if event.is_some() { text_color } else { c.muted })
+                .font(ui_font(Weight::Medium))
+                .line_height(1.0)
+                .color(if event.is_some() {
+                    text_color
+                } else {
+                    mix(text_color, c.bg, 0.45)
+                })
         ]
         .spacing(7)
         .align_y(Alignment::Center),
@@ -2425,7 +3751,13 @@ fn header_call_button<'a>(app: &'a App, id: i64, title: String, kind: &str) -> E
     .on_press_maybe(event)
     .style(move |_, status| {
         let fill = match status {
-            button::Status::Hovered => mix(bg_color, text_color, 0.14),
+            button::Status::Hovered => {
+                if calling {
+                    Color::from_rgba(255.0 / 255.0, 101.0 / 255.0, 122.0 / 255.0, 0.20)
+                } else {
+                    Color::from_rgba(66.0 / 255.0, 211.0 / 255.0, 146.0 / 255.0, 0.18)
+                }
+            }
             button::Status::Pressed => mix(bg_color, c.bg, 0.15),
             button::Status::Disabled => mix(bg_color, c.bg, 0.55),
             _ => bg_color,
@@ -2433,7 +3765,7 @@ fn header_call_button<'a>(app: &'a App, id: i64, title: String, kind: &str) -> E
         button::Style {
             background: Some(Background::Color(fill)),
             text_color: if status == button::Status::Disabled {
-                c.muted
+                mix(text_color, c.bg, 0.45)
             } else {
                 text_color
             },
@@ -2448,7 +3780,101 @@ fn header_call_button<'a>(app: &'a App, id: i64, title: String, kind: &str) -> E
     .into()
 }
 
-fn chat(app: &App) -> Element<'_, Ui> {
+fn invite_bubble_button<'a>(
+    app: &'a App,
+    label: &'static str,
+    event: Option<Ui>,
+    primary: bool,
+) -> button::Button<'a, Ui> {
+    let c = Colors::from(app);
+    button(
+        text(app.language.get(label))
+            .size(11)
+            .font(ui_font(Weight::Medium)),
+    )
+    .height(36)
+    .padding([7, 10])
+    .on_press_maybe(event)
+    .style(move |_, status| {
+        let (base_bg, ink, border) = if primary {
+            (
+                mix(c.surface, c.accent, 0.74),
+                c.ink,
+                mix(c.border, c.accent, 0.62),
+            )
+        } else {
+            (c.surface, c.text, c.border)
+        };
+        let (fill, border) = match status {
+            button::Status::Hovered => {
+                if primary {
+                    (c.accent, c.accent)
+                } else {
+                    (c.bg_hover, c.accent)
+                }
+            }
+            button::Status::Disabled => (mix(base_bg, c.bg, 0.55), c.border),
+            _ => (base_bg, border),
+        };
+        button::Style {
+            background: Some(Background::Color(fill)),
+            text_color: if status == button::Status::Disabled {
+                mix(ink, c.bg, 0.45)
+            } else {
+                ink
+            },
+            border: Border {
+                color: border,
+                width: 1.0,
+                radius: c.radius.into(),
+            },
+            shadow: Shadow::default(),
+        }
+    })
+}
+
+fn composer_icon<'a>(
+    app: &'a App,
+    bytes: &'static [u8],
+    label: &'static str,
+    event: Option<Ui>,
+    primary: bool,
+) -> Element<'a, Ui> {
+    let c = Colors::from(app);
+    let ink = if primary { c.ink } else { c.text };
+    let ink = if event.is_some() {
+        ink
+    } else {
+        mix(ink, c.bg, 0.45)
+    };
+    let button = button(
+        container(icon(bytes, 21, ink))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+    )
+    .width(48)
+    .height(48)
+    .padding(0)
+    .on_press_maybe(event)
+    .style(button_style(
+        c,
+        if primary {
+            ButtonKind::Primary
+        } else {
+            ButtonKind::Plain
+        },
+    ));
+    tooltip(
+        container(button).padding(iced::Padding::default().left(6)),
+        text(app.language.get(label)).size(12),
+        tooltip::Position::Top,
+    )
+    .into()
+}
+
+fn chat<'a>(app: &'a App) -> Element<'a, Ui> {
     let c = Colors::from(app);
     let t = app.language;
     let active = app.active.as_ref();
@@ -2489,7 +3915,7 @@ fn chat(app: &App) -> Element<'_, Ui> {
         t.get("End-to-end encryption").to_owned()
     };
 
-    let mut tools = row![].spacing(8).align_y(Alignment::Center);
+    let mut tools = row![].spacing(12).align_y(Alignment::Center);
     if let Some((id, _)) = active {
         let is_dm = active_kind == "dm";
         let is_group = active_kind == "group";
@@ -2513,16 +3939,16 @@ fn chat(app: &App) -> Element<'_, Ui> {
                 app,
                 t.get("Members").to_owned(),
                 Some(Ui::Roster),
-                if app.show_roster {
-                    ButtonKind::Selected
-                } else {
-                    ButtonKind::Plain
-                },
+                ButtonKind::Plain,
             ));
         }
         let call_status = call_status_text(app);
         if !call_status.is_empty() {
-            tools = tools.push(text(call_status).size(11).color(rgb(0xb7b2d8)));
+            tools = tools.push(
+                container(text(call_status).size(11).color(rgb(0xb7b2d8)))
+                    .padding(0)
+                    .clip(true),
+            );
         }
         if is_dm || is_group || app.call.is_some() {
             tools = tools.push(header_call_button(app, *id, title.clone(), active_kind));
@@ -2535,25 +3961,30 @@ fn chat(app: &App) -> Element<'_, Ui> {
                 ButtonKind::Plain,
             ));
         }
-        tools = tools
-            .push(tool_action(
-                app,
-                t.get("Keys E2E").to_owned(),
-                Some(Ui::Keys),
-                ButtonKind::Plain,
-            ))
-            .push(text(voice_status_text(app)).size(11).color(
-                if app.call.is_some() && app.connected {
+        tools = tools.push(tool_action(
+            app,
+            t.get("Keys E2E").to_owned(),
+            Some(Ui::Keys),
+            ButtonKind::Plain,
+        ));
+        let voice_status = voice_status_text(app);
+        if !voice_status.is_empty() {
+            tools = tools.push(text(voice_status).size(11).color(
+                if app.call.as_ref().is_some_and(|call| {
+                    call.phase == CallPhase::Active && !call.direct && call.ready
+                }) && app.connected
+                {
                     rgb(0x77e2b2)
                 } else {
                     rgb(0x86868c)
                 },
             ));
-        if app
-            .call
-            .as_ref()
-            .is_some_and(|call| call.phase == CallPhase::Active && !call.direct && call.room == *id)
-        {
+        }
+        // Website quick-leave lives in the header only when viewing another
+        // conversation while still connected to a voice channel.
+        if app.call.as_ref().is_some_and(|call| {
+            call.phase == CallPhase::Active && !call.direct && call.room != *id && app.connected
+        }) {
             tools = tools.push(tool_action(
                 app,
                 t.get("Leave voice").to_owned(),
@@ -2562,205 +3993,85 @@ fn chat(app: &App) -> Element<'_, Ui> {
             ));
         }
     }
-    let header = container(
-        row![
-            column![
-                eyebrow(t.get("Messages")).color(c.muted),
-                heading(title.clone()).size(17).color(rgb(0xf3f2fa)),
+    let header_row = row![
+        column![
+            container(eyebrow(t.get("Messages").to_uppercase()).color(c.muted))
+                .padding(iced::Padding::default().bottom(3)),
+            container(
+                heading(title.clone())
+                    .size(17)
+                    .color(rgb(0xf3f2fa))
+                    .wrapping(iced::widget::text::Wrapping::None)
+            )
+            .width(Length::Fill)
+            .clip(true),
+            container(
                 text(subtitle)
                     .size(11)
                     .color(rgb(0x86868c))
-                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-            ]
-            .spacing(2)
-            .width(Length::Fill),
-            container(tools.wrap())
-                .align_x(Alignment::End)
-                .max_width(640),
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+            )
+            .padding(iced::Padding::default().top(3)),
         ]
-        .spacing(14)
-        .align_y(Alignment::Center),
-    )
-    .padding([13, 26])
-    .width(Length::Fill)
-    .style(surface(c, c.surface, false));
+        .spacing(0)
+        .width(Length::Fill),
+        container(tools.wrap())
+            .align_x(Alignment::End)
+            .max_width((app.window_width * 0.75).max(240.0)),
+    ]
+    .spacing(14)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+    let header = column![
+        container(header_row)
+            .padding([13, 26])
+            .width(Length::Fill)
+            .style(flat(c, c.surface)),
+        border_px(c, false),
+    ]
+    .spacing(0)
+    .width(Length::Fill);
 
     let Some((id, _)) = active else {
         return column![
             header,
-            container(label(app, "Choose a conversation"))
+            container(
+                container(
+                    text(t.get(
+                        "Choose a conversation on the left or find a friend to start chatting"
+                    ))
+                    .size(14)
+                    .line_height(1.7)
+                    .color(rgb(0x777a8d))
+                )
+                .max_width(290)
                 .center_x(Length::Fill)
-                .center_y(Length::Fill)
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
         ]
         .width(Length::Fill)
         .height(Length::Fill)
         .into();
     };
 
-    let gap = if app.settings.square { 12.0 } else { 10.0 };
-    let mut messages = column![].spacing(gap);
-    if app.loading && app.messages.is_empty() {
-        messages = messages.push(
-            container(label(app, "Please wait, the conversation is loading"))
-                .center_x(Length::Fill)
-                .padding(20),
-        );
-    } else if !app.messages.is_empty() {
-        messages = messages.push(container(action(
-            app,
-            "Older messages",
-            Ui::More,
-            ButtonKind::Plain,
-        )));
+    let roster_width = if app.show_roster
+        && app.panel == Panel::Chat
+        && app.server.is_some()
+        && active_kind == "channel"
+    {
+        225.0
     } else {
-        messages = messages.push(
-            container(label(app, "No messages yet — say hi first!"))
-                .center_x(Length::Fill)
-                .padding(20),
-        );
-    }
-    let mut previous: Option<&ChatMessage> = None;
-    for item in &app.messages {
-        let stacked = previous.is_some_and(|p| {
-            p.wire.id > 0
-                && item.wire.id > 0
-                && p.wire.sender.user_id > 0
-                && item.wire.sender.user_id > 0
-                && p.wire.sender.user_id == item.wire.sender.user_id
-                && item.reply.is_none()
-                && p.wire.created_at > 0
-                && item.wire.created_at > 0
-                && p.wire.created_at.div_euclid(60) == item.wire.created_at.div_euclid(60)
-        });
-        messages = messages.push(bubble(app, item, stacked, gap));
-        previous = Some(item);
-    }
+        0.0
+    };
+    let chat_width = (app.window_width - 323.0 - roster_width).max(280.0);
+    let hpad = (app.window_width * 0.04).clamp(16.0, 56.0);
+    let gap: f32 = if app.settings.square { 12.0 } else { 10.0 };
+    let max_message = (chat_width * 0.76).min(720.0).max(220.0);
 
-    let count = app.draft.chars().count();
-    let muted = app.muted_by_server();
-    let allowed = !muted && count > 0 && count <= app.message_limit;
-    let mut pre_composer = column![].spacing(0).width(Length::Fill);
-    if let Some(started) = app.recording_since {
-        pre_composer = pre_composer.push(
-            container(
-                row![
-                    container(Space::new(Length::Fixed(10.0), Length::Fixed(10.0))).style(|_| {
-                        container::Style {
-                            background: Some(rgb(DANGER_TEXT).into()),
-                            border: Border::default().rounded(10),
-                            ..Default::default()
-                        }
-                    }),
-                    text(format!(
-                        "{} / 0:30",
-                        format_duration(started.elapsed().as_secs().min(30))
-                    ))
-                    .size(13),
-                    action(app, "Cancel", Ui::FinishRecording(false), ButtonKind::Plain),
-                    action(app, "Send", Ui::FinishRecording(true), ButtonKind::Primary),
-                ]
-                .spacing(10)
-                .align_y(Alignment::Center),
-            )
-            .padding([10, 26])
-            .width(Length::Fill)
-            .style(surface(c, c.surface, false)),
-        );
-    }
-    if let Some(reply) = &app.reply {
-        pre_composer = pre_composer.push(
-            container(
-                row![
-                    text(t.reply_label(&reply.author, &reply.text))
-                        .size(12)
-                        .width(Length::Fill),
-                    reply_cancel(app, Ui::Unreply),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            )
-            .padding([7, 20])
-            .width(Length::Fill)
-            .style(surface(c, c.bg_dark, false)),
-        );
-    }
-    let mut composer = column![].spacing(0).width(Length::Fill);
-    if muted {
-        composer = composer.push(
-            container(
-                row![
-                    container(
-                        text(t.get("You are temporarily muted"))
-                            .size(13)
-                            .color(c.muted)
-                    )
-                    .width(Length::Fill),
-                    icon_button(
-                        app,
-                        svg_bytes!("paperclip"),
-                        "Attach",
-                        None,
-                        48,
-                        ButtonKind::Plain
-                    ),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            )
-            .padding([12, 20])
-            .width(Length::Fill),
-        );
-    } else {
-        let mut row_input = row![
-            input(app, "Write a message…", &app.draft, Field::Draft)
-                .on_submit_maybe(allowed.then_some(Ui::Send)),
-            container(
-                text(format!("{count} / {}", app.message_limit))
-                    .size(11)
-                    .line_height(1.0)
-                    .color(if count > app.message_limit {
-                        rgb(DANGER_TEXT)
-                    } else {
-                        c.muted
-                    })
-            )
-            .padding(iced::Padding::default().left(6)),
-            icon_button(
-                app,
-                svg_bytes!("paperclip"),
-                "Attach",
-                Some(Ui::Attach),
-                48,
-                ButtonKind::Plain
-            ),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
-        if active_kind == "dm" {
-            row_input = row_input.push(icon_button(
-                app,
-                svg_bytes!("mic"),
-                "Record voice message",
-                app.can_record_voice().then_some(Ui::RecordVoice),
-                48,
-                ButtonKind::Plain,
-            ));
-        }
-        row_input = row_input.push(icon_button(
-            app,
-            svg_bytes!("send"),
-            "Send",
-            allowed.then_some(Ui::Send),
-            48,
-            ButtonKind::Primary,
-        ));
-        composer = composer.push(container(row_input).padding([12, 20]).width(Length::Fill));
-    }
-    let bottom_bar: Element<'_, Ui> = column![pre_composer, composer].width(Length::Fill).into();
-
-    let mut main = column![header];
-    // The call panel belongs to the active call conversation (or to a live
-    // group-call preview), never to unrelated text chats.
+    let mut main = column![header].width(Length::Fill).height(Length::Fill);
     if app
         .call
         .as_ref()
@@ -2770,49 +4081,308 @@ fn chat(app: &App) -> Element<'_, Ui> {
     } else if app.call.is_none() && active_kind == "group" && app.available_calls.contains_key(id) {
         main = main.push(group_call_preview(app, *id, title.clone()));
     }
-    main = main.push(
-        clean_scrollable(container(messages).padding([24, 40]).width(Length::Fill))
-            .id(scrollable::Id::new("messages"))
-            .height(Length::Fill),
-    );
-    if !voice_room {
+    if voice_room {
+        return main.into();
+    }
+
+    // Older messages control sits above the scroll box, outside #messages.
+    if !app.messages.is_empty() {
+        let older = invite_bubble_button(
+            app,
+            "Load previous messages",
+            (!app.loading).then_some(Ui::More),
+            false,
+        );
         main = main.push(
-            container(bottom_bar)
-                .width(Length::Fill)
-                .style(surface(c, c.surface, false)),
+            container(older)
+                .padding(iced::Padding {
+                    top: 2.0,
+                    right: hpad,
+                    bottom: 2.817,
+                    left: hpad,
+                })
+                .width(Length::Fill),
         );
     }
-    main.width(Length::Fill).height(Length::Fill).into()
-}
 
-fn group_call_preview<'a>(app: &'a App, id: i64, title: String) -> Element<'a, Ui> {
-    let c = Colors::from(app);
-    let t = app.language;
-    container(
-        row![
-            icon(svg_bytes!("phone"), 20, c.accent),
+    let messages_area: Element<'a, Ui> = if app.loading && app.messages.is_empty() {
+        let dots = |alpha: f32| -> Element<'a, Ui> {
+            container(Space::new(9.0, 9.0))
+                .style(move |_| container::Style {
+                    background: Some(
+                        Color {
+                            a: alpha,
+                            ..c.accent
+                        }
+                        .into(),
+                    ),
+                    border: Border::default().rounded(c.radius(9.0)),
+                    ..Default::default()
+                })
+                .into()
+        };
+        container(
             column![
-                text(t.get("Group call in progress")).size(15),
-                text(t.get("Join the group call to hear the participants."))
-                    .size(12)
+                row![dots(0.45), dots(0.7), dots(1.0)]
+                    .spacing(7)
+                    .align_y(Alignment::Center),
+                text(t.get("Please wait, the conversation is loading"))
+                    .size(13)
                     .color(c.muted),
             ]
-            .spacing(2),
-            horizontal_space(),
-            label_action(
-                app,
-                t.get("Join call").to_owned(),
-                Ui::JoinAvailableCall(id, title, true),
-                ButtonKind::Primary,
-            ),
+            .spacing(12)
+            .align_x(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .style(flat(c, c.bg))
+        .into()
+    } else if app.messages.is_empty() {
+        container(
+            text(t.get("No messages yet — say hi first!"))
+                .size(12)
+                .color(rgb(0x7d8091)),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .style(flat(c, c.bg))
+        .into()
+    } else {
+        let mut previous: Option<&ChatMessage> = None;
+        let mut messages = column![].spacing(0).width(Length::Fill);
+        let mut first = true;
+        for item in &app.messages {
+            let stacked = previous.is_some_and(|p| {
+                p.wire.id > 0
+                    && item.wire.id > 0
+                    && p.wire.sender.user_id > 0
+                    && item.wire.sender.user_id > 0
+                    && p.wire.sender.user_id == item.wire.sender.user_id
+                    && item.reply.is_none()
+            });
+            if !first {
+                let spacer = if stacked { (gap - 6.0).max(0.0) } else { gap };
+                messages = messages.push(Space::new(0.0, spacer));
+            }
+            first = false;
+            messages = messages.push(bubble(app, item, stacked, max_message));
+            previous = Some(item);
+        }
+        clean_scrollable(
+            container(messages)
+                .padding(iced::Padding {
+                    top: 24.0,
+                    right: hpad,
+                    bottom: 24.0,
+                    left: hpad,
+                })
+                .width(Length::Fill),
+        )
+        .id(scrollable::Id::new("messages"))
+        .height(Length::Fill)
+        .width(Length::Fill)
+        .into()
+    };
+    main = main.push(messages_area);
+
+    if !app.message_status.is_empty() {
+        main = main.push(
+            container(
+                text(app.message_status.clone())
+                    .size(12)
+                    .color(c.text)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+            )
+            .padding(iced::Padding {
+                top: 0.0,
+                right: 16.0,
+                bottom: 7.0,
+                left: 16.0,
+            })
+            .width(Length::Fill),
+        );
+    }
+
+    let count = app.draft.chars().count();
+    let muted = app.muted_by_server();
+    let recording = app.recording_since.is_some();
+    let allowed = !muted && !recording && !app.uploading && count > 0 && count <= app.message_limit;
+    let mut composer_block = column![].spacing(0).width(Length::Fill);
+
+    if let Some(started) = app.recording_since {
+        let elapsed = started.elapsed();
+        let phase = (elapsed.as_millis() % 1000) as f32 / 1000.0;
+        let pulse = if phase < 0.5 {
+            0.4 + phase * 1.2
+        } else {
+            1.0 - (phase - 0.5) * 1.2
+        };
+        composer_block = composer_block.push(
+            column![container(
+                row![
+                    container(Space::new(10.0, 10.0)).style(move |_| container::Style {
+                        background: Some(
+                            Color {
+                                a: pulse,
+                                ..c.danger
+                            }
+                            .into()
+                        ),
+                        border: Border::default().rounded(c.radius(10.0)),
+                        ..Default::default()
+                    }),
+                    text(format!(
+                        "{} / 0:30",
+                        format_duration(elapsed.as_secs().min(30))
+                    ))
+                    .size(13),
+                    invite_bubble_button(app, "Cancel", Some(Ui::FinishRecording(false)), false,),
+                    button(
+                        container(text(t.get("Send")).size(13).font(ui_font(Weight::Medium)))
+                            .center_x(Length::Fill)
+                            .center_y(Length::Fill),
+                    )
+                    .height(40)
+                    .padding([8, 12])
+                    .on_press(Ui::FinishRecording(true))
+                    .style(button_style(c, ButtonKind::Primary)),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            )
+            .padding([10, 26])
+            .width(Length::Fill)
+            .style(flat(c, c.surface)),]
+            .spacing(0)
+            .width(Length::Fill),
+        );
+        composer_block = composer_block.push(border_px(c, false));
+    }
+    if let Some(reply) = &app.reply {
+        let bar = row![
+            container(Space::new(3.003, Length::Fill)).style(flat(c, c.accent)),
+            container(
+                text(t.reply_label(&reply.author, &reply.text))
+                    .size(13)
+                    .color(c.muted)
+                    .wrapping(iced::widget::text::Wrapping::None)
+            )
+            .width(Length::Fill)
+            .clip(true),
+            reply_cancel(app, Ui::Unreply),
         ]
         .spacing(10)
-        .align_y(Alignment::Center),
-    )
-    .padding([12, 22])
-    .width(Length::Fill)
-    .style(surface(c, c.surface, false))
-    .into()
+        .align_y(Alignment::Center)
+        .width(Length::Fill);
+        composer_block = composer_block.push(
+            container(
+                container(bar)
+                    .padding([8, 12])
+                    .width(Length::Fill)
+                    .style(bordered_box(c, c.surface, c.surface, 8.0)),
+            )
+            .padding(iced::Padding {
+                top: 0.0,
+                right: 16.0,
+                bottom: 6.0,
+                left: 16.0,
+            })
+            .width(Length::Fill),
+        );
+    }
+
+    let composer_row: Element<'a, Ui> = if muted {
+        row![
+            container(
+                text(t.get("You are muted for flood/spam"))
+                    .size(15)
+                    .color(c.danger),
+            )
+            .padding(8)
+            .width(Length::Fill),
+            composer_icon(app, svg_bytes!("paperclip"), "Attach", None, false),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .width(Length::Fill)
+        .into()
+    } else {
+        let message_input = text_input(t.get("Write a message…"), &app.draft)
+            .size(13)
+            .padding([12, 15])
+            .on_input(|value| Ui::Field(Field::Draft, value))
+            .on_submit_maybe(allowed.then_some(Ui::Send))
+            .style(move |_, status| text_input::Style {
+                background: c.bg.into(),
+                border: Border {
+                    color: if matches!(status, text_input::Status::Focused) {
+                        c.accent
+                    } else {
+                        c.border
+                    },
+                    width: 1.0,
+                    radius: c.radius.into(),
+                },
+                icon: c.muted,
+                placeholder: rgb(0x707386),
+                value: c.text,
+                selection: c.soft,
+            });
+        let mut row_input = row![
+            message_input,
+            text(format!("{count} / {}", app.message_limit))
+                .size(12)
+                .wrapping(iced::widget::text::Wrapping::None)
+                .color(if count > app.message_limit {
+                    rgb(0xff8291)
+                } else {
+                    c.muted
+                }),
+            composer_icon(
+                app,
+                svg_bytes!("paperclip"),
+                "Attach",
+                (!app.uploading).then_some(Ui::Attach),
+                false,
+            ),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        if active_kind == "dm" {
+            row_input = row_input.push(composer_icon(
+                app,
+                svg_bytes!("mic"),
+                "Record voice message",
+                (app.can_record_voice() && !recording && !app.uploading).then_some(Ui::RecordVoice),
+                false,
+            ));
+        }
+        row_input = row_input.push(composer_icon(
+            app,
+            svg_bytes!("send"),
+            "Send",
+            allowed.then_some(Ui::Send),
+            true,
+        ));
+        row_input.width(Length::Fill).into()
+    };
+    let composer = container(composer_row)
+        .padding(iced::Padding {
+            top: 15.0,
+            right: hpad,
+            bottom: 20.0,
+            left: hpad,
+        })
+        .width(Length::Fill)
+        .style(flat(c, c.surface));
+    composer_block = composer_block.push(border_px(c, false)).push(composer);
+    main = main.push(composer_block);
+
+    main.into()
 }
 
 fn can_moderate(app: &App) -> bool {
@@ -2826,17 +4396,176 @@ fn can_moderate(app: &App) -> bool {
             .is_some_and(|server| server.permissions.manage_server)
 }
 
-fn voice_waveform<'a>(app: &App, voice_id: i64, active: bool) -> Element<'a, Ui> {
+fn group_call_preview<'a>(app: &'a App, id: i64, title: String) -> Element<'a, Ui> {
+    let c = Colors::from(app);
+    let t = app.language;
+    let height = (app.window_height * 0.43).clamp(180.0, 420.0);
+    let tile_width = (app.window_width * 0.18).clamp(82.0, 160.0);
+    let mut tiles = row![].spacing(12);
+    if app.members.is_empty() {
+        let tile = container(
+            container(
+                text(t.get("Group call in progress"))
+                    .size(12)
+                    .color(c.muted),
+            )
+            .width(tile_width)
+            .height(tile_width)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .style(bordered_box(c, c.surface, c.border, 16.0)),
+        );
+        tiles = tiles.push(tile);
+    } else {
+        for member in &app.members {
+            let avatar_box = container(
+                text(avatar_for(&member.avatar_emoji, "👤"))
+                    .size(24)
+                    .color(c.text),
+            )
+            .width(48)
+            .height(48)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(c.bg_hover.into()),
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 2.0,
+                    radius: c.radius(12.0).into(),
+                },
+                ..Default::default()
+            });
+            let name = if member.display_name.is_empty() {
+                member.username.clone()
+            } else {
+                member.display_name.clone()
+            };
+            let tile = stack![
+                container(avatar_box)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill),
+                container(
+                    container(
+                        text(name)
+                            .size(11)
+                            .color(Color::WHITE)
+                            .wrapping(iced::widget::text::Wrapping::None),
+                    )
+                    .padding([2, 6])
+                    .style(move |_| container::Style {
+                        background: Some(c.bg_darker.into()),
+                        border: Border::default().rounded(c.radius(12.0)),
+                        ..Default::default()
+                    }),
+                )
+                .padding(iced::Padding {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 7.0,
+                    left: 7.0,
+                })
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Start)
+                .align_y(Alignment::End),
+            ]
+            .width(tile_width)
+            .height(tile_width);
+            tiles = tiles.push(tile);
+        }
+    }
+    let tiles = tiles.wrap();
+    let tile_layer = container(
+        container(tiles)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+    )
+    .padding(iced::Padding {
+        top: 14.0,
+        right: 14.0,
+        bottom: 56.0,
+        left: 14.0,
+    })
+    .width(Length::Fill)
+    .height(Length::Fill);
+    let join = button(
+        container(
+            text(t.get("Connect"))
+                .size(13)
+                .font(ui_font(Weight::Medium)),
+        )
+        .center_x(Length::Fill)
+        .center_y(Length::Fill),
+    )
+    .height(40)
+    .padding([8, 14])
+    .on_press_maybe(
+        app.connected
+            .then_some(Ui::JoinAvailableCall(id, title.clone(), true)),
+    )
+    .style(button_style(c, ButtonKind::Primary));
+    let join_layer = container(join)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::End)
+        .padding(iced::Padding {
+            top: 0.0,
+            right: 0.0,
+            bottom: 8.0,
+            left: 0.0,
+        });
+    let panel = stack![tile_layer, join_layer]
+        .width(Length::Fill)
+        .height(Length::Fill);
+    column![
+        container(panel)
+            .width(Length::Fill)
+            .height(Length::Fixed(height))
+            .style(flat(c, c.bg)),
+        border_px(c, false),
+    ]
+    .spacing(0)
+    .width(Length::Fill)
+    .into()
+}
+
+fn file_link_button<'a>(app: &'a App, label: &'static str, event: Ui) -> button::Button<'a, Ui> {
+    let c = Colors::from(app);
+    button(text(app.language.get(label)).size(12).color(c.text))
+        .padding([5, 12])
+        .on_press(event)
+        .style(move |_, status| button::Style {
+            background: None,
+            text_color: c.text,
+            border: Border {
+                color: if status == button::Status::Hovered {
+                    c.accent
+                } else {
+                    c.border
+                },
+                width: 1.0,
+                radius: c.radius(8.0).into(),
+            },
+            shadow: Shadow::default(),
+        })
+}
+
+fn voice_waveform<'a>(app: &App, voice_id: i64) -> Element<'a, Ui> {
     let c = Colors::from(app);
     let mut bars = row![].spacing(3).align_y(Alignment::End).height(22);
     for index in 0..14i64 {
         let height = 6 + ((voice_id.wrapping_mul(index + 7).wrapping_mul(13)).rem_euclid(16));
-        let color = if active { c.accent } else { c.muted };
         bars = bars.push(
             container(Space::new(Length::Fixed(3.0), Length::Fixed(height as f32))).style(
                 move |_| container::Style {
-                    background: Some(color.into()),
-                    border: Border::default().rounded(1),
+                    background: Some(c.muted.into()),
+                    border: Border::default().rounded(2),
                     ..Default::default()
                 },
             ),
@@ -2847,47 +4576,208 @@ fn voice_waveform<'a>(app: &App, voice_id: i64, active: bool) -> Element<'a, Ui>
 
 fn reaction_chip<'a>(app: &App, label: String, event: Ui, mine: bool) -> button::Button<'a, Ui> {
     let c = Colors::from(app);
-    button(text(label).size(12))
-        .padding([5, 9])
-        .on_press(event)
-        .style(move |_, status| {
-            let base = if mine { c.soft } else { c.surface };
-            let fill = match status {
-                button::Status::Hovered => c.bg_hover,
-                button::Status::Pressed => mix(base, c.bg, 0.15),
-                button::Status::Disabled => mix(base, c.bg, 0.55),
-                _ => base,
-            };
-            button::Style {
-                background: Some(Background::Color(fill)),
-                text_color: if mine { c.accent } else { c.text },
-                border: Border {
-                    color: if mine {
-                        mix(c.border, c.accent, 0.5)
-                    } else {
-                        c.border
-                    },
-                    width: 1.0,
-                    radius: c.radius.into(),
-                },
-                shadow: Shadow::default(),
-            }
-        })
+    let base = if mine {
+        mix(c.surface, c.accent, 0.22)
+    } else {
+        mix(c.surface, c.accent, 0.12)
+    };
+    let border_base = if mine {
+        mix(c.border, c.accent, 0.70)
+    } else {
+        c.border
+    };
+    button(
+        text(label)
+            .size(12)
+            .font(ui_font(Weight::Medium))
+            .color(c.text),
+    )
+    .height(30)
+    .padding([4, 10])
+    .on_press(event)
+    .style(move |_, status| button::Style {
+        background: Some(Background::Color(match status {
+            button::Status::Pressed => mix(base, c.bg, 0.15),
+            button::Status::Disabled => mix(base, c.bg, 0.55),
+            _ => base,
+        })),
+        text_color: c.text,
+        border: Border {
+            color: if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                c.accent
+            } else {
+                border_base
+            },
+            width: 1.0,
+            radius: if c.square { 0.0.into() } else { 999.0.into() },
+        },
+        shadow: Shadow::default(),
+    })
 }
 
-fn bubble<'a>(app: &'a App, item: &'a ChatMessage, stacked: bool, gap: f32) -> Element<'a, Ui> {
+fn reply_quote<'a>(app: &'a App, reply: &'a belka_protocol::Reply) -> Element<'a, Ui> {
+    let c = Colors::from(app);
+    let label = text(format!("↪ {}: {}", reply.author, reply.text))
+        .size(13)
+        .color(c.muted)
+        .wrapping(iced::widget::text::Wrapping::None);
+    let inner = row![
+        container(Space::new(Length::Fixed(2.0), Length::Fill)).style(flat(c, c.accent)),
+        container(label)
+            .padding([4, 8])
+            .width(Length::Fill)
+            .clip(true),
+    ]
+    .spacing(0)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+    let button = button(inner)
+        .padding(0)
+        .width(Length::Fill)
+        .on_press(Ui::Jump(reply.id))
+        .style(move |_, status| button::Style {
+            background: if status == button::Status::Hovered {
+                Some(Background::Color(c.bg_hover))
+            } else {
+                None
+            },
+            text_color: if status == button::Status::Hovered {
+                c.text
+            } else {
+                c.muted
+            },
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: c.radius(0.0).into(),
+            },
+            shadow: Shadow::default(),
+        });
+    container(button)
+        .padding(iced::Padding::default().bottom(5))
+        .width(Length::Fill)
+        .into()
+}
+
+fn voice_card<'a>(
+    app: &'a App,
+    item: &'a ChatMessage,
+    voice: &'a belka_protocol::VoiceMessage,
+) -> Element<'a, Ui> {
     let c = Colors::from(app);
     let t = app.language;
     let mine = app.mine() == Some(item.wire.sender.user_id);
-    let background = if app.highlight == Some(item.wire.id) {
-        c.soft
-    } else if mine {
-        c.raised
+    let played = app.voice_played.contains(&voice.id);
+    let error = app.voice_errors.get(&voice.id);
+    let playing = app.playing == Some(voice.id);
+    let done = !mine && played && error.is_none();
+    let glyph = if done {
+        "✓"
+    } else if playing {
+        "⏸"
+    } else {
+        "▶"
+    };
+    let ink = if done {
+        mix(c.text, c.bg, 0.45)
+    } else {
+        c.text
+    };
+    let play = button(
+        container(text(glyph).size(14).line_height(1.0).color(ink))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+    )
+    .width(38)
+    .height(38)
+    .padding(0)
+    .on_press_maybe((!done).then_some(Ui::PlayVoice(voice.id)))
+    .style(move |_, _| button::Style {
+        background: Some(Background::Color(c.bg_hover.into())),
+        text_color: ink,
+        border: Border {
+            color: c.border,
+            width: 1.0,
+            radius: if c.square { 0.0.into() } else { 19.0.into() },
+        },
+        shadow: Shadow::default(),
+    });
+    let mut card = row![play, voice_waveform(app, voice.id)]
+        .spacing(10)
+        .align_y(Alignment::Center);
+    card = card.push(text(format_duration(voice.dur)).size(12).color(c.muted));
+    if let Some(error) = error {
+        card = card.push(
+            text(error.clone())
+                .size(12)
+                .color(c.muted)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+        );
+        card = card.push(invite_bubble_button(
+            app,
+            "Retry",
+            Some(Ui::PlayVoice(voice.id)),
+            false,
+        ));
+    } else if played {
+        card = card.push(text(t.get("Listened")).size(12).color(c.muted));
+    } else if playing {
+        card = card.push(text(t.get("Playing…")).size(12).color(c.muted));
+    }
+    let background = if done && error.is_none() {
+        mix(c.surface, c.bg, 0.35)
     } else {
         c.surface
     };
+    container(card)
+        .padding([10, 13])
+        .style(move |_| container::Style {
+            background: Some(background.into()),
+            border: Border {
+                color: Color::from_rgba(1.0, 1.0, 1.0, 0.055),
+                width: 1.0,
+                radius: c.radius(14.0).into(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
 
-    let mut body = column![].spacing(4);
+fn bubble<'a>(
+    app: &'a App,
+    item: &'a ChatMessage,
+    stacked: bool,
+    max_message: f32,
+) -> Element<'a, Ui> {
+    let c = Colors::from(app);
+    let t = app.language;
+    let mine = app.mine() == Some(item.wire.sender.user_id);
+    let bubble_bg = if mine {
+        if app.highlight == Some(item.wire.id) {
+            mix(c.surface, c.accent, 0.22)
+        } else {
+            mix(c.surface, c.accent, 0.12)
+        }
+    } else {
+        c.surface
+    };
+    let bubble_border = if mine {
+        mix(c.border, c.accent, 0.45)
+    } else {
+        Color::from_rgba(1.0, 1.0, 1.0, 0.055)
+    };
+
+    let show_invite_bubble = !item.invite_only
+        || item.invite_codes.is_empty()
+        || !item
+            .invite_codes
+            .iter()
+            .all(|code| app.invite_previews.contains_key(code));
+
+    // msg-body column: author, bubble, cards, reactions.
+    let mut body = column![].spacing(0);
     if !stacked {
         let name_color = item
             .wire
@@ -2911,7 +4801,7 @@ fn bubble<'a>(app: &'a App, item: &'a ChatMessage, stacked: bool, gap: f32) -> E
         .style(move |_, status| button::Style {
             background: None,
             text_color: if status == button::Status::Hovered {
-                mix(name_color, Color::WHITE, 0.25)
+                mix(name_color, Color::WHITE, 0.2)
             } else {
                 name_color
             },
@@ -2923,29 +4813,51 @@ fn bubble<'a>(app: &'a App, item: &'a ChatMessage, stacked: bool, gap: f32) -> E
         body = body.push(author_button);
     }
 
-    if let Some(reply) = &item.reply {
-        body = body.push(
-            button(
-                text(format!("↪ {}: {}", reply.author, reply.text))
-                    .size(11)
-                    .color(c.muted),
-            )
-            .padding([1, 3])
-            .style(move |_, _| button::Style {
-                background: None,
-                text_color: c.muted,
-                border: Border::default(),
-                shadow: Shadow::default(),
-                ..button::Style::default()
-            })
-            .on_press(Ui::Jump(reply.id)),
-        );
+    if item.voice.is_none() && show_invite_bubble {
+        let mut bubble_content = column![].spacing(7);
+        if item.error {
+            bubble_content = bubble_content.push(
+                text(t.get("Could not decrypt message"))
+                    .color(c.danger)
+                    .size(13),
+            );
+        } else {
+            bubble_content = bubble_content.push(
+                text(&item.body)
+                    .size(13)
+                    .line_height(1.55)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+            );
+        }
+        if item.wire.created_at > 0 {
+            let timestamp = format_stamp(item.wire.created_at);
+            if !timestamp.is_empty() {
+                bubble_content = bubble_content.push(
+                    container(text(timestamp).size(10).color(Color { a: 0.75, ..c.muted }))
+                        .width(Length::Fill)
+                        .align_x(Alignment::End)
+                        .padding(iced::Padding::default().top(1)),
+                );
+            }
+        }
+        let bubble_card =
+            container(bubble_content)
+                .padding([11, 14])
+                .style(move |_| container::Style {
+                    background: Some(bubble_bg.into()),
+                    border: Border {
+                        color: bubble_border,
+                        width: 1.0,
+                        radius: c.radius(14.0).into(),
+                    },
+                    ..Default::default()
+                });
+        body = body.push(bubble_card);
     }
 
-    let mut bubble_content = column![].spacing(7);
     if let Some(file) = &item.file {
-        let mut file_card = column![].spacing(6);
-        file_card = file_card
+        let mut card = column![].spacing(6);
+        card = card
             .push(
                 text(format!(
                     "📎 {}{}",
@@ -2956,161 +4868,75 @@ fn bubble<'a>(app: &'a App, item: &'a ChatMessage, stacked: bool, gap: f32) -> E
                         format!(" ({})", file.size)
                     }
                 ))
-                .size(13)
+                .size(15)
+                .font(ui_font(Weight::Medium))
                 .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
             )
             .push(
                 text(t.get("⚠ Don't open files from strangers: the link leads to a public third-party file host. The file is not protected by Belka end-to-end encryption. File sharing depends on external websites."))
                     .size(11)
-                    .color(c.muted)
+                    .line_height(1.35)
+                    .color(c.danger)
                     .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
             );
-        let mut file_actions = row![].spacing(6).align_y(Alignment::Center);
+        let mut actions = row![].spacing(8).align_y(Alignment::Center);
         if file.previewable {
-            file_actions = file_actions.push(action(
-                app,
-                "Open",
-                Ui::Link(file.url.clone()),
-                ButtonKind::Plain,
-            ));
+            actions = actions.push(file_link_button(app, "Open", Ui::Link(file.url.clone())));
         }
-        file_actions = file_actions.push(action(
+        actions = actions.push(file_link_button(
             app,
             "Download",
             Ui::Link(file.url.clone()),
-            ButtonKind::Plain,
         ));
-        file_card = file_card.push(file_actions);
-        bubble_content = bubble_content.push(
-            container(file_card)
-                .padding(10)
-                .style(plain_container(c, c.surface)),
-        );
-    } else if let Some(voice) = &item.voice {
-        let played = app.voice_played.contains(&voice.id);
-        let error = app.voice_errors.get(&voice.id);
-        let playing = app.playing == Some(voice.id);
-        let mut card = row![].spacing(10).align_y(Alignment::Center);
-        if !mine && played && error.is_none() {
-            card = card.push(
-                container(icon(svg_bytes!("check"), 18, c.accent))
-                    .width(38)
-                    .height(38)
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill)
-                    .style(plain_container(c, c.surface)),
-            );
-        } else {
-            card = card.push(icon_button(
-                app,
-                if playing {
-                    svg_bytes!("pause")
-                } else {
-                    svg_bytes!("play")
-                },
-                "Play voice message",
-                Some(Ui::PlayVoice(voice.id)),
-                38,
-                ButtonKind::Plain,
-            ));
-        }
-        card = card
-            .push(voice_waveform(app, voice.id, playing || played))
-            .push(text(format_duration(voice.dur)).size(12).color(c.muted));
-        if let Some(error) = error {
-            card = card.push(
-                text(error.clone())
-                    .size(11)
-                    .color(rgb(DANGER_TEXT))
-                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-            );
-            card = card.push(action(
-                app,
-                "Retry",
-                Ui::PlayVoice(voice.id),
-                ButtonKind::Plain,
-            ));
-        } else if played {
-            card = card.push(
-                text(t.get("Listened"))
-                    .size(12)
-                    .color(mix(c.muted, c.surface, 0.35)),
-            );
-        } else if playing {
-            card = card.push(text(t.get("Playing…")).size(12).color(c.muted));
-        }
-        bubble_content = bubble_content.push(
+        card = card.push(actions);
+        body = body.push(Space::new(0.0, 6.0));
+        body = body.push(
             container(card)
-                .padding([10, 13])
-                .width(Length::Fill)
-                .style(plain_container(c, c.surface)),
-        );
-    } else if item.error {
-        bubble_content = bubble_content.push(
-            text(t.get("Could not decrypt message"))
-                .color(rgb(DANGER_TEXT))
-                .size(13),
-        );
-    } else if !(item.invite_only && !item.invite_codes.is_empty()) {
-        bubble_content = bubble_content.push(
-            text(&item.body)
-                .size(13)
-                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                .padding([10, 12])
+                .style(bordered_box(c, c.bg_dark, c.border, 12.0)),
         );
     }
+
+    if let Some(voice) = &item.voice {
+        body = body.push(voice_card(app, item, voice));
+    }
+
     if !item.invite_codes.is_empty() {
         for code in &item.invite_codes {
-            let mut card = column![].spacing(6);
-            if let Some(preview) = app.invite_previews.get(code) {
-                card = card.push(
-                    text(format!(
-                        "{} · {} {}",
-                        preview.server_name,
-                        preview.member_count,
-                        t.get("participants")
-                    ))
-                    .size(13),
-                );
-            } else {
-                card = card.push(text(t.get("Invitation")).size(13));
-            }
-            card = card.push(action(
-                app,
-                "Join",
-                Ui::Run(Action::JoinCode(code.clone())),
-                ButtonKind::Primary,
-            ));
-            bubble_content = bubble_content.push(
-                container(card)
-                    .padding(10)
-                    .width(Length::Fill)
-                    .style(plain_container(c, c.surface)),
-            );
+            let Some(preview) = app.invite_previews.get(code) else {
+                continue;
+            };
+            let content = row![
+                text(format!(
+                    "{} · {} {}",
+                    preview.server_name,
+                    preview.member_count,
+                    t.get("participants")
+                ))
+                .size(15)
+                .font(ui_font(Weight::Medium)),
+                action(
+                    app,
+                    "Join",
+                    Ui::Run(Action::JoinCode(code.clone())),
+                    ButtonKind::Primary,
+                ),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .wrap();
+            body = body.push(Space::new(0.0, 5.0));
+            body = body.push(container(content).padding(12).style(bordered_box(
+                c,
+                c.bg_dark,
+                mix(c.border, c.accent, 0.24),
+                14.0,
+            )));
         }
     }
-    if item.wire.created_at > 0 {
-        let timestamp = format_stamp(item.wire.created_at);
-        if !timestamp.is_empty() {
-            bubble_content =
-                bubble_content.push(text(timestamp).size(10).color(Color { a: 0.75, ..c.muted }));
-        }
-    }
-    let bubble_card = container(bubble_content)
-        .padding([11, 14])
-        .max_width(620)
-        .style(move |_| container::Style {
-            background: Some(background.into()),
-            border: Border {
-                color: Color::from_rgba(1.0, 1.0, 1.0, 0.055),
-                width: 1.0,
-                radius: c.radius(14.0).into(),
-            },
-            ..Default::default()
-        });
-    body = body.push(bubble_card);
 
     if !item.wire.reactions.is_empty() {
-        let mut reactions = row![].spacing(5).align_y(Alignment::Center);
+        let mut reactions = row![].spacing(8).align_y(Alignment::Center);
         for reaction in &item.wire.reactions {
             reactions = reactions.push(reaction_chip(
                 app,
@@ -3119,62 +4945,62 @@ fn bubble<'a>(app: &'a App, item: &'a ChatMessage, stacked: bool, gap: f32) -> E
                 reaction.selected,
             ));
         }
+        body = body.push(Space::new(0.0, 10.0));
         body = body.push(reactions.wrap());
     }
 
-    let msg_body = container(body)
-        .width(Length::Fill)
-        .max_width(720)
-        .align_x(if mine {
-            Alignment::End
-        } else {
-            Alignment::Start
-        });
+    let body = container(body).max_width((max_message - 42.320).max(160.0));
+    let msg_body = container(body).width(Length::Fill).align_x(if mine {
+        Alignment::End
+    } else {
+        Alignment::Start
+    });
+
     let avatar_emoji = avatar(&item.wire.avatar_emoji);
     let avatar_node: Element<'_, Ui> = if stacked {
-        Space::new(32, 32).into()
+        Space::new(32.0, 32.0).into()
     } else {
-        button(
-            container(text(avatar_emoji).size(13).line_height(1.0))
-                .width(32)
-                .height(32)
-                .center_x(Length::Fill)
-                .center_y(Length::Fill),
-        )
-        .width(32)
-        .height(32)
-        .padding(0)
-        .style(move |_, status| {
-            let fill = if status == button::Status::Hovered {
-                c.bg_hover
-            } else {
-                c.surface
-            };
-            button::Style {
-                background: Some(Background::Color(fill)),
-                text_color: c.text,
+        container(text(avatar_emoji).size(13).line_height(1.0).color(c.text))
+            .width(32)
+            .height(32)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(c.surface.into()),
                 border: Border {
                     color: c.border,
                     width: 1.0,
                     radius: c.radius(11.0).into(),
                 },
-                shadow: Shadow::default(),
-            }
-        })
-        .on_press(Ui::Profile(item.wire.sender.user_id, ProfileAnchor::Chat))
-        .into()
+                ..Default::default()
+            })
+            .into()
     };
     let row = if mine {
-        row![horizontal_space(), msg_body, avatar_node]
+        row![msg_body, avatar_node]
     } else {
-        row![avatar_node, msg_body, horizontal_space()]
+        row![avatar_node, msg_body]
     }
-    .spacing(gap)
-    .align_y(Alignment::Start)
+    .spacing(10)
+    .align_y(Alignment::Center)
     .width(Length::Fill);
-    mouse_area(row)
-        .on_right_press(Ui::OpenDialog(Dialog::MessageActions(item.wire.id)))
-        .into()
+
+    let mut inner = column![].spacing(0).width(Length::Fill);
+    if let Some(reply) = &item.reply {
+        inner = inner.push(reply_quote(app, reply));
+    }
+    inner = inner.push(row);
+    let inner = container(inner).width(Length::Fill).max_width(max_message);
+    container(
+        mouse_area(inner).on_right_press(Ui::OpenDialog(Dialog::MessageActions(item.wire.id))),
+    )
+    .width(Length::Fill)
+    .align_x(if mine {
+        Alignment::End
+    } else {
+        Alignment::Start
+    })
+    .into()
 }
 
 fn roster(app: &App) -> Element<'_, Ui> {
@@ -3193,16 +5019,14 @@ fn roster(app: &App) -> Element<'_, Ui> {
         let online_b = presence_online(app, b.user_id, b.online, &b.presence_status);
         online_b.cmp(&online_a).then_with(|| b.rank.cmp(&a.rank))
     });
-    let mut members = column![
-        text(format!(
-            "{} · {} {}",
-            t.get("Members"),
-            online_count,
-            t.get("online")
-        ))
-        .size(12)
-        .color(c.muted),
-    ]
+    let mut members = column![text(format!(
+        "{} · {} {}",
+        t.get("Members"),
+        online_count,
+        t.get("online")
+    ))
+    .size(12)
+    .color(c.muted),]
     .spacing(9);
     for member in sorted {
         let online = presence_online(app, member.user_id, member.online, &member.presence_status);
@@ -3235,11 +5059,9 @@ fn roster(app: &App) -> Element<'_, Ui> {
         let server = app
             .server
             .and_then(|id| app.lists.servers.iter().find(|server| server.id == id));
-        let mut member_row = column![
-            row![dot(app, status), member_button]
-                .spacing(6)
-                .align_y(Alignment::Center)
-        ]
+        let mut member_row = column![row![dot(app, status), member_button]
+            .spacing(6)
+            .align_y(Alignment::Center)]
         .spacing(4);
         if let Some(server) = server {
             if app.mine() != Some(member.user_id) {
@@ -3328,133 +5150,414 @@ fn roster(app: &App) -> Element<'_, Ui> {
         .into()
 }
 
-fn call_tile<'a>(
+const CALL_REACTION_COLORS: [&str; 6] = [
+    "#ff4d6d", "#ff8fab", "#ffd166", "#8ce99a", "#74c0fc", "#e599f7",
+];
+
+fn toolbar_style(c: Colors, pressed: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let (base_bg, ink, border) = if pressed {
+            (
+                c.danger_surface,
+                rgb(0xff9aa7),
+                Color::from_rgba(255.0 / 255.0, 101.0 / 255.0, 122.0 / 255.0, 0.25),
+            )
+        } else {
+            (
+                Color::from_rgba(66.0 / 255.0, 211.0 / 255.0, 146.0 / 255.0, 0.10),
+                rgb(0x8be5ba),
+                Color::from_rgba(66.0 / 255.0, 211.0 / 255.0, 146.0 / 255.0, 0.22),
+            )
+        };
+        let (fill, border) = match status {
+            button::Status::Hovered => {
+                if pressed {
+                    (mix(base_bg, Color::WHITE, 0.05), border)
+                } else {
+                    (
+                        Color::from_rgba(66.0 / 255.0, 211.0 / 255.0, 146.0 / 255.0, 0.17),
+                        Color::from_rgba(66.0 / 255.0, 211.0 / 255.0, 146.0 / 255.0, 0.42),
+                    )
+                }
+            }
+            button::Status::Pressed => (mix(base_bg, c.bg, 0.15), border),
+            button::Status::Disabled => (mix(base_bg, c.bg, 0.45), border),
+            _ => (base_bg, border),
+        };
+        button::Style {
+            background: Some(Background::Color(fill)),
+            text_color: if status == button::Status::Disabled {
+                mix(ink, c.bg, 0.45)
+            } else {
+                ink
+            },
+            border: Border {
+                color: border,
+                width: 1.0,
+                radius: c.radius.into(),
+            },
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+fn toolbar_button<'a>(
+    app: &'a App,
+    bytes: &'static [u8],
+    label: &'static str,
+    event: Option<Ui>,
+    pressed: bool,
+) -> Element<'a, Ui> {
+    let c = Colors::from(app);
+    let ink = if pressed {
+        rgb(0xff9aa7)
+    } else {
+        rgb(0x8be5ba)
+    };
+    let ink = if event.is_some() {
+        ink
+    } else {
+        mix(ink, c.bg, 0.45)
+    };
+    let button = button(
+        container(icon(bytes, 19, ink))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+    )
+    .width(33)
+    .height(38)
+    .padding(0)
+    .on_press_maybe(event)
+    .style(toolbar_style(c, pressed));
+    tooltip(
+        button,
+        text(app.language.get(label)).size(12),
+        tooltip::Position::Top,
+    )
+    .into()
+}
+
+fn voice_tile<'a>(
     app: &'a App,
     call: &'a Call,
     user_id: i64,
     video_kind: u8,
-    handle: Option<&image::Handle>,
-    label_text: String,
+    handle: Option<&'a image::Handle>,
+    display: String,
     avatar_emoji: String,
     speaking: bool,
     admin_muted: bool,
     self_muted: bool,
     deafened: bool,
+    local_muted: bool,
+    reconnecting: bool,
+    width: f32,
+    height: f32,
+    is_screen: bool,
+    compact: bool,
 ) -> Element<'a, Ui> {
     let c = Colors::from(app);
     let t = app.language;
-    let key = (user_id, video_kind);
-    let zoomed = call.zoom.contains(&key);
-    let hovered = call.hover_tile == Some(key);
-    let width = if zoomed { 440.0 } else { 215.0 };
-    let border_color = if speaking { c.accent } else { c.border };
-    let border_width = if speaking { 3.0 } else { 1.0 };
-    let name_color = if handle.is_some() {
-        Color::WHITE
+    let own = app.mine().unwrap_or(0);
+
+    let avatar_size = if compact && width < 110.0 {
+        width * 0.52
     } else {
-        c.text
+        (width * 0.36).clamp(34.0, 54.0)
     };
-    let name_button = button(text(label_text).size(12).color(name_color))
-        .padding([1, 3])
-        .style(move |_, _| button::Style {
+    let speaking_border = if speaking {
+        c.accent
+    } else {
+        Color::TRANSPARENT
+    };
+    let avatar_box = container(
+        text(if is_screen {
+            "▣".to_owned()
+        } else {
+            avatar_emoji.clone()
+        })
+        .size((avatar_size * 0.62).clamp(16.0, 27.0))
+        .color(if reconnecting {
+            Color { a: 0.35, ..c.text }
+        } else {
+            c.text
+        }),
+    )
+    .width(avatar_size)
+    .height(avatar_size)
+    .center_x(Length::Fill)
+    .center_y(Length::Fill)
+    .style(move |_| container::Style {
+        background: Some(
+            if reconnecting {
+                Color {
+                    a: 0.35,
+                    ..c.bg_hover
+                }
+            } else {
+                c.bg_hover
+            }
+            .into(),
+        ),
+        border: Border {
+            color: speaking_border,
+            width: 2.0,
+            radius: c.radius(12.0).into(),
+        },
+        ..Default::default()
+    });
+
+    let media_layer: Element<'a, Ui> = if let Some(handle) = handle {
+        if is_screen {
+            container(
+                image(handle.clone())
+                    .width(width)
+                    .height(height)
+                    .content_fit(ContentFit::Contain),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(rgb(0x000000).into()),
+                ..Default::default()
+            })
+            .into()
+        } else {
+            container(
+                image(handle.clone())
+                    .width(width)
+                    .height(height)
+                    .content_fit(ContentFit::Cover),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .into()
+        }
+    } else {
+        container(avatar_box)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .into()
+    };
+
+    // name pill bottom-left
+    let label_text = if is_screen {
+        display.clone()
+    } else {
+        display.clone()
+    };
+    let nick: Element<'a, Ui> = if is_screen {
+        text(label_text)
+            .size(11)
+            .color(Color::WHITE)
+            .wrapping(iced::widget::text::Wrapping::None)
+            .into()
+    } else {
+        button(
+            text(label_text)
+                .size(11)
+                .color(Color::WHITE)
+                .wrapping(iced::widget::text::Wrapping::None),
+        )
+        .padding(0)
+        .on_press(Ui::Profile(user_id, ProfileAnchor::Voice))
+        .style(move |_, status| button::Style {
             background: None,
-            text_color: name_color,
+            text_color: if status == button::Status::Hovered {
+                Color::WHITE
+            } else {
+                Color::WHITE
+            },
             border: Border::default(),
             shadow: Shadow::default(),
             ..button::Style::default()
         })
-        .on_press(Ui::Profile(user_id, ProfileAnchor::Voice));
-    let mut name_row = row![name_button].spacing(4).align_y(Alignment::Center);
-    if admin_muted || deafened || self_muted {
-        let (icon_bytes, tint) = if deafened {
-            (svg_bytes!("headphones_off"), rgb(0xff9aa7))
-        } else {
-            (svg_bytes!("mic_off"), rgb(0xff9aa7))
-        };
-        name_row = name_row.push(icon(icon_bytes, 15, tint));
-    }
-    let base: Element<'a, Ui> = if let Some(handle) = handle {
-        stack![
-            image(handle.clone())
-                .width(width)
-                .height(160)
-                .content_fit(ContentFit::Cover),
-            container(name_row)
-                .padding([4, 7])
-                .width(Length::Fill)
-                .style(|_| container::Style {
-                    background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.55).into()),
-                    ..Default::default()
-                })
-                .align_bottom(Length::Fill),
-        ]
         .into()
-    } else {
-        let mut info = column![text(avatar_emoji).size(36), name_row,]
-            .spacing(8)
-            .align_x(Alignment::Center);
-        if admin_muted {
-            info = info.push(
-                text(t.get("Muted by a moderator"))
-                    .size(10)
-                    .color(rgb(DANGER_TEXT)),
-            );
-        }
-        container(info)
-            .width(width)
-            .height(160)
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
-            .style(plain_container(c, if speaking { c.soft } else { c.raised }))
-            .into()
     };
-    let content: Element<'a, Ui> = if hovered {
-        let zoom_text = if zoomed {
-            t.get("Zoom out")
+    let mut name_row = row![container(nick)
+        .max_width((width - 64.0).max(30.0))
+        .clip(true)]
+    .spacing(5)
+    .align_y(Alignment::Center);
+    if !is_screen && (admin_muted || deafened || self_muted || local_muted) {
+        let (bytes, title_key, tint) = if deafened {
+            (
+                svg_bytes!("headphones_off"),
+                "Turned off sound and mic",
+                rgb(0xff9aa7),
+            )
+        } else if admin_muted {
+            (
+                svg_bytes!("mic_off"),
+                "Microphone muted by moderator",
+                c.danger,
+            )
+        } else if self_muted {
+            (svg_bytes!("mic_off"), "Microphone off", rgb(0xff9aa7))
         } else {
-            t.get("Zoom in")
+            (svg_bytes!("mic_off"), "Muted for you", rgb(0xff9aa7))
         };
-        stack![
-            base,
-            container(text(zoom_text).size(12).color(Color::WHITE))
-                .width(width)
-                .height(160)
-                .center_x(Length::Fill)
-                .center_y(Length::Fill)
-                .style(|_| container::Style {
-                    background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.35).into()),
+        name_row = name_row.push(tooltip(
+            icon(bytes, 15, tint),
+            text(t.get(title_key)).size(12),
+            tooltip::Position::Top,
+        ));
+    }
+    let name_pill =
+        container(
+            container(name_row)
+                .padding([2, 6])
+                .style(move |_| container::Style {
+                    background: Some(c.bg_darker.into()),
+                    border: Border::default().rounded(c.radius(12.0)),
                     ..Default::default()
                 }),
-        ]
-        .into()
-    } else {
-        base
-    };
-    let tile = container(content)
+        )
+        .padding(iced::Padding {
+            top: 0.0,
+            right: 0.0,
+            bottom: 7.0,
+            left: 7.0,
+        })
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Start)
+        .align_y(Alignment::End);
+
+    let mut layers: Vec<Element<'a, Ui>> = vec![media_layer];
+    if call.hover_tile == Some((user_id, video_kind)) && video_kind == 1 && handle.is_some() {
+        layers.push(
+            container(Space::new(Length::Fill, Length::Fill))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(|_| container::Style {
+                    background: Some(Color::from_rgba(1.0, 1.0, 1.0, 0.08).into()),
+                    ..Default::default()
+                })
+                .into(),
+        );
+    }
+    if reconnecting && !is_screen {
+        let dot = |alpha: f32| -> Element<'a, Ui> {
+            container(Space::new(6.0, 6.0))
+                .style(move |_| container::Style {
+                    background: Some(
+                        Color {
+                            a: alpha,
+                            ..Color::WHITE
+                        }
+                        .into(),
+                    ),
+                    border: Border::default().rounded(3),
+                    ..Default::default()
+                })
+                .into()
+        };
+        layers.push(
+            container(
+                row![dot(0.28), dot(0.55), dot(1.0)]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .into(),
+        );
+    }
+    layers.push(name_pill.into());
+    let stack = stack![].width(Length::Fill).height(Length::Fill);
+    let mut stack = stack;
+    for layer in layers {
+        stack = stack.push(layer);
+    }
+    let tile = container(stack)
         .width(width)
-        .height(160)
+        .height(if compact && !matches!(video_kind, 1 | 2) {
+            width
+        } else {
+            height
+        })
         .clip(true)
         .style(move |_| container::Style {
-            background: Some(c.raised.into()),
+            background: Some(if is_screen { rgb(0x000000) } else { c.surface }.into()),
             border: Border {
-                color: border_color,
-                width: border_width,
-                radius: c.radius.into(),
+                color: if speaking { c.accent } else { c.border },
+                width: 1.0,
+                radius: c.radius(16.0).into(),
             },
             ..Default::default()
         });
     let mut area = mouse_area(tile)
-        .on_press(Ui::Zoom(key))
-        .on_enter(Ui::Hover(Some(key)))
+        .on_enter(Ui::Hover(Some((user_id, video_kind))))
         .on_exit(Ui::Hover(None));
-    if user_id == app.mine().unwrap_or(0) {
-        if video_kind == 1 {
-            area = area.on_right_press(Ui::SwitchCamera);
-        }
-    } else {
+    if is_screen {
+        area = area.on_press(Ui::ScreenFocus(Some(user_id)));
+    } else if video_kind == 1 && handle.is_some() {
+        area = area.on_press(Ui::ZoomCamera(user_id));
+    }
+    if !is_screen && user_id != own && user_id != 0 {
         area = area.on_right_press(Ui::OpenDialog(Dialog::ParticipantMenu(user_id)));
+    } else if !is_screen && user_id == own && video_kind == 1 {
+        area = area.on_right_press(Ui::SwitchCamera);
     }
     area.into()
+}
+
+fn call_participants(call: &Call, own: i64, app: &App) -> Vec<belka_protocol::VoiceUser> {
+    let mut own_member = call
+        .roster
+        .iter()
+        .find(|member| member.user_id == own && own != 0)
+        .cloned()
+        .unwrap_or_else(|| {
+            let profile = app.lists.profile.as_ref();
+            let username = profile
+                .map(|profile| {
+                    if profile.display_name.is_empty() {
+                        profile.username.clone()
+                    } else {
+                        profile.display_name.clone()
+                    }
+                })
+                .unwrap_or_else(|| app.language.get("You").to_owned());
+            belka_protocol::VoiceUser {
+                user_id: own,
+                username: username.clone(),
+                display_name: username,
+                avatar_emoji: profile
+                    .map_or_else(String::new, |profile| profile.avatar_emoji.clone()),
+                speaking: call.speaking.contains(&own),
+                admin_muted: app.controls.admin_muted.load(Ordering::Relaxed),
+                self_muted: app.controls.muted.load(Ordering::Relaxed),
+                deafened: app.controls.deafened.load(Ordering::Relaxed),
+                ..Default::default()
+            }
+        });
+    own_member.speaking = own_member.speaking || call.speaking.contains(&own);
+    let mut current = vec![own_member];
+    for member in &call.roster {
+        if member.user_id != own && member.user_id != 0 {
+            current.push(member.clone());
+        }
+    }
+    current
+}
+
+fn video_aspect(handle: &image::Handle) -> f32 {
+    match handle {
+        image::Handle::Rgba { width, height, .. } if *height > 0 => *width as f32 / *height as f32,
+        _ => 16.0 / 9.0,
+    }
 }
 
 fn call<'a>(app: &'a App) -> Element<'a, Ui> {
@@ -3467,278 +5570,950 @@ fn call<'a>(app: &'a App) -> Element<'a, Ui> {
     let c = Colors::from(app);
     let t = app.language;
     let own = app.mine().unwrap_or(0);
-    let heading = if call.group && call.direct {
-        "Group call"
-    } else if !call.direct {
-        "Join voice"
-    } else {
-        "Voice call"
-    };
-    let mut controls = column![].spacing(10);
-    controls = controls.push(
-        row![
-            column![
-                text(t.get(heading)).size(18),
-                text(&call.label).size(14).color(c.muted),
-            ]
-            .spacing(2),
-            horizontal_space(),
-            text(call_status_text(app)).size(12).color(c.muted),
-        ]
-        .align_y(Alignment::Center),
-    );
-    controls = controls.push(text(voice_status_text(app)).size(12).color(c.muted));
-
-    // Participant tiles with real camera/screen frames, speaking border,
-    // per-camera zoom and moderator/self mute indicators.
-    let mut tiles = row![].spacing(10);
-    let mut rendered_any = false;
-    for user in &call.roster {
-        let display = if user.display_name.is_empty() {
-            user.username.clone()
+    let compact = call.direct;
+    let current = call_participants(call, own, app);
+    let has_roster = |id: i64, kind: u8| -> bool {
+        if id == own && id != 0 {
+            match kind {
+                1 => call.captures.contains_key(&Source::Camera),
+                2 => call.captures.contains_key(&Source::Screen),
+                _ => false,
+            }
         } else {
-            user.display_name.clone()
-        };
-        let speaking = user.speaking || call.speaking.contains(&user.user_id);
-        let mut video_keys: Vec<(i64, u8)> = call
-            .video
-            .keys()
-            .filter(|(peer, kind)| *peer == user.user_id && (*kind == 1 || *kind == 2))
+            call.video.contains_key(&(id, kind))
+        }
+    };
+    let camera_on = |id: i64| -> bool { has_roster(id, 1) || call.video.contains_key(&(id, 1)) };
+    let screen_on = |id: i64| -> bool { has_roster(id, 2) || call.video.contains_key(&(id, 2)) };
+    let focus_screen = call.screen_focus.filter(|id| screen_on(*id));
+    let cameras: Vec<i64> = current
+        .iter()
+        .map(|member| member.user_id)
+        .filter(|id| camera_on(*id))
+        .collect();
+    let show_camera_grid = call.show_camera_grid && !cameras.is_empty();
+    let automatic_camera = if !compact && !show_camera_grid || compact && !show_camera_grid {
+        cameras
+            .iter()
             .copied()
-            .collect();
-        video_keys.sort();
-        if video_keys.is_empty() {
-            rendered_any = true;
-            tiles = tiles.push(call_tile(
+            .find(|id| *id != own)
+            .or_else(|| cameras.first().copied())
+    } else {
+        None
+    };
+    let camera_focus = call
+        .camera_focus
+        .filter(|id| camera_on(*id))
+        .or(automatic_camera);
+    let stage_screen = focus_screen.is_some();
+    let stage = focus_screen.is_some() || camera_focus.is_some();
+    let stage_target = focus_screen.or(camera_focus);
+
+    // Ordered participant list: when a stage is open the stage owner moves to the bottom of the strip.
+    let mut ordered = current.clone();
+    if stage && ordered.len() > 1 {
+        ordered.rotate_left(1);
+    }
+
+    let strip_width = ((app.window_width - 323.05) * 57.0 / 228.0)
+        .clamp(90.3, 165.0)
+        .min(165.0);
+    let base_width = if compact {
+        (app.window_width * 18.0 / 100.0).clamp(82.0, 160.0)
+    } else {
+        (app.window_width * 24.0 / 100.0).clamp(110.0, 270.0)
+    };
+    let focus_tile_width = strip_width.max(80.0);
+    let tile_width = if stage { focus_tile_width } else { base_width };
+    let tile_height = tile_width * 9.0 / 16.0;
+
+    let mut tiles = row![].spacing(12);
+    for member in &ordered {
+        let id = member.user_id;
+        let display_name = if member.display_name.is_empty() {
+            member.username.clone()
+        } else {
+            member.display_name.clone()
+        };
+        let display_name = if id == own && display_name.is_empty() {
+            t.get("You").to_owned()
+        } else {
+            display_name
+        };
+        let speaking = (member.speaking || call.speaking.contains(&id)) && !screen_on(id);
+        let local_muted = call.playback.is_muted(id);
+        let reconnecting = member.reconnecting || (id == own && !app.connected);
+        if camera_on(id) {
+            let handle = call.video.get(&(id, 1)).map(|(_, handle)| handle);
+            tiles = tiles.push(voice_tile(
                 app,
                 call,
-                user.user_id,
+                id,
+                1,
+                handle,
+                display_name.clone(),
+                avatar_for(&member.avatar_emoji, "👤"),
+                speaking,
+                member.admin_muted,
+                member.self_muted,
+                member.deafened,
+                local_muted,
+                reconnecting,
+                if stage { tile_width } else { base_width },
+                if stage {
+                    tile_width * 9.0 / 16.0
+                } else {
+                    base_width * 9.0 / 16.0
+                },
+                false,
+                compact && !stage,
+            ));
+        }
+        if screen_on(id) && focus_screen != Some(id) {
+            let handle = call.video.get(&(id, 2)).map(|(_, handle)| handle);
+            let aspect = handle.map_or(16.0 / 9.0, video_aspect);
+            let screen_width = if stage { tile_width } else { base_width };
+            let screen_height = (screen_width / aspect.max(0.2)).clamp(90.0, 360.0);
+            tiles = tiles.push(voice_tile(
+                app,
+                call,
+                id,
+                2,
+                handle,
+                format!("{} · {}", t.get("Watch screen"), display_name),
+                "▣".into(),
+                false,
+                member.admin_muted,
+                member.self_muted,
+                member.deafened,
+                local_muted,
+                false,
+                screen_width,
+                screen_height,
+                true,
+                compact && !stage,
+            ));
+        }
+        if !camera_on(id) && !screen_on(id) {
+            tiles = tiles.push(voice_tile(
+                app,
+                call,
+                id,
                 0,
                 None,
-                display,
-                avatar(&user.avatar_emoji),
+                display_name.clone(),
+                avatar_for(&member.avatar_emoji, "👤"),
                 speaking,
-                user.admin_muted,
-                user.self_muted,
-                user.deafened,
+                member.admin_muted,
+                member.self_muted,
+                member.deafened,
+                local_muted,
+                reconnecting,
+                if stage { tile_width } else { base_width },
+                if compact && !stage {
+                    if stage {
+                        tile_width
+                    } else {
+                        base_width
+                    }
+                } else {
+                    if stage {
+                        tile_width * 9.0 / 16.0
+                    } else {
+                        base_width * 9.0 / 16.0
+                    }
+                },
+                false,
+                compact && !stage,
             ));
-        } else {
-            for key in video_keys {
-                if let Some((_, handle)) = call.video.get(&key) {
-                    rendered_any = true;
-                    tiles = tiles.push(call_tile(
-                        app,
-                        call,
-                        user.user_id,
-                        key.1,
-                        Some(handle),
-                        if key.1 == 2 {
-                            format!("{} · {}", display, t.get("Screen sharing"))
-                        } else {
-                            display.clone()
-                        },
-                        avatar(&user.avatar_emoji),
-                        speaking,
-                        user.admin_muted,
-                        user.self_muted,
-                        user.deafened,
-                    ));
-                }
-            }
         }
     }
-    if !rendered_any && own != 0 {
-        let self_user = call.roster.iter().find(|user| user.user_id == own);
-        tiles = tiles.push(call_tile(
-            app,
-            call,
-            own,
-            0,
-            None,
-            t.get("You").to_owned(),
-            "🙂".into(),
-            call.speaking.contains(&own),
-            self_user.is_some_and(|user| user.admin_muted),
-            self_user.is_some_and(|user| user.self_muted),
-            self_user.is_some_and(|user| user.deafened),
-        ));
-    }
-    if !call.roster.is_empty() || rendered_any {
-        controls = controls.push(tiles.wrap());
-    }
 
-    let camera_on = call.captures.contains_key(&Source::Camera);
-    let screen_on = call.captures.contains_key(&Source::Screen);
-    let ptt_held = app.controls.ptt_held.load(Ordering::Relaxed);
-    let blocked = app.controls.microphone_blocked();
-    let has_stage = call.video.keys().any(|(_, kind)| *kind == 1 || *kind == 2);
-
-    // Stage reaction buttons (heart / laugh), matching the website payload and
-    // colour cycling; only when there is a camera/screen stage.
-    if has_stage {
-        let mut reactions = row![].spacing(6).align_y(Alignment::Center);
-        reactions = reactions.push(tooltip(
-            button(
-                container(icon(svg_bytes!("heart"), 22, c.text))
-                    .width(46)
-                    .height(46)
+    let tiles_layer: Element<'a, Ui> = if stage {
+        let stage_member = current
+            .iter()
+            .find(|member| Some(member.user_id) == stage_target)
+            .cloned()
+            .unwrap_or_default();
+        let target = stage_target.unwrap_or(0);
+        let display_name = if stage_member.display_name.is_empty() {
+            stage_member.username.clone()
+        } else {
+            stage_member.display_name.clone()
+        };
+        let stage_media: Element<'a, Ui> = if stage_screen {
+            if let Some((_, handle)) = call.video.get(&(target, 2)) {
+                container(
+                    image(handle.clone())
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .content_fit(ContentFit::Contain),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(rgb(0x000000).into()),
+                    ..Default::default()
+                })
+                .into()
+            } else {
+                container(text(t.get("Waiting for image…")).size(13).color(c.muted))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill)
+                    .into()
+            }
+        } else {
+            let mid = if target == own { own } else { target };
+            let handle = call.video.get(&(mid, 1)).map(|(_, handle)| handle);
+            if let Some(handle) = handle {
+                container(
+                    image(handle.clone())
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .content_fit(ContentFit::Cover),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+            } else {
+                let speaking = stage_member.speaking || call.speaking.contains(&target);
+                let avatar = container(
+                    text(avatar_for(&stage_member.avatar_emoji, "👤"))
+                        .size(27)
+                        .color(c.text),
+                )
+                .width(54)
+                .height(54)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(c.bg_hover.into()),
+                    border: Border {
+                        color: if speaking {
+                            c.accent
+                        } else {
+                            Color::TRANSPARENT
+                        },
+                        width: 2.0,
+                        radius: c.radius(12.0).into(),
+                    },
+                    ..Default::default()
+                });
+                container(avatar)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill)
+                    .into()
+            }
+        };
+        let stage_box = container(
+            container(stage_media)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .clip(true)
+                .style(move |_| container::Style {
+                    background: Some(mix(c.bg, rgb(0x000000), 0.08).into()),
+                    border: Border {
+                        color: c.border,
+                        width: 0.0,
+                        radius: c.radius(16.0).into(),
+                    },
+                    ..Default::default()
+                }),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill);
+        let tiles_strip = container(
+            clean_scrollable(
+                container(tiles.wrap())
+                    .width(Length::Fill)
+                    .padding(iced::Padding::default().bottom(44)),
+            )
+            .height(Length::Fill)
+            .width(Length::Fill),
+        )
+        .width(strip_width)
+        .height(Length::Fill);
+        let row = row![stage_box, tiles_strip]
+            .spacing(12)
+            .width(Length::Fill)
+            .height(Length::Fill);
+        container(row)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(iced::Padding {
+                top: 0.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 0.0,
+            })
+            .into()
+    } else {
+        container(
+            clean_scrollable(
+                container(container(tiles.wrap()).center_x(Length::Fill))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
                     .center_x(Length::Fill)
                     .center_y(Length::Fill),
             )
-            .padding(0)
-            .on_press(Ui::CallReaction("❤️", "heart"))
-            .style(circle_button_style(c, ButtonKind::Plain)),
-            text(t.get("Heart")).size(12),
-            tooltip::Position::Top,
-        ));
-        reactions = reactions.push(tooltip(
-            button(
-                container(icon(svg_bytes!("laugh"), 22, c.text))
-                    .width(46)
-                    .height(46)
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill),
-            )
-            .padding(0)
-            .on_press(Ui::CallReaction("😂", "laugh"))
-            .style(circle_button_style(c, ButtonKind::Plain)),
-            text(t.get("Laugh")).size(12),
-            tooltip::Position::Top,
-        ));
-        controls = controls.push(reactions);
-    }
+            .width(Length::Fill)
+            .height(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+    };
 
-    // Toolbar order: mic, deafen, push-to-talk (when enabled), camera, screen,
-    // device settings, hangup, add friend/invite.
-    let mut buttons = row![].spacing(4).align_y(Alignment::Center);
-    buttons = buttons.push(call_control(
-        app,
-        svg_bytes!("mic"),
-        "Microphone",
-        (!call.admin_muted).then_some(Ui::Mic),
-        if blocked {
-            ButtonKind::Danger
-        } else {
-            ButtonKind::Plain
-        },
-    ));
-    buttons = buttons.push(call_control(
-        app,
-        svg_bytes!("headphones"),
-        "Deafen",
-        Some(Ui::Deafen),
-        if app.controls.deafened.load(Ordering::Relaxed) {
-            ButtonKind::Danger
-        } else {
-            ButtonKind::Plain
-        },
-    ));
-    if app.settings.push_to_talk {
-        buttons = buttons.push(call_control(
+    // The stage focus/spotlight is rendered above tiles through a dedicated box.
+    let stage_overlay: Option<Element<'a, Ui>> = None;
+    let _ = stage_overlay;
+
+    // Reactions rail right-center, only when a stage exists.
+    let reactions_layer: Element<'a, Ui> = if stage && stage_target.is_some() {
+        let heart_color =
+            hex_color(CALL_REACTION_COLORS[call.heart_color % CALL_REACTION_COLORS.len()])
+                .unwrap_or(c.text);
+        let laugh_color =
+            hex_color(CALL_REACTION_COLORS[call.laugh_color % CALL_REACTION_COLORS.len()])
+                .unwrap_or(c.text);
+        let reaction_button = |emoji: &'static str,
+                               kind: &'static str,
+                               bytes: &'static [u8],
+                               color: Color,
+                               label_key: &'static str|
+         -> Element<'a, Ui> {
+            tooltip(
+                button(
+                    container(icon(bytes, 22, color))
+                        .width(46)
+                        .height(46)
+                        .center_x(Length::Fill)
+                        .center_y(Length::Fill),
+                )
+                .width(46)
+                .height(46)
+                .padding(0)
+                .on_press(Ui::CallReaction(emoji, kind))
+                .style(move |_, status| button::Style {
+                    background: Some(Background::Color(c.surface.into())),
+                    text_color: color,
+                    border: Border {
+                        color: if status == button::Status::Hovered {
+                            c.accent
+                        } else {
+                            c.border
+                        },
+                        width: 1.0,
+                        radius: if c.square { 0.0.into() } else { 23.0.into() },
+                    },
+                    shadow: Shadow::default(),
+                }),
+                text(t.get(label_key)).size(12),
+                tooltip::Position::Left,
+            )
+            .into()
+        };
+        let rail = column![
+            reaction_button("❤️", "heart", svg_bytes!("heart"), heart_color, "Heart"),
+            reaction_button("😂", "laugh", svg_bytes!("laugh"), laugh_color, "Laugh"),
+        ]
+        .spacing(8)
+        .align_x(Alignment::Center);
+        container(rail)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::End)
+            .align_y(Alignment::Center)
+            .padding(iced::Padding {
+                top: 0.0,
+                right: 12.0,
+                bottom: 0.0,
+                left: 0.0,
+            })
+            .into()
+    } else {
+        container(Space::new(Length::Fill, Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    };
+
+    // Toolbar bottom-centered, hidden until panel hover/focus.
+    let toolbar_visible = call.panel_hovered || call.panel_focus;
+    let toolbar_layer: Element<'a, Ui> = if toolbar_visible {
+        let camera_on = call.captures.contains_key(&Source::Camera) || own == 0 && false;
+        let screen_on = call.captures.contains_key(&Source::Screen);
+        let blocked = app.controls.microphone_blocked();
+        let mic_pressed = blocked || app.controls.deafened.load(Ordering::Relaxed);
+        let deafened = app.controls.deafened.load(Ordering::Relaxed);
+        let admin_muted = call.admin_muted || app.controls.admin_muted.load(Ordering::Relaxed);
+        let mic_event = (!deafened && !admin_muted).then_some(Ui::Mic);
+        let ptt_held = app.controls.ptt_held.load(Ordering::Relaxed);
+        let mut buttons = row![].spacing(5).align_y(Alignment::Center);
+        buttons = buttons.push(toolbar_button(
             app,
             svg_bytes!("mic"),
-            "Hold to talk",
-            Some(Ui::Ptt(!ptt_held)),
-            if ptt_held {
-                ButtonKind::Selected
-            } else {
-                ButtonKind::Plain
-            },
+            "Microphone",
+            mic_event,
+            mic_pressed,
         ));
-    }
-    buttons = buttons.push(call_control(
-        app,
-        svg_bytes!("video"),
-        "Camera",
-        call.ready.then_some(Ui::Capture(Source::Camera)),
-        if camera_on {
-            ButtonKind::Selected
-        } else {
-            ButtonKind::Plain
-        },
-    ));
-    buttons = buttons.push(call_control(
-        app,
-        svg_bytes!("screen"),
-        "Share screen",
-        call.ready.then_some(Ui::Capture(Source::Screen)),
-        if screen_on {
-            ButtonKind::Selected
-        } else {
-            ButtonKind::Plain
-        },
-    ));
-    buttons = buttons.push(call_control(
-        app,
-        svg_bytes!("settings"),
-        "Sound and video",
-        Some(Ui::OpenDialog(Dialog::MediaSettings)),
-        ButtonKind::Plain,
-    ));
-    buttons = buttons.push(call_control(
-        app,
-        svg_bytes!("hangup"),
-        if call.group && call.direct {
-            "Leave group call"
-        } else {
-            "Hang up"
-        },
-        Some(Ui::Hangup),
-        ButtonKind::Danger,
-    ));
-    buttons = buttons.push(call_control(
-        app,
-        svg_bytes!("add_friend"),
-        "Add friend to call",
-        Some(Ui::OpenDialog(Dialog::Prompt(PromptState {
-            action: if call.direct {
-                PromptAction::CallAdd
-            } else {
-                PromptAction::InviteToVoice
-            },
-            value: String::new(),
-        }))),
-        ButtonKind::Plain,
-    ));
-    if camera_on {
-        buttons = buttons.push(call_control(
+        buttons = buttons.push(toolbar_button(
             app,
-            svg_bytes!("next"),
-            "Switch camera",
-            Some(Ui::SwitchCamera),
-            ButtonKind::Plain,
+            svg_bytes!("headphones"),
+            "Deafen",
+            Some(Ui::Deafen),
+            deafened,
         ));
-    }
-    controls = controls.push(buttons.wrap());
-    container(controls)
+        if app.settings.push_to_talk {
+            let c_ink = if ptt_held {
+                rgb(0xff9aa7)
+            } else {
+                rgb(0x8be5ba)
+            };
+            let ptt_bg = if ptt_held {
+                c.danger_surface
+            } else {
+                Color::from_rgba(66.0 / 255.0, 211.0 / 255.0, 146.0 / 255.0, 0.10)
+            };
+            let ptt_border = if ptt_held {
+                Color::from_rgba(255.0 / 255.0, 101.0 / 255.0, 122.0 / 255.0, 0.25)
+            } else {
+                Color::from_rgba(66.0 / 255.0, 211.0 / 255.0, 146.0 / 255.0, 0.22)
+            };
+            let ptt = mouse_area(
+                container(icon(svg_bytes!("mic"), 19, c_ink))
+                    .width(33)
+                    .height(38)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill)
+                    .style(move |_| container::Style {
+                        background: Some(ptt_bg.into()),
+                        border: Border {
+                            color: ptt_border,
+                            width: 1.0,
+                            radius: c.radius.into(),
+                        },
+                        ..Default::default()
+                    }),
+            )
+            .on_press(Ui::Ptt(true))
+            .on_release(Ui::Ptt(false));
+            buttons = buttons.push(tooltip(
+                ptt,
+                text(t.get("Hold to talk")).size(12),
+                tooltip::Position::Top,
+            ));
+        }
+        buttons = buttons.push(toolbar_button(
+            app,
+            svg_bytes!("video"),
+            "Camera",
+            Some(Ui::Capture(Source::Camera)),
+            camera_on,
+        ));
+        let screen_event = if screen_on {
+            Some(Ui::Capture(Source::Screen))
+        } else {
+            Some(Ui::OpenDialog(Dialog::ScreenPicker))
+        };
+        buttons = buttons.push(toolbar_button(
+            app,
+            svg_bytes!("screen"),
+            "Share screen",
+            screen_event,
+            screen_on,
+        ));
+        buttons = buttons.push(toolbar_button(
+            app,
+            svg_bytes!("settings"),
+            "Sound and video",
+            Some(Ui::OpenDialog(Dialog::MediaSettings)),
+            false,
+        ));
+        let leave_label = if call.group && call.direct {
+            "Leave group call"
+        } else if call.direct {
+            "End call"
+        } else {
+            "Leave voice"
+        };
+        buttons = buttons.push(toolbar_button(
+            app,
+            svg_bytes!("hangup"),
+            leave_label,
+            Some(Ui::Hangup),
+            true,
+        ));
+        if call.direct {
+            buttons = buttons.push(toolbar_button(
+                app,
+                svg_bytes!("add_friend"),
+                "Add friend to call",
+                Some(Ui::OpenDialog(Dialog::Prompt(PromptState {
+                    action: PromptAction::CallAdd,
+                    value: String::new(),
+                }))),
+                false,
+            ));
+        }
+        let pill = container(buttons)
+            .padding(5)
+            .style(move |_| container::Style {
+                background: Some(c.surface.into()),
+                border: Border::default().rounded(c.radius(14.0)),
+                ..Default::default()
+            });
+        container(pill)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::End)
+            .padding(iced::Padding {
+                top: 0.0,
+                right: 0.0,
+                bottom: 12.0,
+                left: 0.0,
+            })
+            .into()
+    } else {
+        container(Space::new(Length::Fill, Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    };
+
+    // Focus close button, visible on hover/focus like the toolbar.
+    let close_layer: Option<Element<'a, Ui>> = if stage && toolbar_visible && stage_target.is_some()
+    {
+        let (label_key, event) = if stage_screen {
+            ("Collapse screen", Ui::StageCloseScreen)
+        } else {
+            ("All participants", Ui::StageCloseCamera)
+        };
+        Some(
+            container(
+                container(tooltip(
+                    button(
+                        container(icon(svg_bytes!("grid"), 19, rgb(0x8be5ba)))
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .center_x(Length::Fill)
+                            .center_y(Length::Fill),
+                    )
+                    .width(33)
+                    .height(38)
+                    .padding(0)
+                    .on_press(event)
+                    .style(toolbar_style(c, false)),
+                    text(t.get(label_key)).size(12),
+                    tooltip::Position::Bottom,
+                ))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::End)
+                .align_y(Alignment::Start)
+                .padding(iced::Padding {
+                    top: 8.0,
+                    right: 8.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                }),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into(),
+        )
+    } else {
+        None
+    };
+
+    let mut layers = stack![container(tiles_layer)
         .width(Length::Fill)
-        .padding([12, 22])
-        .style(surface(c, c.surface, false))
+        .height(Length::Fill)
+        .padding(14)];
+    layers = layers.push(reactions_layer);
+    layers = layers.push(toolbar_layer);
+    if let Some(close) = close_layer {
+        layers = layers.push(close);
+    }
+    let stack = layers.width(Length::Fill).height(Length::Fill);
+    let panel = container(
+        mouse_area(stack)
+            .on_enter(Ui::CallPanelHover(true))
+            .on_exit(Ui::CallPanelHover(false)),
+    )
+    .width(Length::Fill)
+    .style(flat(c, c.bg));
+    if compact {
+        let height = (app.window_height * 0.43).clamp(115.0, 6000.0);
+        column![
+            container(panel).height(Length::Fixed(height)),
+            border_px(c, false),
+        ]
+        .spacing(0)
+        .width(Length::Fill)
         .into()
+    } else {
+        container(panel)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
 }
 
-fn settings_heading<'a>(app: &App, key: &'static str) -> Element<'a, Ui> {
+fn zoom_target(app: &App) -> Option<i64> {
+    let call = app.call.as_ref()?;
+    if call.phase != CallPhase::Active {
+        return None;
+    }
+    let own = app.mine().unwrap_or(0);
+    call.zoom.iter().find_map(|(user, kind)| {
+        if *kind != 1 {
+            return None;
+        }
+        let active = if *user == own {
+            call.captures.contains_key(&Source::Camera) || call.video.contains_key(&(*user, 1))
+        } else {
+            call.video.contains_key(&(*user, 1))
+        };
+        active.then_some(*user)
+    })
+}
+
+fn zoomed_camera_overlay<'a>(app: &'a App, user: i64) -> Element<'a, Ui> {
     let c = Colors::from(app);
-    let label = app.language.get(key).to_uppercase();
-    column![
-        container(Space::new(Length::Fill, Length::Fixed(1.0)))
-            .width(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(c.border.into()),
-                ..Default::default()
-            }),
+    let Some(call) = &app.call else {
+        return Space::new(0, 0).into();
+    };
+    let member = call_participants(call, app.mine().unwrap_or(0), app)
+        .into_iter()
+        .find(|member| member.user_id == user);
+    let display = member.as_ref().map_or_else(
+        || app.language.get("You").to_owned(),
+        |member| {
+            if member.display_name.is_empty() {
+                member.username.clone()
+            } else {
+                member.display_name.clone()
+            }
+        },
+    );
+    let media: Element<'a, Ui> = if let Some((_, handle)) = call.video.get(&(user, 1)) {
         container(
-            text(label)
-                .size(11)
-                .font(ui_font(Weight::Bold))
-                .color(c.muted)
-                .line_height(1.3)
+            image(handle.clone())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .content_fit(ContentFit::Cover),
         )
-        .padding(iced::Padding::default().top(16).bottom(2)),
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+    } else {
+        let speaking = member
+            .as_ref()
+            .is_some_and(|member| member.speaking || call.speaking.contains(&user));
+        let avatar = container(
+            text(member.as_ref().map_or_else(
+                || "👤".to_owned(),
+                |member| avatar_for(&member.avatar_emoji, "👤"),
+            ))
+            .size(54)
+            .color(c.text),
+        )
+        .width(108)
+        .height(108)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(c.bg_hover.into()),
+            border: Border {
+                color: if speaking {
+                    c.accent
+                } else {
+                    Color::TRANSPARENT
+                },
+                width: 2.0,
+                radius: c.radius(24.0).into(),
+            },
+            ..Default::default()
+        });
+        container(avatar)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .into()
+    };
+    let name_pill = container(
+        container(
+            text(display)
+                .size(11)
+                .color(Color::WHITE)
+                .wrapping(iced::widget::text::Wrapping::None),
+        )
+        .padding([2, 6])
+        .style(move |_| container::Style {
+            background: Some(c.bg_darker.into()),
+            border: Border::default().rounded(c.radius(12.0)),
+            ..Default::default()
+        }),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .align_x(Alignment::Start)
+    .align_y(Alignment::End)
+    .padding(iced::Padding {
+        top: 0.0,
+        right: 0.0,
+        bottom: 16.0,
+        left: 16.0,
+    });
+    let tile = container(
+        stack![
+            container(media)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(flat(c, rgb(0x000000))),
+            name_pill,
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .clip(true)
+    .style(bordered_box(c, rgb(0x000000), c.border, 16.0));
+    let overlay = container(tile)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(iced::Padding {
+            top: (app.window_height * 0.03).max(8.0),
+            right: (app.window_width * 0.03).max(8.0),
+            bottom: (app.window_height * 0.03).max(8.0),
+            left: (app.window_width * 0.03).max(8.0),
+        });
+    mouse_area(overlay).on_press(Ui::ZoomCamera(user)).into()
+}
+
+fn web_checkbox<'a>(app: &App, checked: bool, event: Option<Ui>) -> Element<'a, Ui> {
+    let c = Colors::from(app);
+    let fill = if checked {
+        mix(c.surface, c.accent, 0.78)
+    } else {
+        c.surface
+    };
+    let border = if checked { c.accent } else { c.border };
+    let mark: Element<'a, Ui> = if checked {
+        icon(svg_bytes!("check"), 12, c.ink).into()
+    } else {
+        Space::new(0, 0).into()
+    };
+    let boxed = container(mark)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill);
+    let button = button(boxed)
+        .width(18)
+        .height(18)
+        .padding(0)
+        .on_press_maybe(event)
+        .style(move |_, status| button::Style {
+            background: Some(Background::Color(match status {
+                button::Status::Hovered => mix(fill, c.accent, 0.12),
+                button::Status::Disabled => mix(fill, c.bg, 0.45),
+                _ => fill,
+            })),
+            text_color: c.ink,
+            border: Border {
+                color: border,
+                width: 1.0,
+                radius: if c.square { 0.0.into() } else { 5.0.into() },
+            },
+            shadow: Shadow::default(),
+        });
+    button.into()
+}
+
+fn settings_check_row<'a>(
+    app: &'a App,
+    label: &'static str,
+    checked: bool,
+    event: Option<Ui>,
+) -> Element<'a, Ui> {
+    let c = Colors::from(app);
+    row![
+        web_checkbox(app, checked, event),
+        text(app.language.get(label))
+            .size(12)
+            .color(c.muted)
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .width(Length::Fill)
+    .into()
+}
+
+fn settings_section<'a>(
+    app: &'a App,
+    title_key: &'static str,
+    children: Vec<Element<'a, Ui>>,
+) -> Element<'a, Ui> {
+    let c = Colors::from(app);
+    let mut items = column![text(app.language.get(title_key).to_uppercase())
+        .size(11)
+        .font(ui_font(Weight::Medium))
+        .color(c.muted)
+        .line_height(1.5)]
+    .spacing(8)
+    .width(Length::Fill);
+    for child in children {
+        items = items.push(child);
+    }
+    column![
+        border_px(c, false),
+        container(items).padding(iced::Padding {
+            top: 16.0,
+            right: 0.0,
+            bottom: 16.0,
+            left: 0.0,
+        }),
     ]
     .spacing(0)
     .width(Length::Fill)
     .into()
+}
+
+fn settings_button<'a>(
+    app: &'a App,
+    label: &'static str,
+    event: Ui,
+    primary: bool,
+) -> Element<'a, Ui> {
+    let c = Colors::from(app);
+    button(
+        container(
+            text(app.language.get(label))
+                .size(15)
+                .font(ui_font(Weight::Medium)),
+        )
+        .width(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill),
+    )
+    .height(40)
+    .padding([8, 12])
+    .width(Length::Fill)
+    .on_press(event)
+    .style(button_style(
+        c,
+        if primary {
+            ButtonKind::Primary
+        } else {
+            ButtonKind::Plain
+        },
+    ))
+    .into()
+}
+
+fn settings_input<'a>(
+    app: &'a App,
+    label: &'static str,
+    value: &str,
+    field: Field,
+) -> text_input::TextInput<'a, Ui> {
+    let c = Colors::from(app);
+    text_input(app.language.get(label), value)
+        .size(15)
+        .padding([10, 12])
+        .on_input(move |value| Ui::Field(field.clone(), value))
+        .style(move |_, status| text_input::Style {
+            background: c.bg.into(),
+            border: Border {
+                color: if matches!(status, text_input::Status::Focused) {
+                    c.accent
+                } else {
+                    c.border
+                },
+                width: 1.0,
+                radius: c.radius.into(),
+            },
+            icon: c.muted,
+            placeholder: c.muted,
+            value: c.text,
+            selection: c.soft,
+        })
+}
+
+fn settings_textarea<'a>(
+    app: &'a App,
+    placeholder_key: &'static str,
+    content: &'a iced::widget::text_editor::Content,
+    event: fn(iced::widget::text_editor::Action) -> Ui,
+    height: f32,
+) -> Element<'a, Ui> {
+    let c = Colors::from(app);
+    iced::widget::text_editor(content)
+        .placeholder(app.language.get(placeholder_key))
+        .size(15)
+        .padding([9, 11])
+        .height(Length::Fixed(height))
+        .on_action(event)
+        .style(move |_, status| iced::widget::text_editor::Style {
+            background: c.bg.into(),
+            border: Border {
+                color: if matches!(status, iced::widget::text_editor::Status::Focused) {
+                    c.accent
+                } else {
+                    c.border
+                },
+                width: 1.0,
+                radius: c.radius.into(),
+            },
+            icon: c.muted,
+            placeholder: c.muted,
+            value: c.text,
+            selection: c.soft,
+        })
+        .into()
+}
+
+fn settings_select<'a>(
+    app: &App,
+    options: Vec<Choice>,
+    selected: Option<Choice>,
+    on_select: impl Fn(Choice) -> Ui + 'a,
+) -> pick_list::PickList<'a, Choice, Vec<Choice>, Choice, Ui> {
+    let c = Colors::from(app);
+    pick_list(options, selected, on_select)
+        .padding([9, 11])
+        .text_size(15)
+        .style(move |_, status| pick_list::Style {
+            text_color: c.text,
+            placeholder_color: c.muted,
+            handle_color: c.muted,
+            background: match status {
+                pick_list::Status::Hovered | pick_list::Status::Opened => c.bg_hover.into(),
+                _ => c.bg.into(),
+            },
+            border: Border {
+                color: if matches!(
+                    status,
+                    pick_list::Status::Hovered | pick_list::Status::Opened
+                ) {
+                    c.accent
+                } else {
+                    c.border
+                },
+                width: 1.0,
+                radius: c.radius.into(),
+            },
+        })
 }
 
 fn settings(app: &App) -> Element<'_, Ui> {
@@ -3758,91 +6533,161 @@ fn settings(app: &App) -> Element<'_, Ui> {
     } else {
         "You're on Clearnet — the regular internet. Yggdrasil is for when the regular internet is unavailable; the account there is separate."
     };
+    let drawer_width = (app.window_width * 0.92).min(400.0).max(300.0);
 
-    let mut body = column![
+    let close = tooltip(
+        button(
+            container(text("×").size(22).line_height(1.0).color(c.text))
+                .width(38)
+                .height(38)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill),
+        )
+        .width(38)
+        .height(38)
+        .padding(0)
+        .on_press(Ui::Panel(Panel::Chat))
+        .style(move |_, status| button::Style {
+            background: Some(Background::Color(if status == button::Status::Hovered {
+                c.bg_hover
+            } else {
+                c.surface
+            })),
+            text_color: c.text,
+            border: Border {
+                color: if status == button::Status::Hovered {
+                    c.accent
+                } else {
+                    c.border
+                },
+                width: 1.0,
+                radius: c.radius(12.0).into(),
+            },
+            shadow: Shadow::default(),
+        }),
+        text(t.get("Close")).size(12),
+        tooltip::Position::Bottom,
+    );
+    let header = container(
         row![
-            text(t.get("Settings")).size(16).font(ui_font(Weight::Bold)),
+            text(t.get("Settings"))
+                .size(16)
+                .font(ui_font(Weight::Medium)),
             horizontal_space(),
-            glyph_button(
-                app,
-                "×",
-                "Close",
-                Some(Ui::Panel(Panel::Chat)),
-                34,
-                ButtonKind::Plain
-            )
+            close,
         ]
-        .align_y(Alignment::Center),
-    ]
-    .spacing(14)
+        .align_y(Alignment::Center)
+        .width(Length::Fill),
+    )
+    .padding(iced::Padding::default().bottom(14))
     .width(Length::Fill);
 
+    let mut sections = column![header].spacing(0).width(Length::Fill);
+
     // ── Profile ─────────────────────────────────────────────
-    body = body.push(settings_heading(app, "Profile"));
+    let mut profile_children: Vec<Element<'_, Ui>> = Vec::new();
     if let Some(profile) = profile {
-        body = body.push(
+        profile_children.push(
             row![
-                button(
-                    row![
-                        text(avatar(&profile.avatar_emoji)).size(18),
-                        text(if profile.display_name.is_empty() {
-                            profile.username.clone()
-                        } else {
-                            profile.display_name.clone()
-                        })
-                        .size(15),
-                        text(format!("#{}", profile.account_no))
-                            .size(12)
-                            .color(c.muted),
-                    ]
-                    .spacing(7)
-                    .align_y(Alignment::Center),
-                )
-                .padding([5, 7])
-                .on_press(Ui::Profile(profile.id, ProfileAnchor::Settings))
-                .style(button_style(c, ButtonKind::Plain)),
+                text(avatar(&profile.avatar_emoji)).size(15).color(c.text),
+                text(if profile.display_name.is_empty() {
+                    profile.username.clone()
+                } else {
+                    profile.display_name.clone()
+                })
+                .size(15)
+                .font(ui_font(Weight::Medium))
+                .color(c.text),
+                text(if profile.account_no > 0 {
+                    format!("#{}", profile.account_no)
+                } else {
+                    format!("#{}", profile.id)
+                })
+                .size(12)
+                .color(c.muted),
             ]
-            .spacing(8),
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .width(Length::Fill)
+            .into(),
         );
     }
     let bio_count = app.bio.chars().count();
-    body = body
-        .push(
-            row![
-                label(app, "About me"),
-                horizontal_space(),
-                text(format!("{bio_count} / 100"))
-                    .size(11)
-                    .color(if bio_count > 100 {
-                        rgb(DANGER_TEXT)
-                    } else {
-                        c.muted
-                    }),
-            ]
-            .width(Length::Fill),
-        )
-        .push(input(
-            app,
-            "A few words about yourself. Links are prohibited.",
-            &app.bio,
-            Field::Bio,
-        ));
+    profile_children.push(
+        row![
+            text(t.get("About me")).size(12).color(c.muted),
+            horizontal_space(),
+            text(format!("{bio_count} / 100"))
+                .size(12)
+                .color(if bio_count > 100 { c.danger } else { c.muted }),
+        ]
+        .width(Length::Fill)
+        .into(),
+    );
+    profile_children.push(settings_textarea(
+        app,
+        "A few words about yourself. Links are prohibited.",
+        &app.bio_editor,
+        Ui::BioEditorAction,
+        82.0,
+    ));
     if let Some(profile) = profile {
-        if profile.badge_url.starts_with("https://") || profile.badge_url.starts_with("http://") {
-            body = body
-                .push(label(app, "Artist link"))
-                .push(text(profile.badge_url.clone()).size(11).color(c.muted));
+        if !profile.badge_url.is_empty() {
+            let link_btn = button(
+                container(
+                    text(profile.badge_url.clone())
+                        .size(13)
+                        .color(c.accent)
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                )
+                .width(Length::Fill),
+            )
+            .padding(0)
+            .width(Length::Fill)
+            .on_press_maybe(
+                crate::state::external_link(&profile.badge_url)
+                    .then(|| Ui::Link(profile.badge_url.clone())),
+            )
+            .style(move |_, _| button::Style {
+                background: None,
+                text_color: c.accent,
+                border: Border::default(),
+                shadow: Shadow::default(),
+                ..button::Style::default()
+            });
+            profile_children.push(
+                column![text(t.get("Artist link")).size(12).color(c.muted), link_btn,]
+                    .spacing(4)
+                    .width(Length::Fill)
+                    .into(),
+            );
         }
     }
-    body = body
-        .push(action(
-            app,
-            "Save",
-            Ui::Run(Action::UpdateBio(app.bio.trim().to_owned())),
-            ButtonKind::Primary,
-        ))
-        .push(settings_heading(app, "Privacy"))
-        .push(label(app, "Presence status"));
+    profile_children.push(settings_button(
+        app,
+        "Save",
+        Ui::Run(Action::UpdateBio(app.bio.trim().to_owned())),
+        true,
+    ));
+    let status_text = if app.status.is_empty() {
+        String::new()
+    } else {
+        app.status.clone()
+    };
+    profile_children.push(
+        container(
+            text(status_text)
+                .size(12)
+                .color(c.muted)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+        )
+        .width(Length::Fill)
+        .height(Length::Shrink)
+        .into(),
+    );
+    sections = sections.push(settings_section(app, "Profile", profile_children));
+
+    // ── Privacy ─────────────────────────────────────────────
     let own = app.own_raw_status();
     let presence_options = vec![
         Choice::new(t.get("Online"), "online"),
@@ -3852,24 +6697,8 @@ fn settings(app: &App) -> Element<'_, Ui> {
     let presence_selected = presence_options
         .iter()
         .find(|choice| choice.value == own)
-        .cloned();
-    body = body
-        .push(
-            select_choice(app, presence_options.clone(), presence_selected, |choice| {
-                Ui::Run(Action::SetPresence(match choice.value.as_str() {
-                    "dnd" => "dnd",
-                    "invisible" => "invisible",
-                    _ => "online",
-                }))
-            })
-            .width(Length::Fill),
-        )
-        .push(
-            text(t.get("Invisible — others see you offline"))
-                .size(11)
-                .color(c.muted),
-        )
-        .push(label(app, "Who can message me"));
+        .cloned()
+        .or_else(|| presence_options.first().cloned());
     let dm_options = vec![
         Choice::new(t.get("Everyone"), "all"),
         Choice::new(t.get("Friends only"), "friends"),
@@ -3884,137 +6713,143 @@ fn settings(app: &App) -> Element<'_, Ui> {
                     "all"
                 }
         })
-        .cloned();
-    body = body.push(
-        select_choice(app, dm_options, dm_selected, |choice| {
-            Ui::Run(Action::UpdateDmPolicy(if choice.value == "friends" {
-                "friends".into()
-            } else {
-                "all".into()
-            }))
-        })
-        .width(Length::Fill),
-    );
+        .cloned()
+        .or_else(|| dm_options.first().cloned());
+    sections = sections.push(settings_section(
+        app,
+        "Privacy",
+        vec![
+            text(t.get("Presence status"))
+                .size(12)
+                .color(c.muted)
+                .into(),
+            settings_select(app, presence_options, presence_selected, |choice| {
+                Ui::Run(Action::SetPresence(match choice.value.as_str() {
+                    "dnd" => "dnd",
+                    "invisible" => "invisible",
+                    _ => "online",
+                }))
+            })
+            .width(Length::Fill)
+            .into(),
+            text(t.get("Who can message me"))
+                .size(12)
+                .color(c.muted)
+                .into(),
+            settings_select(app, dm_options, dm_selected, |choice| {
+                Ui::DmPolicyChoice(choice.value)
+            })
+            .width(Length::Fill)
+            .into(),
+        ],
+    ));
 
     // ── Notifications ───────────────────────────────────────
-    body = body
-        .push(settings_heading(app, "Notifications"))
-        .push(action(
+    sections = sections.push(settings_section(
+        app,
+        "Notifications",
+        vec![settings_button(
             app,
             "Allow notifications",
-            Ui::Mute(false),
-            ButtonKind::Plain,
-        ));
+            Ui::AllowNotifications,
+            false,
+        )],
+    ));
 
     // ── Voice messages ──────────────────────────────────────
-    body = body
-        .push(settings_heading(app, "Voice messages"))
-        .push(check(
+    sections = sections.push(settings_section(
+        app,
+        "Voice messages",
+        vec![settings_check_row(
             app,
             "Autoplay the next voice message",
             app.settings.autoplay,
-            Ui::Autoplay,
-        ));
+            Some(Ui::Autoplay(!app.settings.autoplay)),
+        )],
+    ));
 
-    // ── Theme ───────────────────────────────────────────────
-    body = body.push(settings_heading(app, "Interface theme"));
-    let mut choices = row![].spacing(10).align_y(Alignment::Center);
+    // ── Interface theme ─────────────────────────────────────
+    let mut swatches = row![].spacing(10).align_y(Alignment::Center);
     for (index, title, color) in [
         (0u8, "OLED", 0xd6d6d6u32),
         (1, "Steam 2004", 0x6fae88),
         (2, "Ice", 0x8fb9db),
     ] {
         let selected = app.settings.theme == index;
-        let swatch = stack![
-            container(Space::new(Length::Fixed(34.0), Length::Fixed(34.0))).style(move |_| {
-                container::Style {
-                    background: Some(rgb(color).into()),
-                    border: Border {
-                        color: if selected {
-                            rgb(0xd6d6d6)
-                        } else {
-                            Color::TRANSPARENT
-                        },
-                        width: if selected { 2.0 } else { 0.0 },
-                        radius: if c.radius == 0.0 {
-                            0.0.into()
-                        } else {
-                            10.0.into()
-                        },
+        let swatch = button(Space::new(Length::Fill, Length::Fill))
+            .width(34)
+            .height(34)
+            .padding(0)
+            .on_press(Ui::Theme(index))
+            .style(move |_, status| button::Style {
+                background: Some(Background::Color(match status {
+                    button::Status::Hovered => mix(rgb(color), Color::WHITE, 0.08),
+                    _ => rgb(color),
+                })),
+                text_color: c.text,
+                border: Border {
+                    color: if selected {
+                        rgb(0xd6d6d6)
+                    } else {
+                        Color::TRANSPARENT
                     },
-                    ..Default::default()
-                }
-            },),
-            if selected {
-                container(icon(svg_bytes!("check"), 16, rgb(0x171414)))
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill)
-            } else {
-                container(Space::new(0, 0))
-            },
-        ];
-        let swatch_button =
-            button(swatch)
-                .padding(0)
-                .on_press(Ui::Theme(index))
-                .style(move |_, _| button::Style {
-                    background: Some(Background::Color(Color::TRANSPARENT)),
-                    text_color: c.text,
-                    border: Border {
-                        color: Color::TRANSPARENT,
-                        width: 0.0,
-                        radius: c.radius.into(),
-                    },
-                    shadow: Shadow::default(),
-                });
-        choices = choices.push(tooltip(
-            swatch_button,
+                    width: 2.0,
+                    radius: if c.square { 0.0.into() } else { 10.0.into() },
+                },
+                shadow: Shadow::default(),
+            });
+        swatches = swatches.push(tooltip(
+            swatch,
             text(t.get(title)).size(12),
             tooltip::Position::Top,
         ));
     }
-    body = body
-        .push(choices)
-        .push(
+    sections = sections.push(settings_section(
+        app,
+        "Interface theme",
+        vec![
+            container(swatches)
+                .padding(iced::Padding::default().top(2))
+                .into(),
             text(
                 t.get("Background and accent change together — there is no separate color picker."),
             )
-            .size(9)
-            .color(c.muted),
-        )
-        .push(check(
-            app,
-            "Square buttons",
-            app.settings.square,
-            Ui::Square,
-        ));
+            .size(12)
+            .line_height(1.5)
+            .color(c.muted)
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+            .into(),
+            settings_check_row(
+                app,
+                "Square buttons",
+                app.settings.square,
+                Some(Ui::Square(!app.settings.square)),
+            ),
+        ],
+    ));
 
     // ── Nickname ────────────────────────────────────────────
-    body = body
-        .push(settings_heading(app, "Nickname"))
-        .push(
+    sections = sections.push(settings_section(
+        app,
+        "Nickname",
+        vec![
             text(t.get("Login stays the same — only the display name changes. Once per hour."))
-                .size(10)
-                .color(c.muted),
-        )
-        .push(label(app, "Display name"))
-        .push(
-            row![
-                input(app, "2–32 characters", &app.nickname, Field::Nickname)
-                    .on_submit(Ui::Run(Action::Nickname)),
-                action(
-                    app,
-                    "Save nickname",
-                    Ui::Run(Action::Nickname),
-                    ButtonKind::Plain
-                )
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        );
+                .size(12)
+                .line_height(1.5)
+                .color(c.muted)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                .into(),
+            text(t.get("Display name")).size(12).color(c.muted).into(),
+            settings_input(app, "2–32 characters", &app.nickname, Field::Nickname)
+                .on_submit(Ui::Run(Action::Nickname))
+                .width(Length::Fill)
+                .into(),
+            settings_button(app, "Save nick", Ui::Run(Action::Nickname), false),
+        ],
+    ));
 
     // ── Badge ───────────────────────────────────────────────
-    body = body.push(settings_heading(app, "Badge"));
+    let mut badge_children: Vec<Element<'_, Ui>> = Vec::new();
     if let Some(profile) = profile {
         let badge_state = if profile
             .badge
@@ -4031,22 +6866,28 @@ fn settings(app: &App) -> Element<'_, Ui> {
         } else {
             "No badge"
         };
-        body = body.push(text(t.get(badge_state)).size(12).color(c.muted));
+        badge_children.push(
+            text(t.get(badge_state))
+                .size(12)
+                .line_height(1.5)
+                .color(c.muted)
+                .into(),
+        );
     }
-    body = body.push(action(
+    badge_children.push(settings_button(
         app,
         "Request a badge",
         Ui::OpenDialog(Dialog::Prompt(PromptState {
             action: PromptAction::BadgeArtistUrl,
             value: String::new(),
         })),
-        ButtonKind::Plain,
+        false,
     ));
+    sections = sections.push(settings_section(app, "Badge", badge_children));
 
     // ── Language ────────────────────────────────────────────
-    body = body.push(settings_heading(app, "Interface language"));
     let language_options = vec![
-        Choice::new(t.get("System"), ""),
+        Choice::new(format!("{} (auto)", t.get("System")), ""),
         Choice::new("English", "en"),
         Choice::new("Русский", "ru"),
         Choice::new("中文", "zh"),
@@ -4057,10 +6898,15 @@ fn settings(app: &App) -> Element<'_, Ui> {
         .find(|choice| choice.value == app.settings.language)
         .cloned()
         .or_else(|| language_options.first().cloned());
-    body = body
-        .push(label(app, "Interface language"))
-        .push(
-            select_choice(app, language_options, language_selected, |choice| {
+    sections = sections.push(settings_section(
+        app,
+        "Language",
+        vec![
+            text(t.get("Interface language"))
+                .size(12)
+                .color(c.muted)
+                .into(),
+            settings_select(app, language_options, language_selected, |choice| {
                 let code: &'static str = match choice.value.as_str() {
                     "en" => "en",
                     "ru" => "ru",
@@ -4070,118 +6916,169 @@ fn settings(app: &App) -> Element<'_, Ui> {
                 };
                 Ui::Language(code)
             })
-            .width(Length::Fill),
-        )
-        .push(
+            .width(Length::Fill)
+            .into(),
             text(t.get("Applied immediately, without reloading."))
-                .size(11)
-                .color(c.muted),
-        );
+                .size(12)
+                .line_height(1.5)
+                .color(c.muted)
+                .into(),
+        ],
+    ));
 
     // ── Administration (admins only) ────────────────────────
     if admin && app.admin_loaded {
-        body = body
-            .push(settings_heading(app, "Administration"))
-            .push(input(
-                app,
+        let mut admin_children: Vec<Element<'_, Ui>> = Vec::new();
+        for (label, value, field) in [
+            (
                 "Message character limit",
                 &app.adm_message_limit,
                 Field::AdmMessageLimit,
-            ))
-            .push(input(
-                app,
+            ),
+            (
                 "Messages in chat before cleanup (0 = off)",
                 &app.adm_history_limit,
                 Field::AdmHistoryLimit,
-            ))
-            .push(input(
-                app,
+            ),
+            (
                 "Text channels per server",
                 &app.adm_text_channels,
                 Field::AdmTextChannels,
-            ))
-            .push(input(
-                app,
+            ),
+            (
                 "Voice channels per server",
                 &app.adm_voice_channels,
                 Field::AdmVoiceChannels,
-            ))
-            .push(input(
-                app,
+            ),
+            (
                 "People in a voice channel",
                 &app.adm_voice_limit,
                 Field::AdmVoiceLimit,
-            ))
-            .push(input(
-                app,
+            ),
+            (
                 "People in a group call",
                 &app.adm_group_limit,
                 Field::AdmGroupLimit,
-            ))
-            .push(input(
-                app,
+            ),
+            (
                 "Voice messages per dialog (0 = off)",
                 &app.adm_voice_msg_limit,
                 Field::AdmVoiceMsgLimit,
-            ))
-            .push(check(
-                app,
-                "Auto-cleanup every week",
-                app.adm_weekly,
-                Ui::AdminWeekly,
-            ))
-            .push(check(
-                app,
-                "Auto-update server from GitHub",
-                app.adm_auto_update,
-                Ui::AdminAutoUpdate,
-            ))
-            .push(check(
-                app,
-                "WebRTC for calls (experimental)",
-                app.adm_webrtc,
-                Ui::AdminWebrtc,
-            ))
-            .push(
-                text(t.get("Clients without WebRTC automatically stay on the websocket relay. Android currently always uses the websocket relay."))
-                    .size(10)
+            ),
+        ] {
+            let label_text: &'static str = t.get(label);
+            let value: &str = value.as_str();
+            let input: text_input::TextInput<'_, Ui> = text_input("", value)
+                .size(15)
+                .padding([10, 12])
+                .on_input(move |value| Ui::Field(field.clone(), value))
+                .style(move |_, status| text_input::Style {
+                    background: c.bg.into(),
+                    border: Border {
+                        color: if matches!(status, text_input::Status::Focused) {
+                            c.accent
+                        } else {
+                            c.border
+                        },
+                        width: 1.0,
+                        radius: c.radius.into(),
+                    },
+                    icon: c.muted,
+                    placeholder: c.muted,
+                    value: c.text,
+                    selection: c.soft,
+                });
+            let input_el: Element<'_, Ui> = input.into();
+            admin_children.push(
+                column![text(label_text).size(12).color(c.muted), input_el,]
+                    .spacing(6)
+                    .width(Length::Fill)
+                    .into(),
+            );
+        }
+        admin_children.push(settings_check_row(
+            app,
+            "Auto-cleanup every week",
+            app.adm_weekly,
+            Some(Ui::AdminWeekly(!app.adm_weekly)),
+        ));
+        admin_children.push(settings_check_row(
+            app,
+            "Auto-update server from GitHub",
+            app.adm_auto_update,
+            Some(Ui::AdminAutoUpdate(!app.adm_auto_update)),
+        ));
+        admin_children.push(settings_check_row(
+            app,
+            "WebRTC for calls (experimental)",
+            app.adm_webrtc,
+            Some(Ui::AdminWebrtc(!app.adm_webrtc)),
+        ));
+        admin_children.push(
+            text(t.get("Clients without WebRTC automatically stay on the websocket relay. Android currently always uses the websocket relay."))
+                .size(12)
+                .line_height(1.5)
+                .color(c.muted)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                .into(),
+        );
+        admin_children.push(settings_button(app, "Save limits", Ui::SaveAdmin, true));
+        let clear = button(
+            container(
+                text(t.get("Clear all messages now"))
+                    .size(15)
+                    .font(ui_font(Weight::Medium)),
+            )
+            .width(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+        )
+        .height(40)
+        .padding([8, 12])
+        .width(Length::Fill)
+        .on_press(Ui::Confirm(Action::AdminCleanup))
+        .style(move |_, status| button::Style {
+            background: Some(Background::Color(if status == button::Status::Hovered {
+                mix(c.surface, c.danger, 0.14)
+            } else {
+                c.surface
+            })),
+            text_color: c.danger,
+            border: Border {
+                color: c.danger,
+                width: 1.0,
+                radius: c.radius.into(),
+            },
+            shadow: Shadow::default(),
+        });
+        admin_children.push(
+            container(clear)
+                .padding(iced::Padding::default().top(0))
+                .into(),
+        );
+        admin_children.push(settings_button(
+            app,
+            "Check GitHub updates now",
+            Ui::CheckUpdate,
+            false,
+        ));
+        admin_children.push(settings_button(
+            app,
+            "Install GitHub updates",
+            Ui::Confirm(Action::InstallUpdate),
+            true,
+        ));
+        admin_children.push(
+            container(
+                text(app.admin_status.clone())
+                    .size(12)
                     .color(c.muted)
                     .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
             )
-            .push(
-                row![
-                    action(app, "Save limits", Ui::SaveAdmin, ButtonKind::Primary),
-                    action(
-                        app,
-                        "Clear all messages now",
-                        Ui::Confirm(Action::AdminCleanup),
-                        ButtonKind::Danger
-                    ),
-                ]
-                .spacing(8)
-                .wrap(),
-            )
-            .push(
-                row![
-                    action(
-                        app,
-                        "Check GitHub updates now",
-                        Ui::CheckUpdate,
-                        ButtonKind::Plain
-                    ),
-                    action(
-                        app,
-                        "Install GitHub updates",
-                        Ui::Confirm(Action::InstallUpdate),
-                        ButtonKind::Primary
-                    ),
-                ]
-                .spacing(8)
-                .wrap(),
-            );
-        if !app.admin_status.is_empty() {
-            body = body.push(text(app.admin_status.clone()).size(12).color(c.accent));
-        }
+            .width(Length::Fill)
+            .height(Length::Fixed(16.0))
+            .into(),
+        );
         if let Some(check) = &app.check {
             for (name, installed, latest, update) in [
                 (
@@ -4203,7 +7100,7 @@ fn settings(app: &App) -> Element<'_, Ui> {
                     check.apk_update,
                 ),
             ] {
-                body = body.push(
+                admin_children.push(
                     text(format!(
                         "{} · {}: {} · {}: {} · {}",
                         t.get(name),
@@ -4217,83 +7114,159 @@ fn settings(app: &App) -> Element<'_, Ui> {
                             "No update available"
                         })
                     ))
-                    .size(12),
+                    .size(12)
+                    .color(c.muted)
+                    .into(),
                 );
             }
-            body = body.push(label(
-                app,
-                if check.github_token_configured {
+            admin_children.push(
+                text(t.get(if check.github_token_configured {
                     "GitHub token configured"
                 } else {
                     "GitHub token not configured"
-                },
-            ));
+                }))
+                .size(12)
+                .color(c.muted)
+                .into(),
+            );
         }
+        sections = sections.push(settings_section(app, "Administration", admin_children));
     }
     if admin && !app.admin_loaded {
-        body = body
-            .push(settings_heading(app, "Administration"))
-            .push(label(app, "Loading…"));
+        sections = sections.push(settings_section(
+            app,
+            "Administration",
+            vec![text(t.get("Loading…")).size(12).color(c.muted).into()],
+        ));
     }
 
     // ── Sound and video ─────────────────────────────────────
-    body = body
-        .push(settings_heading(app, "Sound and video"))
-        .push(action(
+    sections = sections.push(settings_section(
+        app,
+        "Sound and video",
+        vec![settings_button(
             app,
-            "Devices, noise suppression, push-to-talk",
+            "Devices, noise reduction, push-to-talk",
             Ui::OpenDialog(Dialog::MediaSettings),
-            ButtonKind::Plain,
-        ));
+            false,
+        )],
+    ));
 
-    // ── Connection (native convenience, compact drawer section) ──
-    body = body
-        .push(settings_heading(app, "Connection"))
-        .push(
+    // Native connection switcher stays available as a compact footer below
+    // the website-parity sections (v0.4.2 server picker requirement).
+    let connection_footer = container(
+        column![
             text(app.language.current_connection(
                 t.get(network_name(app.settings.network)),
                 instance.as_deref(),
             ))
-            .size(14),
-        )
-        .push(
+            .size(11)
+            .color(c.muted),
             text(t.get(explanation))
                 .size(11)
                 .color(c.muted)
                 .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-        )
-        .push(
             row![
-                label_action(
+                link_button(
                     app,
                     app.language.switch_to(t.get(network_name(other))),
                     Ui::SwitchNetwork,
-                    ButtonKind::Plain
                 ),
-                action(app, "Switch instance", Ui::Panel(Panel::Instances), ButtonKind::Plain),
+                link_button(
+                    app,
+                    t.get("Switch instance").to_owned(),
+                    Ui::Panel(Panel::Instances)
+                ),
             ]
-            .spacing(8)
+            .spacing(6)
             .wrap(),
-        )
-        .push(
-            text(t.get("You can switch servers anytime with this button. An active call will end on switch."))
-                .size(10)
-                .color(c.muted),
-        );
+        ]
+        .spacing(4)
+        .width(Length::Fill),
+    )
+    .padding(iced::Padding {
+        top: 12.0,
+        right: 0.0,
+        bottom: 12.0,
+        left: 0.0,
+    })
+    .width(Length::Fill);
+    sections = sections.push(connection_footer);
 
-    container(clean_scrollable(container(body).padding(18)).height(Length::Fill))
-        .width(400)
-        .height(Length::Fill)
+    let drawer = container(
+        clean_scrollable(container(sections).padding(18).width(Length::Fill))
+            .height(Length::Fill)
+            .width(Length::Fill),
+    )
+    .width(drawer_width)
+    .height(Length::Fill)
+    .style(flat(c, c.bg));
+    row![border_px(c, true), drawer].height(Length::Fill).into()
+}
+
+fn console_row<'a>(app: &App, content: Element<'a, Ui>) -> Element<'a, Ui> {
+    let c = Colors::from(app);
+    container(content)
+        .padding([8, 10])
+        .width(Length::Fill)
         .style(move |_| container::Style {
-            background: Some(c.bg_dark.into()),
+            background: Some(Color::from_rgba(1.0, 1.0, 1.0, 0.02).into()),
             border: Border {
                 color: c.border,
                 width: 1.0,
-                radius: 0.0.into(),
+                radius: c.radius(14.0).into(),
             },
             ..Default::default()
         })
         .into()
+}
+
+fn console_status_line<'a>(app: &'a App, message: &'a str, error: bool) -> Element<'a, Ui> {
+    let c = Colors::from(app);
+    text(message)
+        .size(12)
+        .color(if error { c.danger } else { c.muted })
+        .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+        .into()
+}
+
+fn console_member_tag<'a>(app: &App, label: String) -> Element<'a, Ui> {
+    let c = Colors::from(app);
+    container(text(label).size(11).color(c.muted))
+        .padding([1, 6])
+        .style(move |_| container::Style {
+            border: Border {
+                color: c.border,
+                width: 1.0,
+                radius: c.radius(0.0).into(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+fn form_field<'a>(
+    app: &'a App,
+    label_text: &'static str,
+    field: Element<'a, Ui>,
+) -> Element<'a, Ui> {
+    let c = Colors::from(app);
+    column![
+        text(app.language.get(label_text)).size(12).color(c.muted),
+        field,
+    ]
+    .spacing(6)
+    .width(Length::Fill)
+    .into()
+}
+
+fn secondary_natural<'a>(app: &'a App, label: String, event: Ui) -> button::Button<'a, Ui> {
+    let c = Colors::from(app);
+    button(text(label).size(13).font(ui_font(Weight::Medium)))
+        .height(40)
+        .padding([8, 12])
+        .on_press(event)
+        .style(button_style(c, ButtonKind::Plain))
 }
 
 fn confirm_labels(event: &Action) -> (&'static str, &'static str) {
@@ -4318,8 +7291,8 @@ fn confirm_labels(event: &Action) -> (&'static str, &'static str) {
             "Delete",
         ),
         Action::OpenLink(_) => ("Open this link in your browser?", "Open"),
-        Action::AdminDeleteUser(_) => ("Delete this account?", "Delete account"),
-        Action::RemoveBadge(_, _) => ("Remove this badge from the user?", "Remove"),
+        Action::AdminDeleteUser(_, _) => ("Delete this account?", "Delete account"),
+        Action::RemoveBadge(_, _, _) => ("Remove this badge from the user?", "Remove"),
         Action::DeleteRole(_, _) => (
             "Delete this role? Members with this role will stay on the server without it.",
             "Delete",
@@ -4347,12 +7320,31 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
     let is_admin = profile.is_some_and(|profile| profile.is_admin);
     let inner: Element<'a, Ui> = match dialog {
         Dialog::Attach => column![
-            text(app.language.get("Attachments are not end-to-end encrypted. The file will be uploaded to GoFile.")).size(16),
-            row![
-                action(app, "Choose file and upload", Ui::Upload, ButtonKind::Primary),
-                action(app, "Cancel", Ui::Close, ButtonKind::Plain)
-            ].spacing(10).wrap(),
-        ].spacing(14).into(),
+            text(t.get("Public file sharing"))
+                .size(16)
+                .font(ui_font(Weight::Medium)),
+            container(
+                text(t.get("File will be uploaded to public external file host. It will not be encrypted with Belka end-to-end encryption and may be accessible to anyone with link. Belka does not store files itself: due to server infrastructure limits there is no own encrypted file storage yet. Do not send confidential files."))
+                    .size(15)
+                    .line_height(1.5)
+                    .color(c.text)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+            )
+            .padding(iced::Padding::default().top(14)),
+            container(
+                row![
+                    action(app, "Cancel", Ui::Close, ButtonKind::Plain),
+                    action(app, "Continue", Ui::Upload, ButtonKind::Primary),
+                ]
+                .spacing(14),
+            )
+            .width(Length::Fill)
+            .align_x(Alignment::End)
+            .padding(iced::Padding::default().top(22)),
+        ]
+        .spacing(0)
+        .width(Length::Fill)
+        .into(),
         Dialog::RecordVoice => column![
             text(app.language.get("Voice recordings are not end-to-end encrypted. Recording sends automatically after 30 seconds.")).size(16),
             row![action(app, "Start recording", Ui::StartRecording, ButtonKind::Primary),
@@ -4365,16 +7357,116 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
                 action(app, "Cancel", Ui::Close, ButtonKind::Plain)].spacing(10),
         ].spacing(14).into(),
         Dialog::Totp { enabled, secret } => {
+            let instructions = if *enabled {
+                "To disable, enter your password and a new code from the app."
+            } else if secret.is_some() {
+                "Add the key to your authenticator: TOTP, 6 digits, 30 seconds. Then enter the code."
+            } else {
+                "An authenticator app will create one-time codes for signing in. Save the key: without it access cannot be restored."
+            };
+            let password_input: text_input::TextInput<'_, Ui> = text_input("", &*app.password)
+                .secure(true)
+                .size(15)
+                .padding([8, 8])
+                .on_input(|value| Ui::Field(Field::Password, value))
+                .style(move |_, status| text_input::Style {
+                    background: c.bg.into(),
+                    border: Border {
+                        color: if matches!(status, text_input::Status::Focused) {
+                            c.accent
+                        } else {
+                            c.border
+                        },
+                        width: 1.0,
+                        radius: c.radius.into(),
+                    },
+                    icon: c.muted,
+                    placeholder: c.muted,
+                    value: c.text,
+                    selection: c.soft,
+                });
             let mut fields = column![
-                text(app.language.get("Two-factor authentication")).size(20),
-                input(app, "Password", &app.password, Field::Password).secure(true),
-            ].spacing(12);
+                text(t.get("Two-factor authentication"))
+                    .size(16)
+                    .font(ui_font(Weight::Medium)),
+                container(text(t.get(instructions)).size(15).color(c.text))
+                    .padding(iced::Padding::default().top(12)),
+            ]
+            .spacing(0)
+            .width(Length::Fill);
             if let Some(secret) = secret {
-                fields = fields.push(label(app, "Enter this setup key in your authenticator app.")).push(text(secret.as_str()).size(18));
+                fields = fields.push(
+                    container(
+                        text(secret.as_str())
+                            .size(15)
+                            .color(c.accent)
+                            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                    )
+                    .padding(iced::Padding::default().top(12))
+                    .width(Length::Fill),
+                );
             }
+            fields = fields.push(
+                container(
+                    column![
+                        text(t.get("Password")).size(15).color(c.text),
+                        container(password_input).padding(iced::Padding::default().top(4)),
+                    ]
+                    .spacing(0)
+                    .width(Length::Fill),
+                )
+                .padding(iced::Padding::default().top(12))
+                .width(Length::Fill),
+            );
             if *enabled || secret.is_some() {
-                fields = fields.push(input(app, "Two-factor code", &app.totp, Field::Totp).secure(true));
+                let code_input: text_input::TextInput<'_, Ui> = text_input("", &*app.totp)
+                    .size(15)
+                    .padding([8, 8])
+                    .on_input(|value| Ui::Field(Field::Totp, value))
+                    .on_submit(Ui::ConfigureTotp(if *enabled {
+                        TotpAction::Disable
+                    } else {
+                        TotpAction::Enable
+                    }))
+                    .style(move |_, status| text_input::Style {
+                        background: c.bg.into(),
+                        border: Border {
+                            color: if matches!(status, text_input::Status::Focused) {
+                                c.accent
+                            } else {
+                                c.border
+                            },
+                            width: 1.0,
+                            radius: c.radius.into(),
+                        },
+                        icon: c.muted,
+                        placeholder: c.muted,
+                        value: c.text,
+                        selection: c.soft,
+                    });
+                fields = fields.push(
+                    container(
+                        column![
+                            text(t.get("Code from app")).size(15).color(c.text),
+                            container(code_input).padding(iced::Padding::default().top(4)),
+                        ]
+                        .spacing(0)
+                        .width(Length::Fill),
+                    )
+                    .padding(iced::Padding::default().top(12))
+                    .width(Length::Fill),
+                );
             }
+            fields = fields.push(
+                container(
+                    text(app.totp_status.clone())
+                        .size(13)
+                        .color(rgb(0xff8291))
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                )
+                .padding(iced::Padding::default().top(8))
+                .width(Length::Fill),
+            );
             let (label, action_type) = if *enabled {
                 ("Disable two-factor authentication", TotpAction::Disable)
             } else if secret.is_some() {
@@ -4382,11 +7474,42 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
             } else {
                 ("Show setup key", TotpAction::Prepare)
             };
-            let submit = button(text(app.language.get(label)).size(13)).padding([9, 12])
-                .on_press_maybe((!app.totp_busy && !app.password.is_empty()).then_some(Ui::ConfigureTotp(action_type)))
-                .style(button_style(c, if *enabled { ButtonKind::Danger } else { ButtonKind::Primary }));
-            fields.push(row![submit, action(app, "Close", Ui::Close, ButtonKind::Plain)].spacing(8).wrap())
-                .into()
+            let code_ok = !(*enabled || secret.is_some())
+                || (app.totp.len() == 6 && app.totp.bytes().all(|b| b.is_ascii_digit()));
+            let can_submit = !app.totp_busy && !app.password.is_empty() && code_ok;
+            let submit = button(
+                container(
+                    text(t.get(label))
+                        .size(15)
+                        .font(ui_font(Weight::Medium)),
+                )
+                .center_x(Length::Fill)
+                .center_y(Length::Fill),
+            )
+            .height(40)
+            .padding([8, 12])
+            .on_press_maybe(can_submit.then_some(Ui::ConfigureTotp(action_type)))
+            .style(button_style(c, ButtonKind::Primary));
+            let close = button(
+                container(text(t.get("Close")).size(15).font(ui_font(Weight::Medium)))
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill),
+            )
+            .height(40)
+            .padding([8, 12])
+            .on_press(Ui::Close)
+            .style(button_style(c, ButtonKind::Plain));
+            fields = fields.push(
+                container(row![submit, close].spacing(14).wrap())
+                    .padding(iced::Padding {
+                        top: 14.0,
+                        right: 0.0,
+                        bottom: 0.0,
+                        left: 0.0,
+                    })
+                    .width(Length::Fill),
+            );
+            fields.into()
         }
         Dialog::DeleteAccount => {
             let totp_enabled = profile.is_some_and(|p| p.totp_enabled);
@@ -4414,206 +7537,501 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
             fields.into()
         }
         Dialog::PatchNotes => {
-            let mut notes = column![text(t.get("What's new")).size(20)].spacing(10);
-            if app.patch_notes.is_empty() {
-                notes = notes.push(text(t.get("No patch notes yet")).size(13).color(c.muted));
-            }
-            for note in &app.patch_notes {
-                let heading = if note.title.is_empty() {
-                    note.version.clone()
-                } else if note.version.is_empty() {
-                    note.title.clone()
-                } else {
-                    format!("{} — {}", note.version, note.title)
-                };
-                notes = notes
-                    .push(text(heading).size(15))
-                    .push(
+            let mut body = column![].spacing(0).width(Length::Fill);
+            body = body.push(text(t.get("What's new")).size(19).font(ui_font(Weight::Medium)));
+            let patch_list: Element<'a, Ui> = if app.patch_loading && !app.patch_notes_loaded {
+                column![
+                    container(
+                        text(t.get("Loading…")).size(12).color(c.muted)
+                    )
+                    .padding(iced::Padding::default().top(6))
+                ]
+                .into()
+            } else if !app.patch_error.is_empty() && !app.patch_notes_loaded {
+                column![
+                    container(
+                        text(app.patch_error.clone())
+                            .size(15)
+                            .color(c.text)
+                            .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                    )
+                    .padding(iced::Padding::default().top(6))
+                ]
+                .into()
+            } else if app.patch_notes.is_empty() {
+                column![
+                    container(
+                        text(t.get("No patch notes yet")).size(12).color(c.muted)
+                    )
+                    .padding(iced::Padding::default().top(6))
+                ]
+                .into()
+            } else {
+                let mut notes = column![].spacing(0).width(Length::Fill);
+                for note in &app.patch_notes {
+                    let heading_text = if note.title.is_empty() && note.version.is_empty() {
+                        "Update".to_owned()
+                    } else if note.title.is_empty() {
+                        note.version.clone()
+                    } else if note.version.is_empty() {
+                        note.title.clone()
+                    } else {
+                        format!("{} — {}", note.version, note.title)
+                    };
+                    let mut article = column![
+                        container(
+                            text(heading_text)
+                                .size(15)
+                                .font(ui_font(Weight::Medium))
+                                .color(c.text)
+                        )
+                        .padding(iced::Padding::default().bottom(6)),
                         text(note.body.clone())
+                            .size(13)
+                            .line_height(1.45)
+                            .color(c.muted)
+                            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                    ]
+                    .spacing(0)
+                    .width(Length::Fill);
+                    let editing = app.patch_edit_id == Some(note.id);
+                    if editing {
+                        article = article
+                            .push(
+                                container(settings_textarea(
+                                    app,
+                                    "Text",
+                                    &app.patch_edit_editor,
+                                    Ui::PatchEditAction,
+                                    156.0,
+                                ))
+                                .padding(iced::Padding::default().top(6))
+                                .width(Length::Fill),
+                            )
+                            .push(
+                                container(
+                                    action(app, "Save", Ui::PatchEditSave, ButtonKind::Primary),
+                                )
+                                .padding(iced::Padding::default().top(8))
+                                .width(Length::Fill)
+                                .align_x(Alignment::Start),
+                            );
+                    } else if is_admin {
+                        article = article.push(
+                            container(
+                                secondary_natural(
+                                    app,
+                                    t.get("Edit (admin)").to_owned(),
+                                    Ui::PatchEditOpen(note.id),
+                                ),
+                            )
+                            .padding(iced::Padding::default().top(8))
+                            .width(Length::Fill)
+                            .align_x(Alignment::Start),
+                        );
+                    }
+                    notes = notes.push(
+                        container(article)
+                            .padding([10, 0])
+                            .width(Length::Fill)
+                            .style(bordered_box(c, Color::TRANSPARENT, c.border, 0.0)),
+                    );
+                }
+                notes.into()
+            };
+            body = body.push(patch_list);
+            if is_admin {
+                let version_input: text_input::TextInput<'_, Ui> = text_input("2.10", &app.patch_version)
+                    .size(15)
+                    .padding([10, 12])
+                    .on_input(|value| Ui::Field(Field::PatchVersion, value))
+                    .style(move |_, status| text_input::Style {
+                        background: c.bg.into(),
+                        border: Border {
+                            color: if matches!(status, text_input::Status::Focused) {
+                                c.accent
+                            } else {
+                                c.border
+                            },
+                            width: 1.0,
+                            radius: c.radius.into(),
+                        },
+                        icon: c.muted,
+                        placeholder: c.muted,
+                        value: c.text,
+                        selection: c.soft,
+                    });
+                let title_input: text_input::TextInput<'_, Ui> = text_input("", &app.patch_title)
+                    .size(15)
+                    .padding([10, 12])
+                    .on_input(|value| Ui::Field(Field::PatchTitle, value))
+                    .style(move |_, status| text_input::Style {
+                        background: c.bg.into(),
+                        border: Border {
+                            color: if matches!(status, text_input::Status::Focused) {
+                                c.accent
+                            } else {
+                                c.border
+                            },
+                            width: 1.0,
+                            radius: c.radius.into(),
+                        },
+                        icon: c.muted,
+                        placeholder: c.muted,
+                        value: c.text,
+                        selection: c.soft,
+                    });
+                let mut form = column![
+                    text(t.get("New entry (admin)"))
+                        .size(14)
+                        .font(ui_font(Weight::Medium))
+                        .color(c.text),
+                    container(text(t.get("Version")).size(13).color(c.muted))
+                        .padding(iced::Padding::default().top(10)),
+                    container(version_input).padding(iced::Padding {
+                        top: 4.0,
+                        right: 0.0,
+                        bottom: 10.0,
+                        left: 0.0,
+                    }),
+                    container(text(t.get("Title")).size(13).color(c.muted)),
+                    container(title_input).padding(iced::Padding {
+                        top: 4.0,
+                        right: 0.0,
+                        bottom: 10.0,
+                        left: 0.0,
+                    }),
+                    container(text(t.get("Text")).size(13).color(c.muted)),
+                    container(settings_textarea(
+                        app,
+                        "Text",
+                        &app.patch_editor,
+                        Ui::PatchBodyAction,
+                        132.0,
+                    ))
+                    .padding(iced::Padding {
+                        top: 4.0,
+                        right: 0.0,
+                        bottom: 10.0,
+                        left: 0.0,
+                    }),
+                ]
+                .spacing(0)
+                .width(Length::Fill);
+                let can_create = !app.patch_body.trim().is_empty();
+                let create = button(
+                    container(text(t.get("Add patch note")).size(15).font(ui_font(Weight::Medium)))
+                        .center_x(Length::Fill)
+                        .center_y(Length::Fill),
+                )
+                .height(40)
+                .padding([9, 15])
+                .on_press_maybe(can_create.then(|| {
+                    Ui::Run(Action::PatchNoteCreate(
+                        app.patch_version.trim().to_owned(),
+                        app.patch_title.trim().to_owned(),
+                        app.patch_body.trim().to_owned(),
+                    ))
+                }))
+                .style(ui_button_style(c, ButtonKind::Primary));
+                form = form.push(container(create).width(Length::Fill).align_x(Alignment::Start));
+                let admin_status = if !app.patch_error.is_empty() {
+                    app.patch_error.clone()
+                } else if !can_create && app.patch_body.is_empty() {
+                    String::new()
+                } else {
+                    String::new()
+                };
+                form = form.push(
+                    container(
+                        text(admin_status)
                             .size(12)
                             .color(c.muted)
                             .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-                    );
+                    )
+                    .width(Length::Fill)
+                    .padding(iced::Padding::default().top(8)),
+                );
+                body = body.push(container(form).padding(iced::Padding::default().top(6)));
             }
-            let mut body = column![clean_scrollable(notes).height(Length::Shrink)].spacing(12);
-            if is_admin {
-                body = body
-                    .push(label(app, "Add patch note"))
-                    .push(input(app, "Version (for example 2.56)", &app.patch_version, Field::PatchVersion))
-                    .push(input(app, "Title", &app.patch_title, Field::PatchTitle))
-                    .push(input(app, "Text", &app.patch_body, Field::PatchBody))
-                    .push(
-                        button(text(t.get("Add patch note")).size(13))
-                            .padding([9, 12])
-                            .on_press(Ui::Run(Action::PatchNoteCreate(
-                                app.patch_version.trim().to_owned(),
-                                app.patch_title.trim().to_owned(),
-                                app.patch_body.trim().to_owned(),
-                            )))
-                            .style(button_style(c, ButtonKind::Primary)),
-                    );
-            }
-            body = body.push(action(app, "Close", Ui::Close, ButtonKind::Plain));
             body.into()
         }
         Dialog::PublicServers => {
-            let mut list = column![text(t.get("Belka public servers")).size(20)].spacing(8);
-            if app.public_servers.is_empty() {
-                list = list.push(text(t.get("No servers yet. Create the first one!")).size(13).color(c.muted));
-            }
-            for server in &app.public_servers {
-                let can_delete = is_admin || server.owner_id == mine.unwrap_or_default();
-                let mut card = column![
-                    text(server.name.clone()).size(15),
-                    text(format!(
-                        "{} · {} {}",
-                        server.owner_name,
-                        server.member_count,
-                        t.get("participants")
-                    ))
-                    .size(11)
-                    .color(c.muted),
+            let mut list = column![].spacing(8).width(Length::Fill);
+            let body: Element<'a, Ui> = if app.public_loading && app.public_servers.is_empty() {
+                column![
+                    container(text(t.get("Loading…")).size(12).color(c.muted))
+                        .padding(iced::Padding::default().top(6))
                 ]
-                .spacing(3);
-                let event = if server.joined {
-                    Ui::Run(Action::OpenServer(server.id))
-                } else {
-                    Ui::Run(Action::JoinPublicServer(server.id))
-                };
-                let mut actions = row![label_action(
-                    app,
-                    t.get(if server.joined { "Open" } else { "Join" }).to_owned(),
-                    event,
-                    if server.joined {
-                        ButtonKind::Plain
+                .into()
+            } else if !app.public_error.is_empty() && app.public_servers.is_empty() {
+                column![
+                    container(
+                        text(app.public_error.clone())
+                            .size(12)
+                            .color(c.danger)
+                            .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                    )
+                    .padding(iced::Padding::default().top(6))
+                ]
+                .into()
+            } else if app.public_servers.is_empty() {
+                column![
+                    container(
+                        text(t.get("No servers yet. Create the first one!"))
+                            .size(12)
+                            .color(c.muted)
+                    )
+                    .padding(iced::Padding::default().top(6))
+                ]
+                .into()
+            } else {
+                for server in &app.public_servers {
+                    let can_delete = is_admin || server.owner_id == mine.unwrap_or_default();
+                    let copy = column![
+                        text(server.name.clone())
+                            .size(15)
+                            .font(ui_font(Weight::Medium))
+                            .color(c.text),
+                        text(format!(
+                            "{} · {} {}",
+                            server.owner_name,
+                            server.member_count,
+                            t.get("participants")
+                        ))
+                        .size(12)
+                        .color(c.muted),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill)
+                    .clip(true);
+                    let mut actions = row![].spacing(6).align_y(Alignment::Center);
+                    let (label_key, event, kind) = if server.joined {
+                        (
+                            "Open",
+                            Ui::Run(Action::OpenServer(server.id)),
+                            ButtonKind::Plain,
+                        )
                     } else {
-                        ButtonKind::Primary
-                    },
-                )]
-                .spacing(7);
-                if can_delete {
+                        (
+                            "Join",
+                            Ui::Run(Action::JoinPublicServer(server.id)),
+                            ButtonKind::Primary,
+                        )
+                    };
                     actions = actions.push(label_action(
                         app,
-                        t.get("Delete").to_owned(),
-                        Ui::Confirm(Action::DeleteServer(server.id)),
-                        ButtonKind::Danger,
+                        t.get(label_key).to_owned(),
+                        event,
+                        kind,
                     ));
+                    if can_delete {
+                        actions = actions.push(label_action(
+                            app,
+                            t.get("Delete").to_owned(),
+                            Ui::OpenDialog(Dialog::DeleteServerConfirm {
+                                server: server.id,
+                                name: server.name.clone(),
+                            }),
+                            ButtonKind::Danger,
+                        ));
+                    }
+                    let row_content = row![copy, actions]
+                        .spacing(10)
+                        .align_y(Alignment::Center)
+                        .width(Length::Fill);
+                    let card: Element<'a, Ui> = container(row_content)
+                        .padding([10, 12])
+                        .width(Length::Fill)
+                        .style(bordered_box(c, c.bg, c.border, 14.0))
+                        .into();
+                    if can_delete {
+                        list = list.push(
+                            mouse_area(card).on_right_press(Ui::OpenDialog(
+                                Dialog::DeleteServerConfirm {
+                                    server: server.id,
+                                    name: server.name.clone(),
+                                },
+                            )),
+                        );
+                    } else {
+                        list = list.push(card);
+                    }
                 }
-                card = card.push(actions);
-                let card_el: Element<'a, Ui> = container(card)
-                    .padding(10)
+                container(clean_scrollable(list).height(Length::Shrink))
+                    .max_height((app.window_height * 0.54).max(120.0))
                     .width(Length::Fill)
-                    .style(plain_container(c, c.bg))
-                    .into();
-                if can_delete {
-                    list = list.push(
-                        mouse_area(card_el)
-                            .on_right_press(Ui::Confirm(Action::DeleteServer(server.id))),
-                    );
-                } else {
-                    list = list.push(card_el);
-                }
-            }
+                    .into()
+            };
             column![
-                clean_scrollable(list).height(Length::Shrink),
-                row![
-                    action(app, "Refresh", Ui::PublicServers, ButtonKind::Plain),
-                    action(app, "Close", Ui::Close, ButtonKind::Plain),
-                ]
-                .spacing(8),
+                text(t.get("Belka public servers"))
+                    .size(16)
+                    .font(ui_font(Weight::Medium)),
+                container(body).padding(iced::Padding::default().top(14)),
+                container(action(app, "Close", Ui::Close, ButtonKind::Plain))
+                    .width(Length::Fill)
+                    .align_x(Alignment::End)
+                    .padding(iced::Padding::default().top(22)),
             ]
-            .spacing(12)
+            .spacing(0)
+            .width(Length::Fill)
             .into()
         }
         Dialog::Donation => {
-            let mut content = column![text(t.get("Support Belka")).size(20)].spacing(10);
-            content = content.push(
+            let info = app.donation.as_ref();
+            let link_of = |key: &str| {
+                info.and_then(|info| info.links.as_ref())
+                    .and_then(|links| links.get(key))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_owned()
+            };
+            let mut body = column![].spacing(12).width(Length::Fill);
+            body = body.push(
                 text(t.get("Help us pay for servers and develop the service. Enter the amount on the payment page."))
                     .size(12)
+                    .line_height(1.4)
                     .color(c.muted)
                     .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
             );
-            if let Some(info) = &app.donation {
-                let link_of = |key: &str| {
-                    info.links
-                        .as_ref()
-                        .and_then(|links| links.get(key))
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or("")
-                        .to_owned()
-                };
-                let (method_label, method_detail, template) = if !info.url.is_empty() {
-                    ("Donation", "Payment on the service page", info.url.clone())
+            let mut methods = column![].spacing(0).width(Length::Fill);
+            methods = methods.push(border_px(c, false));
+            let (status_text, template_empty): (String, bool) = if let Some(info) = info {
+                let (method_label_key, method_detail_key, template) = if !info.url.is_empty() {
+                    (
+                        "Donation",
+                        "Payment on the service page",
+                        info.url.clone(),
+                    )
                 } else if !link_of("sbp").is_empty() {
                     ("SBP", "Payment via the bank app", link_of("sbp"))
                 } else if !link_of("card").is_empty() {
                     ("Bank card (RF)", "Payment in rubles", link_of("card"))
                 } else if !link_of("eur").is_empty() {
-                    ("International card", "Payment in EUR or USD", link_of("eur"))
+                    (
+                        "International card",
+                        "Payment in EUR or USD",
+                        link_of("eur"),
+                    )
                 } else if !link_of("usd").is_empty() {
-                    ("International card", "Payment in EUR or USD", link_of("usd"))
+                    (
+                        "International card",
+                        "Payment in EUR or USD",
+                        link_of("usd"),
+                    )
                 } else {
                     ("Donation", "Unavailable", String::new())
                 };
                 let clean = template.replace("{amount}", "");
                 let event = (!clean.is_empty() && crate::state::external_link(&clean))
                     .then_some(Ui::Link(clean));
-                content = content.push(
-                    button(
-                        row![
-                            icon(svg_bytes!("donation_arrow"), 20, c.accent),
-                            column![
-                                text(t.get(method_label)).size(14),
-                                text(t.get(if template.is_empty() {
-                                    "Unavailable"
-                                } else {
-                                    method_detail
-                                }))
-                                .size(11)
-                                .color(c.muted),
-                            ]
-                            .spacing(2)
-                            .width(Length::Fill),
-                            text("›").size(20).color(c.muted),
-                        ]
-                        .spacing(10)
-                        .align_y(Alignment::Center),
-                    )
-                    .padding(10)
-                    .width(Length::Fill)
-                    .on_press_maybe(event)
-                    .style(button_style(c, ButtonKind::Plain)),
+                let disabled = event.is_none();
+                let title_color = if disabled { mix(c.text, c.bg, 0.45) } else { c.text };
+                let detail_color = if disabled { mix(c.muted, c.bg, 0.45) } else { c.muted };
+                let icon_box = container(icon(svg_bytes!("donation_arrow"), 18, title_color))
+                    .width(35)
+                    .height(35)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill)
+                    .style(bordered_box(c, c.bg, c.bg, 12.0));
+                let arrow: Element<'a, Ui> = if template.is_empty() {
+                    Space::new(0, 0).into()
+                } else {
+                    text("›").size(19).color(c.muted).into()
+                };
+                let method_row = row![
+                    icon_box,
+                    column![
+                        text(t.get(method_label_key))
+                            .size(15)
+                            .font(ui_font(Weight::Medium))
+                            .color(title_color),
+                        text(t.get(if template.is_empty() {
+                            "Unavailable"
+                        } else {
+                            method_detail_key
+                        }))
+                        .size(12)
+                        .color(detail_color),
+                    ]
+                    .spacing(3)
+                    .width(Length::Fill),
+                    arrow,
+                ]
+                .spacing(9)
+                .align_y(Alignment::Center)
+                .width(Length::Fill);
+                methods = methods.push(
+                    button(method_row)
+                        .padding(iced::Padding {
+                            top: 5.0,
+                            right: 4.0,
+                            bottom: 5.0,
+                            left: 0.0,
+                        })
+                        .width(Length::Fill)
+                        .on_press_maybe(event)
+                        .style(move |_, status| button::Style {
+                            background: if status == button::Status::Hovered {
+                                Some(Background::Color(c.bg_hover.into()))
+                            } else {
+                                None
+                            },
+                            text_color: c.text,
+                            border: Border {
+                                color: Color::TRANSPARENT,
+                                width: 0.0,
+                                radius: c.radius(12.0).into(),
+                            },
+                            shadow: Shadow::default(),
+                        }),
                 );
-                content = content.push(
-                    text(t.get(if template.is_empty() {
-                        "Payment method is not configured yet."
-                    } else {
-                        "The link opens at the payment service — enter the amount there."
-                    }))
-                    .size(11)
-                    .color(c.muted),
-                );
+                let status = if template.is_empty() {
+                    t.get("Payment method is not configured yet.").to_owned()
+                } else {
+                    t.get("The link opens at the payment service — enter the amount there.")
+                        .to_owned()
+                };
+                (status, template.is_empty())
+            } else if !app.donation_error.is_empty() {
+                (app.donation_error.clone(), true)
             } else {
-                content = content.push(label(app, "Loading…"));
-            }
-            content = content.push(
-                text(t.get("After transferring, press \"Prove donation\" and send the receipt link: after an administrator checks it, a Sponsor badge appears in your profile."))
-                    .size(11)
+                (t.get("Loading payment link…").to_owned(), true)
+            };
+            body = body.push(
+                container(clean_scrollable(methods).height(Length::Shrink))
+                    .padding(iced::Padding {
+                        top: 8.0,
+                        right: 0.0,
+                        bottom: 0.0,
+                        left: 0.0,
+                    })
+                    .width(Length::Fill),
+            );
+            body = body.push(
+                text(status_text)
+                    .size(12)
+                    .line_height(1.4)
                     .color(c.muted)
                     .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
             );
-            let mut footer = row![
-                action(
-                    app,
-                    "Prove donation",
-                    Ui::OpenDialog(Dialog::Prompt(PromptState {
-                        action: PromptAction::DonationProofUrl,
-                        value: String::new(),
-                    })),
-                    ButtonKind::Plain,
-                ),
-            ]
-            .spacing(8);
+            body = body.push(
+                text(t.get("After transferring, press \"Prove donation\" and send the receipt link: after an administrator checks it, a Sponsor badge appears in your profile."))
+                    .size(12)
+                    .line_height(1.4)
+                    .color(c.muted)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+            );
+            let mut footer = row![].spacing(6).align_y(Alignment::Center);
+            footer = footer.push(action(
+                app,
+                "Prove donation",
+                Ui::OpenDialog(Dialog::Prompt(PromptState {
+                    action: PromptAction::DonationProofUrl,
+                    value: String::new(),
+                })),
+                ButtonKind::Plain,
+            ));
             if is_admin {
                 footer = footer.push(action(
                     app,
@@ -4622,71 +8040,135 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
                     ButtonKind::Plain,
                 ));
             }
-            content = content.push(footer.wrap());
-            content = content.push(
+            body = body.push(footer.wrap());
+            let mut dev = column![].spacing(0).width(Length::Fill);
+            dev = dev.push(
+                container(
+                    text(t.get("Support the Belka developers"))
+                        .size(12)
+                        .color(c.muted),
+                )
+                .padding(iced::Padding {
+                    top: 8.0,
+                    right: 0.0,
+                    bottom: 4.0,
+                    left: 0.0,
+                }),
+            );
+            for (label, address) in [
+                ("BTC", "bc1qtt67fvj2r8g9u60dxnlvp9q7h4r4cctl0ar7vp"),
+                ("ETH", "0x09a404df79d3521e6a317d8a455416e442b0a8a9"),
+                ("USDT", "TBz6d1yGetZfkA9a4C1KphKYtTTjnTS5Zx"),
+            ] {
+                dev = dev.push(
+                    row![
+                        container(text(label).size(12).color(c.muted)).width(40),
+                        text(address)
+                            .size(12)
+                            .color(c.text)
+                            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill),
+                );
+            }
+            body = body.push(
+                column![
+                    border_px(c, false),
+                    container(dev).padding(iced::Padding {
+                        top: 10.0,
+                        right: 0.0,
+                        bottom: 0.0,
+                        left: 0.0,
+                    }),
+                ]
+                .spacing(0)
+                .width(Length::Fill),
+            );
+            body = body.push(
+                container(action(app, "Close", Ui::Close, ButtonKind::Plain))
+                    .width(Length::Fill)
+                    .align_x(Alignment::End)
+                    .padding(iced::Padding::default().top(10)),
+            );
+            column![
+                text(format!("❤️ {}", t.get("Support Belka")))
+                    .size(16)
+                    .font(ui_font(Weight::Medium)),
+                container(body).padding(iced::Padding::default().top(14)),
+            ]
+            .spacing(0)
+            .width(Length::Fill)
+            .into()
+        }
+        Dialog::ConfigurePayment => {
+            let input_field: text_input::TextInput<'_, Ui> = text_input("", &app.donation_url)
+                .size(15)
+                .padding([10, 12])
+                .on_input(|value| Ui::Field(Field::DonationUrl, value))
+                .style(move |_, status| text_input::Style {
+                    background: c.bg.into(),
+                    border: Border {
+                        color: if matches!(status, text_input::Status::Focused) {
+                            c.accent
+                        } else {
+                            c.border
+                        },
+                        width: 1.0,
+                        radius: c.radius.into(),
+                    },
+                    icon: c.muted,
+                    placeholder: c.muted,
+                    value: c.text,
+                    selection: c.soft,
+                });
+            column![
+                text(t.get("Configure payment"))
+                    .size(16)
+                    .font(ui_font(Weight::Medium)),
                 container(
                     column![
-                        text(t.get("Support the Belka developers")).size(12).color(c.muted),
-                        row![
-                            text("BTC").size(11).color(c.accent),
-                            text("bc1qtt67fvj2r8g9u60dxnlvp9q7h4r4cctl0ar7vp")
-                                .size(10)
-                                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-                            horizontal_space(),
-                            label_action(app, t.get("Copy").to_owned(), Ui::Copy("bc1qtt67fvj2r8g9u60dxnlvp9q7h4r4cctl0ar7vp".into()), ButtonKind::Plain),
-                        ]
-                        .spacing(6)
-                        .align_y(Alignment::Center),
-                        row![
-                            text("ETH").size(11).color(c.accent),
-                            text("0x09a404df79d3521e6a317d8a455416e442b0a8a9")
-                                .size(10)
-                                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-                            horizontal_space(),
-                            label_action(app, t.get("Copy").to_owned(), Ui::Copy("0x09a404df79d3521e6a317d8a455416e442b0a8a9".into()), ButtonKind::Plain),
-                        ]
-                        .spacing(6)
-                        .align_y(Alignment::Center),
-                        row![
-                            text("USDT").size(11).color(c.accent),
-                            text("TBz6d1yGetZfkA9a4C1KphKYtTTjnTS5Zx")
-                                .size(10)
-                                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-                            horizontal_space(),
-                            label_action(app, t.get("Copy").to_owned(), Ui::Copy("TBz6d1yGetZfkA9a4C1KphKYtTTjnTS5Zx".into()), ButtonKind::Plain),
-                        ]
-                        .spacing(6)
-                        .align_y(Alignment::Center),
+                        text(t.get("One HTTPS link to the payment page. The user enters the donation amount on the payment page."))
+                            .size(12)
+                            .line_height(1.4)
+                            .color(c.muted)
+                            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                        container(
+                            column![
+                                text(t.get("Donation link")).size(13).color(c.muted),
+                                container(input_field).padding(iced::Padding::default().top(4)),
+                            ]
+                            .spacing(0)
+                            .width(Length::Fill)
+                        )
+                        .padding(iced::Padding::default().top(10))
+                        .width(Length::Fill),
                     ]
-                    .spacing(5),
+                    .spacing(0)
+                    .width(Length::Fill)
                 )
-                .padding(9)
+                .padding(iced::Padding::default().top(14)),
+                container(
+                    row![
+                        action(app, "Cancel", Ui::Close, ButtonKind::Plain),
+                        action(
+                            app,
+                            "Save",
+                            Ui::SaveDonation(app.donation_url.trim().to_owned()),
+                            ButtonKind::Primary
+                        ),
+                    ]
+                    .spacing(14),
+                )
                 .width(Length::Fill)
-                .style(plain_container(c, c.bg)),
-            );
-            content = content.push(action(app, "Close", Ui::Close, ButtonKind::Plain));
-            content.into()
-        }
-        Dialog::ConfigurePayment => column![
-            text(t.get("Configure payment")).size(20),
-            text(t.get("One HTTPS link to the payment page. The user enters the donation amount on the payment page."))
-                .size(12)
-                .color(c.muted)
-                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-            input(app, "Donation link", &app.donation_url, Field::DonationUrl),
-            row![
-                action(
-                    app,
-                    "Save",
-                    Ui::SaveDonation(app.donation_url.trim().to_owned()),
-                    ButtonKind::Primary
-                ),
-                action(app, "Cancel", Ui::Close, ButtonKind::Plain),
+                .align_x(Alignment::End)
+                .padding(iced::Padding::default().top(22)),
             ]
-            .spacing(8),
-        ]
-        .spacing(12)
-        .into(),
+            .spacing(0)
+            .width(Length::Fill)
+            .into()
+        }
         Dialog::BadgeRequest(kind) => {
             let sponsor = *kind == "sponsor";
             let title = if sponsor { "Prove donation" } else { "Request artist badge" };
@@ -4717,68 +8199,180 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
             .into()
         }
         Dialog::BadgeRequests => {
-            let mut list = column![text(t.get("Badge requests")).size(20)].spacing(8);
-            if app.badge_requests.is_empty() {
-                list = list.push(text(t.get("No pending requests")).size(13).color(c.muted));
-            }
-            for item in &app.badge_requests {
-                let id = item["id"].as_i64().unwrap_or(0);
-                let username = item["username"].as_str().unwrap_or("");
-                let display_name = item["display_name"].as_str().unwrap_or(username);
-                let avatar_emoji = item["avatar_emoji"].as_str().unwrap_or("");
-                let url = item["url"].as_str().unwrap_or("");
-                let note = item["note"].as_str().unwrap_or("");
-                let status = item["status"].as_str().unwrap_or("pending");
-                let kind = item["kind"].as_str().unwrap_or("artist");
-                let status_key = match status {
-                    "approved" => "Approved",
-                    "declined" => "Declined",
-                    _ => "Pending",
-                };
-                let mut card = column![
-                    text(format!("{avatar_emoji} {display_name} · {} · {}", t.get(kind_label(kind)), t.get(status_key))).size(14),
-                    text(url.to_owned()).size(11).color(c.muted).wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-                ]
-                .spacing(4);
-                if !note.is_empty() {
-                    card = card.push(text(note.to_owned()).size(11).color(c.muted));
-                }
-                if is_admin && status == "pending" {
-                    card = card.push(
-                        row![
-                            action(
-                                app,
-                                "Approve",
-                                Ui::Run(Action::ReviewBadge(id, true)),
-                                ButtonKind::Primary,
-                            ),
-                            action(
-                                app,
-                                "Decline",
-                                Ui::Run(Action::ReviewBadge(id, false)),
-                                ButtonKind::Plain,
-                            ),
+            let list: Element<'a, Ui> = if app.badge_loading && app.badge_requests.is_empty() {
+                container(
+                    text(t.get("Loading requests…"))
+                        .size(12)
+                        .color(c.muted),
+                )
+                .padding(iced::Padding::default().top(6))
+                .into()
+            } else if !app.badge_error.is_empty() && app.badge_requests.is_empty() {
+                container(
+                    text(app.badge_error.clone())
+                        .size(12)
+                        .color(c.danger)
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                )
+                .padding(iced::Padding::default().top(6))
+                .width(Length::Fill)
+                .into()
+            } else if app.badge_requests.is_empty() {
+                container(
+                    text(t.get("No requests."))
+                        .size(12)
+                        .color(c.muted),
+                )
+                .padding(iced::Padding::default().top(6))
+                .into()
+            } else {
+                let mut cards = column![].spacing(8).width(Length::Fill);
+                for item in &app.badge_requests {
+                    let id = item["id"].as_i64().unwrap_or(0);
+                    let username = item["username"].as_str().unwrap_or("");
+                    let display_name = item["display_name"].as_str().unwrap_or(username);
+                    let avatar_emoji = item["avatar_emoji"].as_str().unwrap_or("");
+                    let url = item["url"].as_str().unwrap_or("");
+                    let note = item["note"].as_str().unwrap_or("");
+                    let status = item["status"].as_str().unwrap_or("pending");
+                    let kind = item["kind"].as_str().unwrap_or("artist");
+                    let status_text = match status {
+                        "approved" => t.get("Approved"),
+                        "declined" => t.get("Declined"),
+                        _ => t.get("Pending"),
+                    };
+                    let head = row![
+                        container(
+                            text(format!("{avatar_emoji} {display_name}"))
+                                .size(13)
+                                .color(c.text)
+                        )
+                        .width(Length::Fill)
+                        .clip(true),
+                        text(status_text.to_uppercase())
+                            .size(11)
+                            .color(c.muted),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill);
+                    let mut card = column![head].spacing(6).width(Length::Fill);
+                    if kind == "sponsor" {
+                        card = card.push(
+                            text(format!("{} · {}", t.get("Donation"), url))
+                                .size(15)
+                                .color(c.text)
+                                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                        );
+                        if !note.is_empty() {
+                            card = card.push(
+                                text(format!("{}: {note}", t.get("Name")))
+                                    .size(12)
+                                    .line_height(1.45)
+                                    .color(c.muted)
+                                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                            );
+                        }
+                    } else {
+                        card = card.push(
+                            button(
+                                container(
+                                    text(url.to_owned())
+                                        .size(12)
+                                        .color(c.accent)
+                                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                                )
+                                .width(Length::Fill),
+                            )
+                            .padding(0)
+                            .width(Length::Fill)
+                            .on_press_maybe(
+                                crate::state::external_link(url).then(|| Ui::Link(url.to_owned())),
+                            )
+                            .style(move |_, _| button::Style {
+                                background: None,
+                                text_color: c.accent,
+                                border: Border::default(),
+                                shadow: Shadow::default(),
+                                ..button::Style::default()
+                            }),
+                        );
+                        if !note.is_empty() {
+                            card = card.push(
+                                text(note.to_owned())
+                                    .size(12)
+                                    .line_height(1.45)
+                                    .color(c.muted)
+                                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                            );
+                        }
+                    }
+                    if is_admin && status == "pending" {
+                        let pending = app.badge_review_pending.is_some();
+                        let actions = row![
+                            button(
+                                container(text(t.get("Approve")).size(15).font(ui_font(Weight::Medium)))
+                                    .center_x(Length::Fill)
+                                    .center_y(Length::Fill),
+                            )
+                            .padding([9, 15])
+                            .on_press_maybe((!pending).then(|| Ui::Run(Action::ReviewBadge(id, true))))
+                            .style(ui_button_style(c, ButtonKind::Primary)),
+                            button(
+                                container(text(t.get("Decline")).size(15).font(ui_font(Weight::Medium)))
+                                    .center_x(Length::Fill)
+                                    .center_y(Length::Fill),
+                            )
+                            .padding([9, 15])
+                            .on_press_maybe((!pending).then(|| Ui::Run(Action::ReviewBadge(id, false))))
+                            .style(ui_button_style(c, ButtonKind::Danger)),
                         ]
-                        .spacing(8),
+                        .spacing(6)
+                        .align_y(Alignment::Center);
+                        card = card.push(actions);
+                    }
+                    cards = cards.push(
+                        container(card)
+                            .padding(10)
+                            .width(Length::Fill)
+                            .style(bordered_box(c, Color::TRANSPARENT, c.border, 14.0)),
                     );
                 }
-                list = list.push(
-                    container(card)
-                        .padding(10)
-                        .width(Length::Fill)
-                        .style(plain_container(c, c.bg)),
-                );
-            }
+                container(clean_scrollable(cards).height(Length::Shrink))
+                    .max_height((app.window_height * 0.60).max(120.0))
+                    .width(Length::Fill)
+                    .into()
+            };
+            let badge_error_el: Element<'a, Ui> =
+                if !app.badge_error.is_empty() && !app.badge_requests.is_empty() {
+                    container(
+                        text(app.badge_error.clone())
+                            .size(12)
+                            .color(c.danger)
+                            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                    )
+                    .padding(iced::Padding::default().top(8))
+                    .width(Length::Fill)
+                    .into()
+                } else {
+                    Space::new(0, 0).into()
+                };
             column![
-                clean_scrollable(list).height(Length::Shrink),
-                action(app, "Close", Ui::Close, ButtonKind::Plain),
+                text(t.get("Badge requests")).size(16).font(ui_font(Weight::Medium)),
+                container(list).padding(iced::Padding::default().top(14)),
+                badge_error_el,
+                container(action(app, "Close", Ui::Close, ButtonKind::Plain))
+                    .width(Length::Fill)
+                    .align_x(Alignment::End)
+                    .padding(iced::Padding::default().top(22)),
             ]
-            .spacing(12)
+            .spacing(0)
+            .width(Length::Fill)
             .into()
         }
         Dialog::InviteLink(link) => {
-            let field = text_input(t.get("Invitation link"), link)
-                .size(13)
+            let field = text_input("", link)
+                .size(15)
                 .padding([10, 12])
                 .on_input(|_| Ui::Noop)
                 .style(move |_, _| text_input::Style {
@@ -4794,25 +8388,364 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
                     selection: c.soft,
                 });
             column![
-                text(t.get("Invitation link")).size(20),
-                text(t.get("Valid for 24 hours, single use.")).size(12).color(c.muted),
-                field,
-                row![
-                    action(app, "Copy link", Ui::Copy(link.clone()), ButtonKind::Primary),
-                    action(app, "Close", Ui::Close, ButtonKind::Plain),
-                ]
-                .spacing(8),
+                text(t.get("Server invitation"))
+                    .size(16)
+                    .font(ui_font(Weight::Medium)),
+                container(
+                    column![
+                        field,
+                        text(t.get("One-time link, valid for 24 hours."))
+                            .size(12)
+                            .color(c.muted),
+                    ]
+                    .spacing(6)
+                    .width(Length::Fill)
+                )
+                .padding(iced::Padding::default().top(14)),
+                container(
+                    row![
+                        action(app, "Copy link", Ui::Copy(link.clone()), ButtonKind::Primary),
+                        action(app, "Close", Ui::Close, ButtonKind::Plain),
+                    ]
+                    .spacing(14),
+                )
+                .width(Length::Fill)
+                .align_x(Alignment::End)
+                .padding(iced::Padding::default().top(22)),
             ]
-            .spacing(12)
+            .spacing(0)
+            .width(Length::Fill)
+            .into()
+        }
+        Dialog::JoinInvite { code, preview } => {
+            column![
+                text(t.get("Server invitation"))
+                    .size(16)
+                    .font(ui_font(Weight::Medium)),
+                container(
+                    container(
+                        text(format!(
+                            "{} · {} {}",
+                            preview.server_name,
+                            preview.member_count,
+                            t.get("participants")
+                        ))
+                        .size(15)
+                        .font(ui_font(Weight::Medium))
+                        .color(c.text),
+                    )
+                    .padding(12)
+                    .width(Length::Fill)
+                    .style(bordered_box(
+                        c,
+                        c.bg_dark,
+                        mix(c.border, c.accent, 0.24),
+                        14.0,
+                    )),
+                )
+                .padding(iced::Padding::default().top(14)),
+                container(
+                    row![
+                        action(app, "Cancel", Ui::Close, ButtonKind::Plain),
+                        action(
+                            app,
+                            "Join",
+                            Ui::Run(Action::JoinCode(code.clone())),
+                            ButtonKind::Primary,
+                        ),
+                    ]
+                    .spacing(14),
+                )
+                .width(Length::Fill)
+                .align_x(Alignment::End)
+                .padding(iced::Padding::default().top(22)),
+            ]
+            .spacing(0)
+            .width(Length::Fill)
+            .into()
+        }
+        Dialog::MemberModerationConfirm {
+            server,
+            user_id,
+            username,
+            action: action_key,
+            label,
+        } => column![
+            text(t.get("Confirmation"))
+                .size(16)
+                .font(ui_font(Weight::Medium)),
+            container(
+                text(format!("{}: {}?", t.get(label), username))
+                    .size(15)
+                    .color(c.text)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+            )
+            .padding(iced::Padding::default().top(14)),
+            container(
+                row![
+                    action(app, "Cancel", Ui::Close, ButtonKind::Plain),
+                    action(
+                        app,
+                        "Confirm",
+                        Ui::ConfirmRun(Action::KickMember(*server, *user_id, action_key)),
+                        ButtonKind::Danger,
+                    ),
+                ]
+                .spacing(14),
+            )
+            .width(Length::Fill)
+            .align_x(Alignment::End)
+            .padding(iced::Padding::default().top(22)),
+        ]
+        .spacing(0)
+        .width(Length::Fill)
+        .into(),
+        Dialog::DeleteChannelConfirm {
+            server,
+            channel,
+            name,
+            voice,
+        } => {
+            let kind = t.get(if *voice { "Voice" } else { "Text" }).to_lowercase();
+            column![
+                text(name.clone()).size(16).font(ui_font(Weight::Medium)),
+                text(format!(
+                    "{} {}? {}",
+                    t.get("Delete"),
+                    kind,
+                    t.get("Messages and all information will be deleted from the server for all participants.")
+                ))
+                .size(15)
+                .color(c.text)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                container(
+                    row![
+                        action(app, "Cancel", Ui::Close, ButtonKind::Plain),
+                        label_action(
+                            app,
+                            format!("{} {}", t.get("Delete"), kind),
+                            Ui::ConfirmRun(Action::DeleteChannel(*server, *channel)),
+                            ButtonKind::Danger,
+                        ),
+                    ]
+                    .spacing(14)
+                )
+                .width(Length::Fill)
+                .align_x(Alignment::End)
+                .padding(iced::Padding::default().top(22)),
+            ]
+            .spacing(0)
+            .width(Length::Fill)
+            .into()
+        }
+        Dialog::InviteFriend { server } => {
+            let server_name = app
+                .lists
+                .servers
+                .iter()
+                .find(|item| item.id == *server)
+                .map_or_else(|| t.get("Server").to_owned(), |item| item.name.clone());
+            let options: Vec<Choice> = app
+                .lists
+                .friends
+                .iter()
+                .map(|friend| {
+                    let label = format!(
+                        "{} {}",
+                        avatar(&friend.avatar_emoji),
+                        if friend.display_name.is_empty() {
+                            friend.username.clone()
+                        } else {
+                            friend.display_name.clone()
+                        }
+                    );
+                    Choice::new(label, friend.username.clone())
+                })
+                .collect();
+            let selected = options
+                .iter()
+                .find(|choice| choice.value == app.invite_friend_username)
+                .cloned();
+            if options.is_empty() {
+                column![
+                    text(format!("{} \"{}\"", t.get("Invite friend"), server_name))
+                        .size(16)
+                        .font(ui_font(Weight::Medium)),
+                    text(t.get("Add someone as a friend first.")).size(12).color(c.muted),
+                    container(action(app, "Close", Ui::Close, ButtonKind::Plain))
+                        .width(Length::Fill)
+                        .align_x(Alignment::End),
+                ]
+                .spacing(0)
+                .into()
+            } else {
+                column![
+                    text(format!("{} \"{}\"", t.get("Invite friend"), server_name))
+                        .size(16)
+                        .font(ui_font(Weight::Medium)),
+                    container(select_choice(app, options, selected, |choice| Ui::InviteFriendChoice(choice.value)))
+                        .padding(iced::Padding::default().top(14)),
+                    container(
+                        row![
+                            action(app, "Cancel", Ui::Close, ButtonKind::Plain),
+                            button(text(t.get("Send DM")).size(15))
+                                .padding([9, 15])
+                                .on_press_maybe(
+                                    (!app.invite_friend_username.is_empty()).then(|| Ui::Run(
+                                        Action::InviteFriend(
+                                            *server,
+                                            app.invite_friend_username.clone(),
+                                        )
+                                    ))
+                                )
+                                .style(ui_button_style(c, ButtonKind::Primary)),
+                        ]
+                        .spacing(14),
+                    )
+                    .width(Length::Fill)
+                    .align_x(Alignment::End)
+                    .padding(iced::Padding::default().top(22)),
+                ]
+                .spacing(0)
+                .into()
+            }
+        }
+        Dialog::DeleteServerConfirm { server, name } => column![
+            text(name.clone()).size(16).font(ui_font(Weight::Medium)),
+            text(format!(
+                "{} \"{}\"? {}",
+                t.get("Delete server"),
+                name,
+                t.get("Messages and all information will be deleted from the server for all participants.")
+            ))
+            .size(15)
+            .color(c.text)
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+            container(
+                row![
+                    action(app, "Cancel", Ui::Close, ButtonKind::Plain),
+                    label_action(
+                        app,
+                        t.get("Delete").to_owned(),
+                        Ui::ConfirmRun(Action::DeleteServer(*server)),
+                        ButtonKind::Danger,
+                    ),
+                ]
+                .spacing(14),
+            )
+            .width(Length::Fill)
+            .align_x(Alignment::End)
+            .padding(iced::Padding::default().top(22)),
+        ]
+        .spacing(0)
+        .width(Length::Fill)
+        .into(),
+        Dialog::ScreenPicker => {
+            let mut list = column![].spacing(8).width(Length::Fill);
+            if app.screen_monitors.is_empty() {
+                list = list.push(text(t.get("No display is available for capture")).size(12).color(c.muted));
+            }
+            for (id, name) in &app.screen_monitors {
+                list = list.push(
+                    button(
+                        container(text(name.clone()).size(14))
+                            .width(Length::Fill)
+                            .padding([9, 12]),
+                    )
+                    .width(Length::Fill)
+                    .on_press(Ui::CaptureMonitor(*id))
+                    .style(button_style(c, ButtonKind::Plain)),
+                );
+            }
+            column![
+                text(t.get("Share screen")).size(16).font(ui_font(Weight::Medium)),
+                container(clean_scrollable(list).height(Length::Shrink))
+                    .padding(iced::Padding::default().top(14)),
+                container(action(app, "Cancel", Ui::Close, ButtonKind::Plain))
+                    .width(Length::Fill)
+                    .align_x(Alignment::End)
+                    .padding(iced::Padding::default().top(22)),
+            ]
+            .spacing(0)
+            .width(Length::Fill)
             .into()
         }
         Dialog::Workshop => {
             let endpoint = app.settings.endpoint.trim_end_matches('/');
             let download = format!("{endpoint}/updates/android/belka.apk");
+            let hint = |key: &'static str| -> Element<'a, Ui> {
+                text(t.get(key))
+                    .size(12)
+                    .line_height(1.45)
+                    .color(c.muted)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                    .into()
+            };
+            let feature = |key: &'static str| -> Element<'a, Ui> {
+                row![
+                    container(text("•").size(13).color(c.muted)).width(10),
+                    text(t.get(key))
+                        .size(13)
+                        .line_height(1.55)
+                        .color(c.muted)
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Start)
+                .width(Length::Fill)
+                .into()
+            };
+            let platform_content = row![
+                container(icon(svg_bytes!("android"), 22, c.text))
+                    .width(35)
+                    .height(35)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill)
+                    .style(bordered_box(c, c.bg, c.bg, 12.0)),
+                column![
+                    text(t.get("Download Android client"))
+                        .size(15)
+                        .font(ui_font(Weight::Medium))
+                        .color(c.text),
+                    text(t.get("The APK installs like a normal app; updates come from inside the app"))
+                        .size(12)
+                        .color(c.muted)
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                ]
+                .spacing(3)
+                .width(Length::Fill),
+                text("›").size(19).color(c.muted),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .width(Length::Fill);
+            let platform = button(platform_content)
+                .padding(iced::Padding {
+                    top: 5.0,
+                    right: 4.0,
+                    bottom: 5.0,
+                    left: 0.0,
+                })
+                .width(Length::Fill)
+                .on_press(Ui::Link(download))
+                .style(move |_, status| button::Style {
+                    background: if status == button::Status::Hovered {
+                        Some(Background::Color(c.bg_hover.into()))
+                    } else {
+                        None
+                    },
+                    text_color: c.text,
+                    border: Border {
+                        color: Color::TRANSPARENT,
+                        width: 0.0,
+                        radius: c.radius(12.0).into(),
+                    },
+                    shadow: Shadow::default(),
+                });
             let version_line: Element<'a, Ui> = if let Some(info) = &app.android_update {
                 text(format!(
-                    "{}: {} ({})",
-                    t.get("Android version"),
+                    "{} {} ({})",
+                    t.get("Android version on server:"),
                     info.version_name,
                     info.version_code
                 ))
@@ -4822,161 +8755,247 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
             } else {
                 Space::new(0, 0).into()
             };
+            let mut body = column![].spacing(12).width(Length::Fill);
+            body = body.push(hint("Native Belka apps: everything on the site, but as a native client without extra installs or a browser."));
+            let mut features = column![].spacing(4).width(Length::Fill);
+            features = features
+                .push(feature("Two networks in one app: Clearnet every day and Yggdrasil when regular internet is unavailable (censorship, allowlists). Switched in settings; accounts on servers are separate."))
+                .push(feature("Calls with camera and screen sharing with sound, voice messages and file sharing."))
+                .push(feature("Updates install right from the app (Settings → Updates): the server serves the fresh version itself."));
+            body = body.push(features);
+            body = body.push(platform);
+            body = body.push(version_line);
+            body = body.push(hint("Other platforms will appear here when their native clients are ready."));
+            body = body.push(
+                container(action(app, "Close", Ui::Close, ButtonKind::Plain))
+                    .width(Length::Fill)
+                    .align_x(Alignment::End)
+                    .padding(iced::Padding::default().top(10)),
+            );
             column![
-                text(format!("🔨 {}", t.get("Belka Workshop"))).size(20),
-                text(t.get("Native Belka apps: everything on the site, but as a native client without extra installs or a browser."))
-                    .size(12)
-                    .color(c.muted)
-                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-                text(format!("• {}", t.get("Two networks in one app: Clearnet every day and Yggdrasil when regular internet is unavailable (censorship, allowlists). Switched in settings; accounts on servers are separate.")))
-                    .size(11)
-                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-                text(format!("• {}", t.get("Calls with camera and screen sharing with sound, voice messages and file sharing.")))
-                    .size(11)
-                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-                text(format!("• {}", t.get("Updates install right from the app (Settings → Updates): the server serves the fresh version itself.")))
-                    .size(11)
-                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-                container(
-                    row![
-                        icon(svg_bytes!("android"), 34, c.text),
-                        column![
-                            text(t.get("Download Android client")).size(14),
-                            text(t.get("The APK installs like a normal app; updates come from inside the app"))
-                                .size(10)
-                                .color(c.muted),
-                        ]
-                        .spacing(2)
-                        .width(Length::Fill),
-                        label_action(
-                            app,
-                            "›".to_owned(),
-                            Ui::Link(download),
-                            ButtonKind::Primary,
-                        ),
-                    ]
-                    .spacing(10)
-                    .align_y(Alignment::Center),
-                )
-                .padding(10)
-                .width(Length::Fill)
-                .style(plain_container(c, c.bg)),
-                version_line,
-                text(t.get("Other platforms will appear here when their native clients are ready."))
-                    .size(11)
-                    .color(c.muted),
-                action(app, "Close", Ui::Close, ButtonKind::Plain),
+                text(format!("🔨 {}", t.get("Belka Workshop")))
+                    .size(16)
+                    .font(ui_font(Weight::Medium)),
+                container(body).padding(iced::Padding::default().top(14)),
             ]
-            .spacing(11)
+            .spacing(0)
+            .width(Length::Fill)
             .into()
         }
         Dialog::SwitchNetwork(target) => {
             let current = t.get(network_name(app.settings.network));
             let next = t.get(network_name(*target));
             column![
-                text(app.language.switch_to_question(next)).size(20),
-                text(format!(
-                    "{}\n• {}\n• {}\n• {}",
-                    app.language.switch_network_intro(current, next),
-                    t.get("Accounts, friends and chats are different on each server — you'll have to log in again (register there if you don't have an account yet)."),
-                    t.get("An active call will end when you switch."),
-                    t.get("You can switch back anytime: Settings → Connection → \"Switch to …\"."),
-                ))
-                .size(13)
-                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-                row![
-                    label_action(
-                        app,
-                        app.language.switch_to(next),
-                        Ui::ConfirmSwitchNetwork(*target),
-                        ButtonKind::Primary
-                    ),
-                    action(app, "Cancel", Ui::Close, ButtonKind::Plain),
-                ]
-                .spacing(8)
-                .wrap(),
+                text(app.language.switch_to_question(next))
+                    .size(16)
+                    .font(ui_font(Weight::Medium)),
+                container(
+                    text(format!(
+                        "{}\n• {}\n• {}\n• {}",
+                        app.language.switch_network_intro(current, next),
+                        t.get("Accounts, friends and chats are different on each server — you'll have to log in again (register there if you don't have an account yet)."),
+                        t.get("An active call will end when you switch."),
+                        t.get("You can switch back anytime: Settings → Connection → \"Switch to …\"."),
+                    ))
+                    .size(15)
+                    .line_height(1.5)
+                    .color(c.text)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                )
+                .padding(iced::Padding::default().top(14)),
+                container(
+                    row![
+                        action(app, "Cancel", Ui::Close, ButtonKind::Plain),
+                        label_action(
+                            app,
+                            app.language.switch_to(next),
+                            Ui::ConfirmSwitchNetwork(*target),
+                            ButtonKind::Primary
+                        ),
+                    ]
+                    .spacing(14),
+                )
+                .width(Length::Fill)
+                .align_x(Alignment::End)
+                .padding(iced::Padding::default().top(22)),
             ]
-            .spacing(12)
+            .spacing(0)
+            .width(Length::Fill)
             .into()
         }
-        Dialog::AddServer => column![
-            text(t.get("Your server")).size(20),
-            input(
-                app,
-                "Server URL (https://…)",
-                &app.server_url,
-                Field::ServerUrl,
-            ),
-            row![
-                action(
-                    app,
-                    "This is Clearnet",
-                    Ui::AddServer(Network::Clear),
-                    ButtonKind::Primary
-                ),
-                action(
-                    app,
-                    "This is Yggdrasil",
-                    Ui::AddServer(Network::Ygg),
-                    ButtonKind::Plain
-                ),
-                action(app, "Cancel", Ui::Close, ButtonKind::Plain),
+        Dialog::AddServer => {
+            let url_input: text_input::TextInput<'_, Ui> = text_input("https://…", &app.server_url)
+                .size(15)
+                .padding([10, 12])
+                .on_input(|value| Ui::Field(Field::ServerUrl, value))
+                .style(move |_, status| text_input::Style {
+                    background: c.bg.into(),
+                    border: Border {
+                        color: if matches!(status, text_input::Status::Focused) {
+                            c.accent
+                        } else {
+                            c.border
+                        },
+                        width: 1.0,
+                        radius: c.radius.into(),
+                    },
+                    icon: c.muted,
+                    placeholder: c.muted,
+                    value: c.text,
+                    selection: c.soft,
+                });
+            column![
+                text(t.get("Your server")).size(16).font(ui_font(Weight::Medium)),
+                container(
+                    column![
+                        text(t.get("Server URL (https://…)")).size(12).color(c.muted),
+                        container(url_input).padding(iced::Padding::default().top(6)),
+                    ]
+                    .spacing(0)
+                    .width(Length::Fill)
+                )
+                .padding(iced::Padding::default().top(14)),
+                container(
+                    row![
+                        action(app, "Cancel", Ui::Close, ButtonKind::Plain),
+                        action(app, "This is Yggdrasil", Ui::AddServer(Network::Ygg), ButtonKind::Plain),
+                        action(app, "This is Clearnet", Ui::AddServer(Network::Clear), ButtonKind::Primary),
+                    ]
+                    .spacing(14)
+                    .wrap(),
+                )
+                .width(Length::Fill)
+                .align_x(Alignment::End)
+                .padding(iced::Padding::default().top(22)),
             ]
-            .spacing(8)
-            .wrap(),
-        ]
-        .spacing(12)
-        .into(),
+            .spacing(0)
+            .width(Length::Fill)
+            .into()
+        }
         Dialog::Confirm(event) => {
             let (prompt, confirm) = confirm_labels(event);
-            let mut body = column![text(t.get(prompt))
-                .size(17)
-                .wrapping(iced::widget::text::Wrapping::WordOrGlyph)]
-            .spacing(10);
+            let danger = matches!(
+                event,
+                Action::DeleteChannel(_, _)
+                    | Action::DeleteMessage(_)
+                    | Action::DeleteVoice(_)
+                    | Action::BlockUser(_, true)
+                    | Action::DeleteConversation(_)
+                    | Action::AdminDeleteUser(_, _)
+                    | Action::RemoveBadge(_, _, _)
+                    | Action::DeleteRole(_, _)
+                    | Action::DeleteServer(_)
+                    | Action::AdminCleanup
+                    | Action::KickMember(_, _, _)
+            );
+            let prompt_text = match event {
+                Action::RemoveBadge(_, _, username) => {
+                    format!("Remove badge from {username}?")
+                }
+                Action::AdminDeleteUser(_, username) => {
+                    format!("Delete account {username} permanently?")
+                }
+                _ => t.get(prompt).to_owned(),
+            };
+            let mut body = column![
+                text(t.get("Confirmation"))
+                    .size(16)
+                    .font(ui_font(Weight::Medium)),
+                container(
+                    text(prompt_text)
+                        .size(15)
+                        .color(c.text)
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                )
+                .padding(iced::Padding::default().top(14)),
+            ]
+            .spacing(0)
+            .width(Length::Fill);
             if let Action::OpenLink(url) = event {
                 body = body.push(
-                    text(url.clone())
-                        .size(12)
-                        .color(c.muted)
-                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                    container(
+                        text(url.clone())
+                            .size(12)
+                            .color(c.muted)
+                            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                    )
+                    .padding(iced::Padding::default().top(8)),
                 );
             }
-            body.push(
-                row![
-                    action(app, confirm, Ui::ConfirmRun(event.clone()), ButtonKind::Danger),
-                    action(app, "Cancel", Ui::Close, ButtonKind::Plain),
-                ]
-                .spacing(10),
-            )
-            .into()
+            body = body.push(
+                container(
+                    row![
+                        action(app, "Cancel", Ui::Close, ButtonKind::Plain),
+                        action(
+                            app,
+                            confirm,
+                            Ui::ConfirmRun(event.clone()),
+                            if danger {
+                                ButtonKind::Danger
+                            } else {
+                                ButtonKind::Primary
+                            },
+                        ),
+                    ]
+                    .spacing(14),
+                )
+                .width(Length::Fill)
+                .align_x(Alignment::End)
+                .padding(iced::Padding::default().top(22)),
+            );
+            body.into()
         }
         Dialog::Keys => {
-            let mut items = column![text(t.get("Verify keys")).size(20)].spacing(10);
-            items = items.push(
-                text(t.get("Compare the fingerprints with the participants through another trusted channel."))
-                    .size(12)
-                    .color(c.muted),
-            );
-            for peer in &app.key_peers {
-                let key = belka_crypto::fingerprint(&peer.crypto_public_key)
-                    .unwrap_or_default();
-                items = items
-                    .push(text(peer.username.clone()).size(14))
-                    .push(text(key).size(12).color(c.muted));
-            }
-            for peer in &app.key_peers {
-                items = items.push(label_action(
-                    app,
-                    format!("{}: {}", peer.username, t.get("Reset pinned key")),
-                    Ui::Confirm(Action::ResetPin(peer.user_id)),
-                    ButtonKind::Plain,
-                ));
+            let mut items = column![].spacing(0).width(Length::Fill);
+            for (name, fingerprint) in &app.key_rows {
+                items = items.push(
+                    container(
+                        text(format!("{name}: {fingerprint}"))
+                            .size(15)
+                            .color(c.text)
+                            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                    )
+                    .padding([6, 0])
+                    .width(Length::Fill),
+                );
             }
             column![
-                clean_scrollable(items).height(Length::Shrink),
-                action(app, "Close", Ui::Close, ButtonKind::Plain)
+                text(t.get("Verify keys")).size(16).font(ui_font(Weight::Medium)),
+                container(
+                    text(t.get("Compare the fingerprints with the participants through another trusted channel."))
+                        .size(15)
+                        .color(c.text)
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                )
+                .padding(iced::Padding::default().top(14)),
+                container(clean_scrollable(items).height(Length::Shrink))
+                    .padding(iced::Padding {
+                        top: 12.0,
+                        right: 0.0,
+                        bottom: 12.0,
+                        left: 0.0,
+                    })
+                    .width(Length::Fill),
+                container(
+                    button(
+                        container(text(t.get("Close")).size(15).font(ui_font(Weight::Medium)))
+                            .center_x(Length::Fill)
+                            .center_y(Length::Fill),
+                    )
+                    .height(40)
+                    .padding([8, 12])
+                    .on_press(Ui::Close)
+                    .style(button_style(c, ButtonKind::Plain)),
+                )
+                .padding(iced::Padding {
+                    top: 6.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 6.0,
+                }),
             ]
-            .spacing(12)
+            .spacing(0)
+            .width(Length::Fill)
             .into()
         }
         Dialog::Prompt(prompt) => {
@@ -5049,21 +9068,33 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
                         String::new(),
                     ),
                     PromptAction::BadgeArtistUrl => (
-                        t.get("Request artist badge").into(),
+                        t.get("Artist badge request").into(),
                         t.get("Link to your work (SoundCloud, DeviantArt, …)").into(),
                         "https://".into(),
                         String::new(),
                     ),
                     PromptAction::BadgeArtistNote(_) => (
-                        t.get("Request artist badge").into(),
-                        t.get("Note for admins (optional)").into(),
+                        t.get("Note for admins").into(),
+                        t.get("What do you do (optional)").into(),
+                        String::new(),
+                        String::new(),
+                    ),
+                    PromptAction::SelfDeletePassword => (
+                        t.get("Delete my account").into(),
+                        t.get("Account password").into(),
+                        String::new(),
+                        String::new(),
+                    ),
+                    PromptAction::SelfDeleteTotp => (
+                        "TOTP".into(),
+                        t.get("TOTP code").into(),
                         String::new(),
                         String::new(),
                     ),
                 };
             let field = text_input(&placeholder, &prompt.value)
                 .size(15)
-                .padding([11, 12])
+                .padding([10, 12])
                 .on_input(Ui::PromptInput)
                 .on_submit(Ui::PromptSubmit)
                 .style(move |_, status| text_input::Style {
@@ -5082,63 +9113,53 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
                     value: c.text,
                     selection: c.soft,
                 });
-            let max_length = match prompt.action {
-                PromptAction::CreateRoom => 100,
-                PromptAction::CreateServer | PromptAction::RenameServer(_) => 48,
-                PromptAction::Dm
-                | PromptAction::CallAdd
-                | PromptAction::InviteToVoice
-                | PromptAction::DeleteUser { .. }
-                | PromptAction::NewChannel { .. } => 32,
-                PromptAction::JoinInvite => 200,
-                PromptAction::MakeAdmin { .. }
-                | PromptAction::DonationProofUrl
-                | PromptAction::DonationProofName(_)
-                | PromptAction::BadgeArtistUrl
-                | PromptAction::BadgeArtistNote(_) => 64,
-            };
+            let max_length = crate::state::prompt_max_length(&prompt.action);
             let current_len = prompt.value.chars().count();
-            let mut body = column![text(title).size(16).font(ui_font(Weight::Bold))].spacing(10);
-            let mut label_row = row![container(
-                text(field_label)
-                    .size(12)
-                    .color(c.muted)
-                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
-            )
-            .width(Length::Fill)]
-            .width(Length::Fill);
-            label_row = label_row.push(
-                text(format!("{current_len} / {max_length}"))
-                    .size(11)
-                    .color(if current_len > max_length { rgb(DANGER_TEXT) } else { c.muted }),
-            );
-            body = body.push(label_row);
-            body = body.push(field);
-            if current_len > max_length {
-                body = body.push(
+            let mut body = column![
+                text(title).size(16).font(ui_font(Weight::Medium)),
+                container(
+                    text(field_label)
+                        .size(12)
+                        .color(c.muted)
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                )
+                .padding(iced::Padding::default().top(14))
+                .width(Length::Fill),
+                container(field).padding(iced::Padding::default().top(6)),
+                container(
                     text(format!("{current_len} / {max_length}"))
                         .size(11)
-                        .color(rgb(DANGER_TEXT)),
+                        .color(if current_len > max_length { c.danger } else { c.muted }),
+                )
+                .width(Length::Fill)
+                .align_x(Alignment::End)
+                .padding(iced::Padding::default().top(4)),
+            ]
+            .spacing(0)
+            .width(Length::Fill);
+            if !hint.is_empty() {
+                body = body.push(
+                    container(
+                        text(hint)
+                            .size(12)
+                            .line_height(1.5)
+                            .color(c.muted)
+                            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                    )
+                    .padding(iced::Padding::default().top(8)),
                 );
             }
-            if !hint.is_empty() {
-                body = body.push(text(hint).size(11).color(c.muted));
-            }
             body = body.push(
-                row![
-                    action(app, "Cancel", Ui::Close, ButtonKind::Plain),
-                    action(
-                        app,
-                        "Done",
-                        Ui::PromptSubmit,
-                        if matches!(prompt.action, PromptAction::DeleteUser { .. } | PromptAction::MakeAdmin { .. }) {
-                            ButtonKind::Danger
-                        } else {
-                            ButtonKind::Primary
-                        }
-                    ),
-                ]
-                .spacing(8),
+                container(
+                    row![
+                        action(app, "Cancel", Ui::Close, ButtonKind::Plain),
+                        action(app, "Done", Ui::PromptSubmit, ButtonKind::Primary),
+                    ]
+                    .spacing(14),
+                )
+                .width(Length::Fill)
+                .align_x(Alignment::End)
+                .padding(iced::Padding::default().top(22)),
             );
             body.into()
         }
@@ -5212,48 +9233,67 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
                 .find(|item| item.wire.id == *id)
                 .map(|item| item.body.clone())
                 .unwrap_or_default();
-            let mut picker = column![
-                text(t.get("Choose a reaction")).size(16).font(ui_font(Weight::Bold)),
+            let body = column![
+                text(t.get("Choose a reaction")).size(16).font(ui_font(Weight::Medium)),
                 container(
                     text(preview)
                         .size(12)
+                        .line_height(1.45)
                         .color(c.muted)
                         .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
                 )
                 .padding([9, 11])
                 .max_height(64)
+                .clip(true)
                 .width(Length::Fill)
-                .style(move |_| container::Style {
-                    background: Some(c.surface.into()),
-                    border: Border {
-                        color: c.border,
-                        width: 1.0,
-                        radius: c.radius(11.0).into(),
-                    },
-                    ..Default::default()
-                })
+                .style(bordered_box(c, c.surface, c.border, 11.0)),
             ]
-            .spacing(12);
+            .spacing(0)
+            .width(Length::Fill);
             let emojis = ["👍", "👎", "❤️", "😂", "😮", "😢", "🙏", "🔥", "👏", "🤔"];
+            let mut grid = column![].spacing(12).width(Length::Fill);
             for chunk in emojis.chunks(4) {
-                let mut row = row![].spacing(12);
+                let mut row = row![].spacing(12).width(Length::Fill);
                 for emoji in chunk {
                     row = row.push(
                         button(
                             container(text(*emoji).size(27).line_height(1.0))
-                                .width(64)
-                                .height(56)
+                                .width(Length::Fill)
+                                .height(Length::Fill)
                                 .center_x(Length::Fill)
                                 .center_y(Length::Fill),
                         )
-                        .padding(0)
+                        .width(Length::Fill)
+                        .height(62)
+                        .padding(8)
                         .on_press(Ui::Run(Action::Reaction(*id, (*emoji).to_owned())))
-                        .style(button_style(c, ButtonKind::Plain)),
+                        .style(move |_, status| button::Style {
+                            background: Some(Background::Color(if status == button::Status::Hovered {
+                                mix(c.surface, c.accent, 0.20)
+                            } else {
+                                c.surface
+                            })),
+                            text_color: c.text,
+                            border: Border {
+                                color: if status == button::Status::Hovered {
+                                    c.accent
+                                } else {
+                                    c.border
+                                },
+                                width: 1.0,
+                                radius: c.radius(16.0).into(),
+                            },
+                            shadow: Shadow::default(),
+                        }),
                     );
                 }
-                picker = picker.push(row);
+                for _ in chunk.len()..4 {
+                    row = row.push(Space::new(Length::Fill, 0.0));
+                }
+                grid = grid.push(row);
             }
-            picker.into()
+            body.push(container(grid).padding(iced::Padding::default().top(18)))
+                .into()
         }
         Dialog::ParticipantMenu(user_id) => {
             let call = app.call.as_ref();
@@ -5274,32 +9314,43 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
             );
             let muted = call.is_some_and(|call| call.playback.is_muted(*user_id));
             let volume = call.map_or(1.0, |call| call.playback.volume(*user_id));
-            let mut body = column![text(display).size(19)].spacing(10);
-            body = body.push(
-                row![
-                    text(format!("{}: {}%", t.get("Volume for you"), (volume * 100.0).round() as i32)).size(12),
-                ]
-                .width(Length::Fill),
-            );
-            body = body.push(slider(0.0..=100.0, volume * 100.0, move |value| {
-                Ui::MixVolumeAbs(*user_id, value / 100.0)
-            }));
-            body = body.push(
-                label_action(
-                    app,
-                    t.get(if muted { "Unmute for me" } else { "Mute for me" }).to_owned(),
-                    Ui::MixMute(*user_id),
-                    if muted { ButtonKind::Selected } else { ButtonKind::Plain },
-                ),
-            );
-            let can_admin_mute = call.is_some_and(|call| !call.direct)
+            let own = mine.unwrap_or(0);
+            let can_admin_mute = member.is_some()
+                && *user_id != own
+                && call.is_some_and(|call| {
+                    !call.direct
+                        && app.room() == Some(call.room)
+                        && conversation_kind(app, call.room) == "channel"
+                })
                 && app
                     .server
                     .and_then(|id| app.lists.servers.iter().find(|server| server.id == id))
                     .is_some_and(|server| server.permissions.kick);
+            let body = container(
+                column![
+                    text(t.get("Volume for you")).size(15).color(c.text),
+                    slider(0.0..=100.0, volume * 100.0, move |value| {
+                        Ui::MixVolumeAbs(*user_id, value / 100.0)
+                    })
+                    .width(Length::Fill),
+                ]
+                .spacing(8)
+                .width(Length::Fill),
+            )
+            .width(Length::Fill);
+            let mut actions = row![
+                action(app, "Close", Ui::Close, ButtonKind::Plain),
+                label_action(
+                    app,
+                    t.get(if muted { "Unmute for me" } else { "Mute for me" }).to_owned(),
+                    Ui::MixMute(*user_id),
+                    ButtonKind::Plain,
+                ),
+            ]
+            .spacing(14);
             if can_admin_mute {
                 if let (Some(call), Some(user)) = (call, member) {
-                    body = body.push(label_action(
+                    actions = actions.push(label_action(
                         app,
                         t.get(if user.admin_muted {
                             "Unmute microphone"
@@ -5308,17 +9359,55 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
                         })
                         .to_owned(),
                         Ui::Run(Action::VoiceMute(call.room, *user_id, !user.admin_muted)),
-                        ButtonKind::Plain,
+                        ButtonKind::Danger,
                     ));
                 }
             }
-            body = body.push(action(app, "Close", Ui::Close, ButtonKind::Plain));
-            body.into()
+            column![
+                text(display).size(16).font(ui_font(Weight::Medium)),
+                container(body).padding(iced::Padding::default().top(14)),
+                container(actions.wrap())
+                    .width(Length::Fill)
+                    .align_x(Alignment::End)
+                    .padding(iced::Padding::default().top(22)),
+            ]
+            .spacing(0)
+            .width(Length::Fill)
+            .into()
         }
         Dialog::MediaSettings => {
-            let mut body = column![text(t.get("Sound and video")).size(16).font(ui_font(Weight::Bold))]
-                .spacing(12)
+            let field_block = |label_text: String, control: Element<'a, Ui>, hint: Option<String>| -> Element<'a, Ui> {
+                let mut col = column![
+                    text(label_text).size(15).color(c.text),
+                    container(control).padding(iced::Padding::default().top(4)),
+                ]
+                .spacing(0)
                 .width(Length::Fill);
+                if let Some(hint) = hint {
+                    col = col.push(
+                        text(hint)
+                            .size(12)
+                            .line_height(1.45)
+                            .color(c.muted)
+                            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                    );
+                }
+                container(col)
+                    .padding(iced::Padding {
+                        top: 12.0,
+                        right: 0.0,
+                        bottom: 12.0,
+                        left: 0.0,
+                    })
+                    .width(Length::Fill)
+                    .into()
+            };
+            let mut body = column![
+                text(t.get("Sound and video")).size(16).font(ui_font(Weight::Medium)),
+            ]
+            .spacing(0)
+            .width(Length::Fill);
+
             let mut mic_options = vec![Choice::new(t.get("Default"), "")];
             mic_options.extend(
                 app.audio_inputs
@@ -5330,37 +9419,39 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
                 .find(|choice| choice.value == app.settings.microphone)
                 .cloned()
                 .or_else(|| mic_options.first().cloned());
-            body = body
-                .push(label(app, "Microphone"))
-                .push(
-                    select_choice(app, mic_options, mic_selected, |choice| {
-                        Ui::Field(Field::Microphone, choice.value)
-                    })
-                    .width(Length::Fill),
-                );
+            body = body.push(field_block(
+                t.get("Microphone").to_owned(),
+                settings_select(app, mic_options, mic_selected, |choice| {
+                    Ui::Field(Field::Microphone, choice.value)
+                })
+                .width(Length::Fill)
+                .into(),
+                None,
+            ));
 
             let mut camera_options = vec![Choice::new(t.get("Default"), "")];
-            for (value, title) in [
-                ("0", "Camera 1"),
-                ("1", "Camera 2"),
-                ("2", "Camera 3"),
-                ("3", "Camera 4"),
-            ] {
-                camera_options.push(Choice::new(t.get(title), value));
+            if app.camera_devices.is_empty() {
+                // Device enumeration can still be loading; fall back to the
+                // default entry instead of inventing Camera 1-4 placeholders.
+            } else {
+                camera_options.extend(app.camera_devices.iter().map(|(id, label)| {
+                    Choice::new(label.clone(), id.clone())
+                }));
             }
             let camera_selected = camera_options
                 .iter()
                 .find(|choice| choice.value == app.settings.camera)
                 .cloned()
                 .or_else(|| camera_options.first().cloned());
-            body = body
-                .push(label(app, "Camera"))
-                .push(
-                    select_choice(app, camera_options, camera_selected, |choice| {
-                        Ui::Field(Field::Camera, choice.value)
-                    })
-                    .width(Length::Fill),
-                );
+            body = body.push(field_block(
+                t.get("Camera").to_owned(),
+                settings_select(app, camera_options, camera_selected, |choice| {
+                    Ui::Field(Field::Camera, choice.value)
+                })
+                .width(Length::Fill)
+                .into(),
+                None,
+            ));
 
             let mut output_options = vec![Choice::new(t.get("System default"), "")];
             output_options.extend(
@@ -5373,14 +9464,15 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
                 .find(|choice| choice.value == app.settings.output_device)
                 .cloned()
                 .or_else(|| output_options.first().cloned());
-            body = body
-                .push(label(app, "Audio output"))
-                .push(
-                    select_choice(app, output_options, output_selected, |choice| {
-                        Ui::Field(Field::AudioOutput, choice.value)
-                    })
-                    .width(Length::Fill),
-                );
+            body = body.push(field_block(
+                t.get("Audio output").to_owned(),
+                settings_select(app, output_options, output_selected, |choice| {
+                    Ui::Field(Field::AudioOutput, choice.value)
+                })
+                .width(Length::Fill)
+                .into(),
+                None,
+            ));
 
             let mut screen_options = vec![Choice::new(t.get("From the screen picker"), "")];
             screen_options.extend(
@@ -5393,38 +9485,98 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
                 .find(|choice| choice.value == app.settings.screen_audio)
                 .cloned()
                 .or_else(|| screen_options.first().cloned());
-            body = body
-                .push(label(app, "Screen audio"))
-                .push(
-                    select_choice(app, screen_options, screen_selected, |choice| {
+            let mut screen_col = column![
+                text(t.get("Screen audio")).size(15).color(c.text),
+                container(
+                    settings_select(app, screen_options, screen_selected, |choice| {
                         Ui::Field(Field::ScreenAudio, choice.value)
                     })
-                    .width(Length::Fill),
+                    .width(Length::Fill)
                 )
-                .push(
-                    text(t.get("Choose a system monitor or virtual input if the browser does not capture screen audio. Do not choose a microphone for system sound."))
-                        .size(11)
+                .padding(iced::Padding::default().top(4)),
+                text(t.get("Choose a system monitor or virtual input if the browser does not capture screen audio. Do not choose a microphone for system sound."))
+                    .size(12)
+                    .line_height(1.45)
+                    .color(c.muted)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+            ]
+            .spacing(4)
+            .width(Length::Fill);
+            if !app.media_status.is_empty() {
+                screen_col = screen_col.push(
+                    text(app.media_status.clone())
+                        .size(12)
                         .color(c.muted)
                         .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                );
+            }
+            body = body.push(
+                container(screen_col)
+                    .padding(iced::Padding {
+                        top: 12.0,
+                        right: 0.0,
+                        bottom: 12.0,
+                        left: 0.0,
+                    })
+                    .width(Length::Fill),
+            );
+
+            body = body.push(
+                container(
+                    row![
+                        web_checkbox(app, app.settings.noise_suppression, Some(Ui::NoiseSuppression(!app.settings.noise_suppression))),
+                        text(t.get("Noise suppression")).size(15).color(c.text),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
                 )
-                .push(check(
-                    app,
-                    "Noise suppression",
-                    app.settings.noise_suppression,
-                    Ui::NoiseSuppression,
-                ))
-                .push(check(
-                    app,
-                    "Push to talk (Space outside a text field or the toolbar button)",
-                    app.settings.push_to_talk,
-                    Ui::PushToTalk,
-                ))
-                .push(
-                    text(t.get("Changes apply immediately; an active call reconnects its audio."))
-                        .size(11)
-                        .color(c.muted),
+                .padding(iced::Padding {
+                    top: 12.0,
+                    right: 0.0,
+                    bottom: 12.0,
+                    left: 0.0,
+                })
+                .width(Length::Fill),
+            );
+            body = body.push(
+                container(
+                    row![
+                        web_checkbox(app, app.settings.push_to_talk, Some(Ui::PushToTalk(!app.settings.push_to_talk))),
+                        text(t.get("Push to talk (Space outside a text field or the toolbar button)"))
+                            .size(15)
+                            .color(c.text)
+                            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
                 )
-                .push(action(app, "Close", Ui::Close, ButtonKind::Plain));
+                .padding(iced::Padding {
+                    top: 12.0,
+                    right: 0.0,
+                    bottom: 12.0,
+                    left: 0.0,
+                })
+                .width(Length::Fill),
+            );
+            body = body.push(
+                container(
+                    button(
+                        container(text(t.get("Close")).size(15).font(ui_font(Weight::Medium)))
+                            .center_x(Length::Fill)
+                            .center_y(Length::Fill),
+                    )
+                    .height(40)
+                    .padding([8, 12])
+                    .on_press(Ui::Close)
+                    .style(button_style(c, ButtonKind::Plain)),
+                )
+                .padding(iced::Padding {
+                    top: 8.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 6.0,
+                }),
+            );
             body.into()
         }
         Dialog::ServerConsole(tab) => {
@@ -5434,14 +9586,14 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
             else {
                 let missing: Element<'a, Ui> = column![
                     text(t.get("Server not found")).size(15),
-                    action(app, "Close", Ui::Close, ButtonKind::Plain),
+                    container(action(app, "Close", Ui::Close, ButtonKind::Primary))
+                        .width(Length::Fill)
+                        .align_x(Alignment::End),
                 ]
-                .spacing(12)
+                .spacing(14)
                 .into();
                 return modal_content(app, page, missing);
             };
-            let mut pane = column![];
-            let mut tabs = row![].spacing(6);
             let mut allowed: Vec<ConsoleTab> = Vec::new();
             if server.permissions.manage_server {
                 allowed.push(ConsoleTab::Overview);
@@ -5452,20 +9604,46 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
             } else {
                 ConsoleTab::Roles
             };
+            let mut tabs = row![].spacing(4);
             for item in &allowed {
-                let label_key = match item {
+                let key = match item {
                     ConsoleTab::Overview => "Overview",
                     ConsoleTab::Members => "Members",
                     ConsoleTab::Roles => "Roles",
                     ConsoleTab::Channels => "Channels",
                 };
-                tabs = tabs.push(label_action(
-                    app,
-                    t.get(label_key).to_owned(),
-                    Ui::ConsoleTab(*item),
-                    if *item == current { ButtonKind::Selected } else { ButtonKind::Plain },
-                ));
+                let active = *item == current;
+                tabs = tabs.push(
+                    button(text(t.get(key)).size(13))
+                        .padding([7, 12])
+                        .on_press(Ui::ConsoleTab(*item))
+                        .style(move |_, status| {
+                            let (fill, border, ink) = if active {
+                                (c.accent, Color::TRANSPARENT, c.ink)
+                            } else if status == button::Status::Hovered {
+                                (c.bg_hover, Color::TRANSPARENT, c.text)
+                            } else {
+                                (Color::TRANSPARENT, Color::TRANSPARENT, c.muted)
+                            };
+                            button::Style {
+                                background: Some(Background::Color(fill)),
+                                text_color: ink,
+                                border: Border {
+                                    color: border,
+                                    width: 1.0,
+                                    radius: c.radius.into(),
+                                },
+                                shadow: Shadow::default(),
+                            }
+                        }),
+                );
             }
+            let tabs_block = column![
+                container(tabs.wrap()).padding(iced::Padding::default().bottom(8)),
+                border_px(c, false),
+            ]
+            .spacing(0)
+            .width(Length::Fill);
             let i_am_owner = server.owner_id == mine.unwrap_or_default();
             let my_rank = app
                 .console_members
@@ -5473,323 +9651,547 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
                 .find(|member| Some(member.user_id) == mine)
                 .map_or(0, |member| member.rank);
             let my_perms = server.permissions;
-            match current {
-                ConsoleTab::Overview => {
-                    if !server.permissions.manage_server {
-                        pane = pane.push(text(t.get("You do not have permission to manage this server.")).size(13));
-                    } else {
-                        pane = pane
-                            .push(label(app, "Server name"))
-                            .push(input(app, "Server name", &app.name, Field::Name))
-                            .push(label_action(
+            let mut pane = column![].spacing(10).width(Length::Fill);
+            if app.console_loading {
+                pane = pane.push(console_status_line(app, t.get("Loading…"), false));
+            } else if !app.console_error.is_empty() {
+                pane = pane.push(console_status_line(app, &app.console_error, true));
+            } else {
+                match current {
+                    ConsoleTab::Overview => {
+                        if !server.permissions.manage_server {
+                            pane = pane.push(console_status_line(
                                 app,
-                                t.get("Save name").to_owned(),
-                                Ui::Run(Action::RenameServer(server.id, app.name.trim().to_owned())),
-                                ButtonKind::Primary,
+                                t.get("You do not have permission to manage this server."),
+                                true,
                             ));
-                        if i_am_owner {
+                        } else {
                             pane = pane
-                                .push(label(app, "Danger zone"))
-                                .push(label_action(
+                                .push(form_field(
                                     app,
-                                    t.get("Delete server").to_owned(),
-                                    Ui::Confirm(Action::DeleteServer(server.id)),
-                                    ButtonKind::Danger,
-                                ));
-                        }
-                    }
-                }
-                ConsoleTab::Members => {
-                    if app.console_members.is_empty() {
-                        pane = pane.push(label(app, "Loading…"));
-                    }
-                    for member in &app.console_members {
-                        let self_member = Some(member.user_id) == mine;
-                        let name = if member.display_name.is_empty() {
-                            member.username.clone()
-                        } else {
-                            member.display_name.clone()
-                        };
-                        let banned = member.role == "banned";
-                        let name_color = member
-                            .role_color
-                            .as_deref()
-                            .and_then(hex_color)
-                            .unwrap_or(c.text);
-                        let name_btn = button(
-                            text(format!("{} {}", avatar(&member.avatar_emoji), name)).size(13).color(name_color),
-                        )
-                        .padding([4, 5])
-                        .on_press(Ui::Profile(member.user_id, ProfileAnchor::Chat))
-                        .style(button_style(c, ButtonKind::Plain));
-                        let mut header = row![name_btn].spacing(6).align_y(Alignment::Center);
-                        if banned {
-                            header = header.push(pill(app, t.get("Banned").to_owned()));
-                        }
-                        let mut actions = row![].spacing(4);
-                        let locked = member.role == "owner"
-                            || (!i_am_owner && member.rank >= my_rank)
-                            || self_member;
-                        if my_perms.manage_roles && !locked && !banned {
-                            actions = actions.push(chip(
-                                app,
-                                t.get("No role").to_owned(),
-                                Ui::Run(Action::AssignRole(server.id, member.user_id, None)),
-                                member.role_id.is_none(),
-                            ));
-                            for role in &app.roles {
-                                if role.rank >= my_rank
-                                    || !my_perms.can_grant(&role.permissions)
-                                {
-                                    continue;
-                                }
-                                actions = actions.push(chip(
-                                    app,
-                                    role.name.clone(),
-                                    Ui::Run(Action::AssignRole(server.id, member.user_id, Some(role.id))),
-                                    member.role_id == Some(role.id),
-                                ));
+                                    "Server name",
+                                    input(app, "Server name", &app.name, Field::Name).into(),
+                                ))
+                                .push(
+                                    container(
+                                        action(
+                                            app,
+                                            "Save name",
+                                            Ui::Run(Action::RenameServer(
+                                                server.id,
+                                                app.name.trim().to_owned(),
+                                            )),
+                                            ButtonKind::Primary,
+                                        ),
+                                    )
+                                    .width(Length::Fill),
+                                );
+                            if i_am_owner {
+                                pane = pane.push(
+                                    container(
+                                        label_action(
+                                            app,
+                                            t.get("Delete server").to_owned(),
+                                            Ui::OpenDialog(Dialog::DeleteServerConfirm {
+                                                server: server.id,
+                                                name: server.name.clone(),
+                                            }),
+                                            ButtonKind::Danger,
+                                        ),
+                                    )
+                                    .width(Length::Fill),
+                                );
                             }
-                        } else if let Some(role_name) = &member.role_name {
-                            actions = actions.push(pill(app, role_name.clone()));
-                        }
-                        let can_touch = !self_member && (i_am_owner || member.rank < my_rank);
-                        if banned {
-                            if my_perms.ban && can_touch {
-                                actions = actions.push(label_action(
-                                    app,
-                                    t.get("Unban").to_owned(),
-                                    Ui::Confirm(Action::KickMember(server.id, member.user_id, "unban")),
-                                    ButtonKind::Plain,
-                                ));
-                            }
-                        } else if member.role != "owner" && can_touch {
-                            if my_perms.kick {
-                                actions = actions.push(label_action(
-                                    app,
-                                    t.get("Kick").to_owned(),
-                                    Ui::Confirm(Action::KickMember(server.id, member.user_id, "kick")),
-                                    ButtonKind::Plain,
-                                ));
-                            }
-                            if my_perms.ban {
-                                actions = actions.push(label_action(
-                                    app,
-                                    t.get("Ban").to_owned(),
-                                    Ui::Confirm(Action::KickMember(server.id, member.user_id, "ban")),
-                                    ButtonKind::Plain,
-                                ));
+                            if !app.console_error.is_empty() {
+                                pane = pane.push(console_status_line(app, &app.console_error, true));
                             }
                         }
-                        pane = pane.push(
-                            container(column![header, actions.wrap()].spacing(4))
-                                .padding(7)
-                                .width(Length::Fill)
-                                .style(plain_container(c, c.bg)),
-                        );
                     }
-                }
-                ConsoleTab::Roles => {
-                    let can_edit = my_perms.manage_roles && my_rank > 0;
-                    if app.roles.is_empty() {
-                        pane = pane.push(label(app, "Loading…"));
-                    }
-                    for role in &app.roles {
-                        let owner = role.rank >= 1000;
-                        let role_color = role
-                            .color
-                            .as_deref()
-                            .and_then(hex_color)
-                            .unwrap_or(c.muted);
-                        let granted = permission_keys()
-                            .into_iter()
-                            .filter(|(key, _, _)| has_permission(&role.permissions, key))
-                            .map(|(_, title, _)| t.get(title))
-                            .collect::<Vec<_>>();
-                        let summary = if granted.is_empty() {
-                            t.get("without permissions").to_owned()
-                        } else {
-                            granted.join(" · ")
-                        };
-                        let mut head = row![
-                            container(Space::new(10.0, 10.0)).style(move |_| container::Style {
-                                background: Some(role_color.into()),
-                                border: Border::default().rounded(5),
-                                ..Default::default()
-                            }),
-                            text(role.name.clone()).size(14),
-                        ]
-                        .spacing(7)
-                        .align_y(Alignment::Center);
-                        if owner {
-                            head = head.push(pill(app, t.get("Owner").to_owned()));
-                        }
-                        let mut actions = row![].spacing(5);
-                        if can_edit && !owner && role.rank < my_rank {
-                            actions = actions.push(label_action(
-                                app,
-                                t.get("Edit").to_owned(),
-                                Ui::OpenRoleEditor(Some(role.id)),
-                                ButtonKind::Plain,
-                            ));
-                            actions = actions.push(label_action(
-                                app,
-                                t.get("Delete").to_owned(),
-                                Ui::Confirm(Action::DeleteRole(server.id, role.id)),
-                                ButtonKind::Danger,
-                            ));
-                        }
-                        pane = pane.push(
-                            container(
-                                column![
-                                    head,
-                                    text(summary).size(10).color(c.muted),
-                                    actions.wrap(),
-                                ]
-                                .spacing(3),
+                    ConsoleTab::Members => {
+                        let mut list = column![].spacing(6).width(Length::Fill);
+                        for member in &app.console_members {
+                            let self_member = Some(member.user_id) == mine;
+                            let name = if member.display_name.is_empty() {
+                                member.username.clone()
+                            } else {
+                                member.display_name.clone()
+                            };
+                            let banned = member.role == "banned";
+                            let name_color = member
+                                .role_color
+                                .as_deref()
+                                .and_then(hex_color)
+                                .unwrap_or(c.text);
+                            let name_btn = button(
+                                text(format!("{} {}", avatar(&member.avatar_emoji), name))
+                                    .size(14)
+                                    .color(name_color),
                             )
-                            .padding(7)
-                            .width(Length::Fill)
-                            .style(plain_container(c, c.bg)),
-                        );
-                    }
-                    if can_edit {
-                        pane = pane.push(label_action(
-                            app,
-                            format!("+ {}", t.get("New role")),
-                            Ui::OpenRoleEditor(None),
-                            ButtonKind::Primary,
-                        ));
-                    } else {
-                        pane = pane.push(
-                            text(t.get("Only someone with \"Manage roles\" can change role permissions."))
-                                .size(11)
-                                .color(c.muted),
-                        );
-                    }
-                }
-                ConsoleTab::Channels => {
-                    let can_edit = my_perms.manage_channels;
-                    if app.channels.is_empty() {
-                        pane = pane.push(label(app, "No channels yet"));
-                    }
-                    for channel in &app.channels {
-                        let voice = channel.kind == "voice";
-                        let mut row = row![
-                            text(if voice { "🔈" } else { "#" }).size(14).color(c.muted),
-                            text(channel.name.clone()).size(14),
-                            pill(app, t.get(if voice { "Voice" } else { "Text" }).to_owned()),
-                        ]
-                        .spacing(6)
-                        .align_y(Alignment::Center);
-                        if can_edit {
-                            row = row.push(horizontal_space()).push(label_action(
+                            .padding(0)
+                            .on_press(Ui::Profile(member.user_id, ProfileAnchor::Chat))
+                            .style(move |_, status| button::Style {
+                                background: None,
+                                text_color: if status == button::Status::Hovered {
+                                    mix(name_color, Color::WHITE, 0.2)
+                                } else {
+                                    name_color
+                                },
+                                border: Border::default(),
+                                shadow: Shadow::default(),
+                                ..button::Style::default()
+                            });
+                            let mut who = row![name_btn].spacing(8).align_y(Alignment::Center);
+                            if banned {
+                                who = who.push(console_member_tag(app, t.get("Banned").to_owned()));
+                            }
+                            let who = who.wrap();
+                            let mut actions = row![].spacing(6).align_y(Alignment::Center);
+                            let locked = member.role == "owner"
+                                || (!i_am_owner && member.rank >= my_rank);
+                            if my_perms.manage_roles
+                                && !locked
+                                && !self_member
+                                && !banned
+                            {
+                                let mut options = vec![Choice::new(t.get("No role"), "")];
+                                for role in &app.roles {
+                                    if role.rank >= my_rank
+                                        || !my_perms.can_grant(&role.permissions)
+                                    {
+                                        continue;
+                                    }
+                                    options.push(Choice::new(role.name.clone(), role.id.to_string()));
+                                }
+                                let selected_value = member.role_id.map(|id| id.to_string()).unwrap_or_default();
+                                let selected = options
+                                    .iter()
+                                    .find(|choice| choice.value == selected_value)
+                                    .cloned()
+                                    .or_else(|| options.first().cloned());
+                                actions = actions.push(
+                                    select_choice(app, options, selected, move |choice| {
+                                        let role_id = choice.value.parse::<i64>().ok();
+                                        Ui::Run(Action::AssignRole(server.id, member.user_id, role_id))
+                                    })
+                                    .width(190),
+                                );
+                            } else if let Some(role_name) = &member.role_name {
+                                actions = actions.push(
+                                    text(role_name.clone()).size(12).color(c.muted),
+                                );
+                            }
+                            let can_touch = !self_member && (i_am_owner || member.rank < my_rank);
+                            if banned {
+                                if my_perms.ban && can_touch {
+                                    actions = actions.push(mini_button(
+                                        app,
+                                        t.get("Unban").to_owned(),
+                                        Some(Ui::OpenDialog(Dialog::MemberModerationConfirm {
+                                            server: server.id,
+                                            user_id: member.user_id,
+                                            username: name.clone(),
+                                            action: "unban",
+                                            label: "Unban",
+                                        })),
+                                        false,
+                                    ));
+                                }
+                            } else if member.role != "owner" && can_touch {
+                                if my_perms.kick {
+                                    actions = actions.push(mini_button(
+                                        app,
+                                        t.get("Kick").to_owned(),
+                                        Some(Ui::OpenDialog(Dialog::MemberModerationConfirm {
+                                            server: server.id,
+                                            user_id: member.user_id,
+                                            username: name.clone(),
+                                            action: "kick",
+                                            label: "Kick",
+                                        })),
+                                        false,
+                                    ));
+                                }
+                                if my_perms.ban {
+                                    actions = actions.push(mini_button(
+                                        app,
+                                        t.get("Ban").to_owned(),
+                                        Some(Ui::OpenDialog(Dialog::MemberModerationConfirm {
+                                            server: server.id,
+                                            user_id: member.user_id,
+                                            username: name.clone(),
+                                            action: "ban",
+                                            label: "Ban",
+                                        })),
+                                        true,
+                                    ));
+                                }
+                            }
+                            let content = row![
+                                container(who).width(Length::Fill),
+                                container(actions.wrap()),
+                            ]
+                            .spacing(10)
+                            .align_y(Alignment::Center)
+                            .width(Length::Fill);
+                            list = list.push(console_row(app, content.into()));
+                        }
+                        if app.console_members.is_empty() {
+                            list = list.push(console_status_line(
                                 app,
-                                t.get("Delete").to_owned(),
-                                Ui::Confirm(Action::DeleteChannel(server.id, channel.id)),
-                                ButtonKind::Danger,
+                                t.get("No members yet"),
+                                false,
                             ));
                         }
-                        pane = pane.push(
-                            container(row)
-                                .padding(7)
-                                .width(Length::Fill)
-                                .style(plain_container(c, c.bg)),
-                        );
+                        pane = pane.push(clean_scrollable(list).height(Length::Shrink));
                     }
-                    let text_count = app.channels.iter().filter(|channel| channel.kind != "voice").count();
-                    let voice_count = app.channels.iter().filter(|channel| channel.kind == "voice").count();
-                    pane = pane.push(
-                        text(format!(
+                    ConsoleTab::Roles => {
+                        let can_edit = my_perms.manage_roles && my_rank > 0;
+                        let mut list = column![].spacing(6).width(Length::Fill);
+                        for role in &app.roles {
+                            let owner = role.rank >= 1000;
+                            let role_color = role
+                                .color
+                                .as_deref()
+                                .and_then(hex_color)
+                                .unwrap_or(c.muted);
+                            let dot = container(Space::new(10.0, 10.0)).style(move |_| {
+                                container::Style {
+                                    background: Some(role_color.into()),
+                                    border: Border {
+                                        color: Color::from_rgba(1.0, 1.0, 1.0, 0.18),
+                                        width: 1.0,
+                                        radius: c.radius(0.0).into(),
+                                    },
+                                    ..Default::default()
+                                }
+                            });
+                            let granted = permission_keys()
+                                .into_iter()
+                                .filter(|(key, _, _)| has_permission(&role.permissions, key))
+                                .map(|(_, title, _)| t.get(title).to_lowercase())
+                                .collect::<Vec<_>>();
+                            let summary = if granted.is_empty() {
+                                t.get("without permissions").to_lowercase()
+                            } else {
+                                granted.join(" · ")
+                            };
+                            let mut head = row![dot, text(role.name.clone()).size(14).color(c.text)]
+                                .spacing(8)
+                                .align_y(Alignment::Center);
+                            if owner {
+                                head = head.push(console_member_tag(app, t.get("Owner").to_owned()));
+                            }
+                            let left = column![
+                                head,
+                                container(text(summary).size(11).color(c.muted))
+                                    .width(Length::Fill)
+                                    .clip(true),
+                            ]
+                            .spacing(4)
+                            .width(Length::Fill);
+                            let mut actions = row![].spacing(6).align_y(Alignment::Center);
+                            if can_edit && !owner && role.rank < my_rank {
+                                actions = actions.push(mini_button(
+                                    app,
+                                    t.get("Edit").to_owned(),
+                                    Some(Ui::OpenRoleEditor(Some(role.id))),
+                                    false,
+                                ));
+                                actions = actions.push(mini_button(
+                                    app,
+                                    t.get("Delete").to_owned(),
+                                    Some(Ui::Confirm(Action::DeleteRole(server.id, role.id))),
+                                    true,
+                                ));
+                            }
+                            let content = row![container(left).width(Length::Fill), actions]
+                                .spacing(10)
+                                .align_y(Alignment::Center)
+                                .width(Length::Fill);
+                            list = list.push(console_row(app, content.into()));
+                        }
+                        if app.roles.is_empty() {
+                            list = list.push(console_status_line(app, t.get("No roles yet"), false));
+                        }
+                        pane = pane.push(clean_scrollable(list).height(Length::Shrink));
+                        let mut footer = row![].spacing(10).align_y(Alignment::Center);
+                        if can_edit {
+                            footer = footer.push(secondary_natural(
+                                app,
+                                format!("+ {}", t.get("New role")),
+                                Ui::OpenRoleEditor(None),
+                            ));
+                        } else {
+                            footer = footer.push(
+                                text(t.get("Only someone with \"Manage roles\" can change role permissions."))
+                                    .size(12)
+                                    .color(c.muted)
+                                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                            );
+                        }
+                        pane = pane.push(container(footer.wrap()).width(Length::Fill));
+                    }
+                    ConsoleTab::Channels => {
+                        let can_edit = my_perms.manage_channels;
+                        let mut list = column![].spacing(6).width(Length::Fill);
+                        for channel in &app.channels {
+                            let voice = channel.kind == "voice";
+                            let mut line = row![
+                                container(
+                                    text(if voice { "🔈" } else { "#" })
+                                        .size(13)
+                                        .color(c.muted)
+                                )
+                                .width(18)
+                                .center_x(Length::Fill),
+                                text(channel.name.clone()).size(14).color(c.text),
+                                console_member_tag(
+                                    app,
+                                    t.get(if voice { "Voice" } else { "Text" }).to_owned(),
+                                ),
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center);
+                            if can_edit {
+                                line = line.push(horizontal_space()).push(mini_button(
+                                    app,
+                                    t.get("Delete").to_owned(),
+                                    Some(Ui::OpenDialog(Dialog::DeleteChannelConfirm {
+                                        server: server.id,
+                                        channel: channel.id,
+                                        name: channel.name.clone(),
+                                        voice,
+                                    })),
+                                    true,
+                                ));
+                            }
+                            list = list.push(console_row(app, line.into()));
+                        }
+                        if app.channels.is_empty() {
+                            list = list.push(console_status_line(
+                                app,
+                                t.get("No channels yet"),
+                                false,
+                            ));
+                        }
+                        pane = pane.push(clean_scrollable(list).height(Length::Shrink));
+                        let text_count = app.channels.iter().filter(|c| c.kind != "voice").count();
+                        let voice_count = app.channels.iter().filter(|c| c.kind == "voice").count();
+                        let hint = text(format!(
                             "{} {text_count} / {}, {} {voice_count} / {}.",
                             t.get("Text"),
                             app.rtc_config.text_channels_limit.unwrap_or(4),
                             t.get("Voice"),
                             app.rtc_config.voice_channels_limit.unwrap_or(2),
                         ))
-                        .size(11)
-                        .color(c.muted),
-                    );
-                    if can_edit {
-                        pane = pane
-                            .push(label(app, "New channel"))
-                            .push(input(app, "Channel name", &app.channel_name, Field::ChannelName))
+                        .size(12)
+                        .color(c.muted);
+                        let mut footer = row![hint].spacing(10).align_y(Alignment::Center);
+                        if can_edit {
+                            let name_input = input(
+                                app,
+                                "Channel name",
+                                &app.channel_name,
+                                Field::ChannelName,
+                            )
+                            .on_submit(Ui::Run(Action::CreateChannel(
+                                server.id,
+                                if app.channel_kind == "voice" { "voice" } else { "text" },
+                            )));
+                            let kind_options = vec![
+                                Choice::new(t.get("Text"), "text"),
+                                Choice::new(t.get("Voice"), "voice"),
+                            ];
+                            let kind_selected = kind_options
+                                .iter()
+                                .find(|choice| choice.value == app.channel_kind)
+                                .cloned()
+                                .or_else(|| kind_options.first().cloned());
+                            footer = footer.push(
+                                container(name_input)
+                                    .width(Length::Fill)
+                                    .max_width(260),
+                            )
                             .push(
-                                row![
-                                    chip(
-                                        app,
-                                        t.get("Text").to_owned(),
-                                        Ui::ChannelKind("text"),
-                                        app.channel_kind != "voice",
-                                    ),
-                                    chip(
-                                        app,
-                                        t.get("Voice").to_owned(),
-                                        Ui::ChannelKind("voice"),
-                                        app.channel_kind == "voice",
-                                    ),
-                                    label_action(
-                                        app,
-                                        t.get("Create").to_owned(),
-                                        Ui::Run(Action::CreateChannel(
-                                            server.id,
-                                            if app.channel_kind == "voice" { "voice" } else { "text" },
-                                        )),
-                                        ButtonKind::Primary,
-                                    ),
-                                ]
-                                .spacing(6)
-                                .align_y(Alignment::Center)
-                                .wrap(),
-                            );
+                                select_choice(app, kind_options, kind_selected, |choice| {
+                                    Ui::ChannelKind(if choice.value == "voice" {
+                                        "voice"
+                                    } else {
+                                        "text"
+                                    })
+                                })
+                                .width(120),
+                            )
+                            .push(secondary_natural(
+                                app,
+                                t.get("Create").to_owned(),
+                                Ui::Run(Action::CreateChannel(
+                                    server.id,
+                                    if app.channel_kind == "voice" { "voice" } else { "text" },
+                                )),
+                            ));
+                        }
+                        pane = pane.push(container(footer.wrap()).width(Length::Fill));
                     }
                 }
             }
+            if !app.console_error.is_empty() && !app.console_loading {
+                pane = pane.push(console_status_line(app, &app.console_error, true));
+            }
             column![
-                text(format!("{}: {}", t.get("Server"), server.name)).size(19),
-                tabs.wrap(),
-                clean_scrollable(container(pane).padding(iced::Padding::default().top(4))).height(Length::Shrink),
-                action(app, "Close", Ui::Close, ButtonKind::Plain),
+                text(format!("{} \"{}\"", t.get("Server"), server.name))
+                    .size(16)
+                    .font(ui_font(Weight::Medium)),
+                tabs_block,
+                container(clean_scrollable(pane).height(Length::Shrink))
+                    .width(Length::Fill),
+                container(action(app, "Close", Ui::Close, ButtonKind::Primary))
+                    .width(Length::Fill)
+                    .align_x(Alignment::End)
+                    .padding(iced::Padding::default().top(10)),
             ]
-            .spacing(10)
+            .spacing(12)
+            .width(Length::Fill)
             .into()
         }
         Dialog::RoleEditor(_role_id) => {
             let editing = app.role_edit_id.is_some();
             let title = if editing {
-                format!("{}: {}", t.get("Role"), app.role_name)
+                format!("{} \"{}\"", t.get("Role"), app.role_name)
             } else {
                 t.get("New role").to_owned()
             };
-            let mut body = column![text(title).size(19)].spacing(9);
-            body = body
-                .push(label(app, "Name"))
-                .push(input(app, "For example, \"Moderator\"", &app.role_name, Field::RoleName))
-                .push(label(app, "Color"))
-                .push(input(app, "#99aab5 or empty", &app.role_color, Field::RoleColor))
-                .push(label(app, "Rank (higher means a higher role)"))
-                .push(input(app, "0–99", &app.role_rank, Field::RoleRank))
-                .push(label(app, "Permissions"));
+            let mut body = column![
+                text(title).size(16).font(ui_font(Weight::Medium)),
+                container(
+                    column![
+                        text(t.get("Name")).size(12).color(c.muted),
+                        input(app, "For example, \"Moderator\"", &app.role_name, Field::RoleName),
+                    ]
+                    .spacing(6)
+                    .width(Length::Fill),
+                ),
+                container(
+                    column![
+                        text(t.get("Color")).size(12).color(c.muted),
+                        row![
+                            button(
+                                container(Space::new(38.0, 30.0)).style(move |_| {
+                                    container::Style {
+                                        background: Some(
+                                            hex_color(if app.role_color.trim().is_empty() {
+                                                "#99aab5"
+                                            } else {
+                                                &app.role_color
+                                            })
+                                            .unwrap_or(rgb(0x99aab5))
+                                            .into(),
+                                        ),
+                                        border: Border {
+                                            color: c.border,
+                                            width: 1.0,
+                                            radius: c.radius(0.0).into(),
+                                        },
+                                        ..Default::default()
+                                    }
+                                }),
+                            )
+                            .padding(0)
+                            .on_press(Ui::RoleColorCycle)
+                            .style(move |_, _| button::Style {
+                                background: None,
+                                text_color: c.text,
+                                border: Border::default(),
+                                shadow: Shadow::default(),
+                                ..button::Style::default()
+                            }),
+                            container(input(
+                                app,
+                                "#99aab5 or empty",
+                                &app.role_color,
+                                Field::RoleColor,
+                            ))
+                            .width(Length::Fill),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center)
+                        .width(Length::Fill),
+                    ]
+                    .spacing(6)
+                    .width(Length::Fill),
+                ),
+                container(
+                    column![
+                        text(t.get("Rank (higher means a higher role)")).size(12).color(c.muted),
+                        input(app, "0–99", &app.role_rank, Field::RoleRank),
+                    ]
+                    .spacing(6)
+                    .width(Length::Fill),
+                ),
+            ]
+            .spacing(10)
+            .width(Length::Fill);
             let my_perms = app
                 .server
                 .and_then(|id| app.lists.servers.iter().find(|server| server.id == id))
                 .map(|server| server.permissions)
                 .unwrap_or_default();
-            for (key, title_key, hint_key) in permission_keys() {
+            let mut left = column![].spacing(8).width(Length::Fill);
+            let mut right = column![].spacing(8).width(Length::Fill);
+            for (index, (key, title_key, hint_key)) in permission_keys().into_iter().enumerate() {
                 let allowed = has_permission(&my_perms, key);
-                body = body.push(check_with(
-                    app,
-                    format!("{} — {}", t.get(title_key), t.get(hint_key)),
-                    has_permission(&app.role_permissions, key),
-                    allowed.then_some(Ui::RolePerm(key)),
-                ));
-            }
-            body = body.push(
-                row![
-                    action(app, "Cancel", Ui::Close, ButtonKind::Plain),
-                    action(app, "Save", Ui::SaveRole, ButtonKind::Primary),
+                let event = allowed.then_some(Ui::RolePerm(key));
+                let item: Element<'a, Ui> = row![
+                    web_checkbox(app, has_permission(&app.role_permissions, key), event),
+                    column![
+                        text(t.get(title_key)).size(12).color(c.text),
+                        text(t.get(hint_key)).size(11).color(c.muted).line_height(1.35),
+                    ]
+                    .spacing(1)
+                    .width(Length::Fill),
                 ]
-                .spacing(8),
+                .spacing(8)
+                .align_y(Alignment::Start)
+                .into();
+                if index % 2 == 0 {
+                    left = left.push(item);
+                } else {
+                    right = right.push(item);
+                }
+            }
+            let permissions = container(
+                column![
+                    text(t.get("Permissions")).size(12).color(c.muted),
+                    row![left, right]
+                        .spacing(14)
+                        .align_y(Alignment::Start)
+                        .width(Length::Fill),
+                ]
+                .spacing(8)
+                .width(Length::Fill),
+            )
+            .padding(12)
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                border: Border {
+                    color: c.border,
+                    width: 1.0,
+                    radius: c.radius(0.0).into(),
+                },
+                ..Default::default()
+            });
+            body = body.push(permissions);
+            body = body.push(
+                container(
+                    row![
+                        action(app, "Cancel", Ui::Close, ButtonKind::Plain),
+                        action(app, "Save", Ui::SaveRole, ButtonKind::Primary),
+                    ]
+                    .spacing(14),
+                )
+                .width(Length::Fill)
+                .align_x(Alignment::End)
+                .padding(iced::Padding::default().top(22)),
             );
             body.into()
         }
@@ -5820,12 +10222,13 @@ fn modal_frame<'a>(
     width: f32,
 ) -> Element<'a, Ui> {
     let c = Colors::from(app);
-    let dialog = container(clean_scrollable(inner))
+    let max_height = (app.window_height * 0.86).clamp(240.0, 2000.0);
+    let dialog = container(clean_scrollable(inner).height(Length::Shrink))
         .width(width)
-        .max_height(660)
+        .max_height(max_height)
         .padding(20)
         .style(move |_| container::Style {
-            background: Some(c.bg_dark.into()),
+            background: Some(c.bg_darker.into()),
             border: Border {
                 color: c.border,
                 width: 1.0,

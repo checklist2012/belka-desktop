@@ -64,6 +64,7 @@ pub struct Controls {
     pub screen_audio: AtomicBool,
     pub push_to_talk: AtomicBool,
     pub ptt_held: AtomicBool,
+    pub noise: Arc<AtomicBool>,
 }
 
 impl Controls {
@@ -644,7 +645,8 @@ fn audio(
     started: oneshot::Sender<bool>,
 ) {
     let host = cpal::default_host();
-    let noise = Arc::new(AtomicBool::new(noise_suppression));
+    let _ = noise_suppression;
+    let noise = controls.noise.clone();
     let capture = tagged_microphone(&host, tx.clone(), &microphone, noise, rtc_audio);
     let playback = output_stream(&host, mixer, controls.clone(), &preferred);
     let ok = notices

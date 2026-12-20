@@ -283,6 +283,12 @@ pub struct Server {
     #[serde(default)]
     pub owner_id: i64,
     #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub channel_id: i64,
+    #[serde(default)]
+    pub member_count: i64,
+    #[serde(default)]
     pub permissions: ServerPermissions,
 }
 
@@ -371,6 +377,12 @@ pub struct Friend {
 pub struct Invitation {
     #[serde(default, alias = "invite_id")]
     pub id: i64,
+    #[serde(default)]
+    pub from_user: i64,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub avatar_emoji: String,
     #[serde(default, alias = "name", alias = "conversation_name")]
     pub display_name: String,
     #[serde(default)]

@@ -266,6 +266,21 @@ pub enum PromptAction {
     DonationProofName(String),
     BadgeArtistUrl,
     BadgeArtistNote(String),
+    SelfDeletePassword,
+    SelfDeleteTotp,
+}
+
+pub fn prompt_max_length(action: &PromptAction) -> usize {
+    match action {
+        PromptAction::CreateRoom => 100,
+        PromptAction::CreateServer | PromptAction::RenameServer(_) => 48,
+        PromptAction::JoinInvite => 200,
+        PromptAction::DonationProofUrl | PromptAction::DonationProofName(_) => 200,
+        PromptAction::BadgeArtistUrl | PromptAction::BadgeArtistNote(_) => 200,
+        PromptAction::SelfDeletePassword => 128,
+        PromptAction::SelfDeleteTotp => 6,
+        _ => 32,
+    }
 }
 
 #[derive(Clone)]
@@ -315,6 +330,12 @@ pub struct Call {
     pub video: BTreeMap<(i64, u8), (Instant, iced::widget::image::Handle)>,
     pub zoom: HashSet<(i64, u8)>,
     pub hover_tile: Option<(i64, u8)>,
+    pub screen_focus: Option<i64>,
+    pub camera_focus: Option<i64>,
+    pub show_camera_grid: bool,
+    pub panel_hovered: bool,
+    pub panel_focus: bool,
+    pub screen_monitor: u32,
     pub reactions: Vec<(Instant, String, i64)>,
     pub playback: belka_media::Playback,
     rtc_users: Vec<i64>,
@@ -323,6 +344,7 @@ pub struct Call {
     pub admin_muted: bool,
     pub camera_index: u32,
     pub captures: HashMap<video::Source, (u64, video::CaptureHandle)>,
+    pub resume_sources: HashSet<video::Source>,
     video_tx: Option<mpsc::Sender<video::Capture>>,
     recipients: Option<watch::Sender<Vec<i64>>>,
     pub attempts: u8,
@@ -383,6 +405,7 @@ pub enum Action {
     CreateServer,
     JoinServer,
     JoinCode(String),
+    InviteFriend(i64, String),
     SetPresence(&'static str),
     Nickname,
     Reaction(i64, String),
@@ -401,7 +424,7 @@ pub enum Action {
     OpenServer(i64),
     RequestBadge(&'static str),
     ReviewBadge(i64, bool),
-    RemoveBadge(i64, String),
+    RemoveBadge(i64, String, String),
     GrantBadge(i64, String),
     DeleteConversation(i64),
     KickMember(i64, i64, &'static str),
@@ -412,7 +435,7 @@ pub enum Action {
     PatchNoteCreate(String, String, String),
     DonationSave(String),
     OpenLink(String),
-    AdminDeleteUser(i64),
+    AdminDeleteUser(i64, String),
     SaveRole(i64, Option<i64>),
     DeleteRole(i64, i64),
     AssignRole(i64, i64, Option<i64>),
@@ -503,6 +526,7 @@ pub enum Ui {
     Jump(i64),
     Attach,
     Upload,
+    FilePicked(u64, Option<PathBuf>),
     Uploaded(u64, i64, Result<Option<String>, String>),
     Link(String),
     PlayVoice(i64),
@@ -535,6 +559,12 @@ pub enum Ui {
     SwitchCamera,
     ToggleScreenAudio,
     Hover(Option<(i64, u8)>),
+    CallPanelHover(bool),
+    ScreenFocus(Option<i64>),
+    ZoomCamera(i64),
+    StageCloseScreen,
+    StageCloseCamera,
+    CaptureMonitor(u32),
     MixMute(i64),
     MixVolume(i64, f32),
     BlockDm(i64),
@@ -576,6 +606,21 @@ pub enum Ui {
     ConsoleMembers(u64, i64, Result<Vec<Member>, String>),
     StatsLoaded(Result<PublicStats, String>),
     SaveDonation(String),
+    AllowNotifications,
+    DmPolicyChoice(String),
+    TotpStatus(String),
+    PatchEditOpen(i64),
+    PatchEditInput(String),
+    BioEditorAction(iced::widget::text_editor::Action),
+    PatchBodyAction(iced::widget::text_editor::Action),
+    PatchEditAction(iced::widget::text_editor::Action),
+    PatchEditSave,
+    PatchEditCancel,
+    InvitePreviewForJoin(u64, String, Result<belka_protocol::InvitePreview, String>),
+    CameraDevices(u64, Vec<(String, String)>),
+    Resized(f32, f32),
+    CursorMoved(f32, f32),
+    OpenProfileLink(String),
     NoiseSuppression(bool),
     PushToTalk(bool),
     Ptt(bool),
@@ -583,7 +628,18 @@ pub enum Ui {
     AdminAutoUpdate(bool),
     AdminWebrtc(bool),
     ConsoleTab(ConsoleTab),
+    AdminUpdateBanner(u64, Result<UpdateCheck, String>),
+    DismissAdminUpdate,
     ChannelKind(&'static str),
+    ChannelContext {
+        server: i64,
+        channel: i64,
+        name: String,
+        voice: bool,
+        can_delete: bool,
+    },
+    InviteFriendChoice(String),
+    RoleColorCycle,
     MixVolumeAbs(i64, f32),
     Noop,
 }
@@ -632,6 +688,31 @@ pub enum Dialog {
     BadgeRequest(&'static str),
     BadgeRequests,
     InviteLink(String),
+    JoinInvite {
+        code: String,
+        preview: belka_protocol::InvitePreview,
+    },
+    DeleteChannelConfirm {
+        server: i64,
+        channel: i64,
+        name: String,
+        voice: bool,
+    },
+    DeleteServerConfirm {
+        server: i64,
+        name: String,
+    },
+    MemberModerationConfirm {
+        server: i64,
+        user_id: i64,
+        username: String,
+        action: &'static str,
+        label: &'static str,
+    },
+    InviteFriend {
+        server: i64,
+    },
+    ScreenPicker,
     Workshop,
     Prompt(PromptState),
     MessageActions(i64),
@@ -684,6 +765,7 @@ pub struct App {
     pub nickname: String,
     pub name: String,
     pub invite: String,
+    pub invite_friend_username: String,
     pub group_user: String,
     pub dialogs: Vec<Dialog>,
     pub message_limit: usize,
@@ -709,6 +791,9 @@ pub struct App {
     pub watch: Option<Value>,
     pub audio_outputs: Vec<String>,
     pub bio: String,
+    pub bio_editor: iced::widget::text_editor::Content,
+    pub patch_editor: iced::widget::text_editor::Content,
+    pub patch_edit_editor: iced::widget::text_editor::Content,
     pub dm_policy: String,
     pub patch_version: String,
     pub patch_title: String,
@@ -740,6 +825,46 @@ pub struct App {
     pub audio_inputs: Vec<String>,
     pub stats: Option<PublicStats>,
     pub key_peers: Vec<Peer>,
+    pub key_rows: Vec<(String, String)>,
+    pub camera_devices: Vec<(String, String)>,
+    pub patch_edit_id: Option<i64>,
+    pub patch_edit_body: String,
+    pub patch_loading: bool,
+    pub patch_error: String,
+    pub public_loading: bool,
+    pub public_error: String,
+    pub badge_loading: bool,
+    pub badge_error: String,
+    pub donation_loading: bool,
+    pub donation_error: String,
+    pub console_loading: bool,
+    pub console_error: String,
+    pub patch_notes_loaded: bool,
+    pub admin_update_notice: Option<(String, Instant)>,
+    pub admin_update_checked: bool,
+    pub admin_update_pending: bool,
+    pub pending_join_server: bool,
+    pub pending_auto_open_channel: bool,
+    pub pending_presence: Option<(&'static str, String)>,
+    pub presence_previous: Option<String>,
+    pub pending_profile_delete: Option<i64>,
+    pub profile_action_pending: bool,
+    pub badge_review_pending: Option<i64>,
+    pub dm_policy_dirty: bool,
+    pub bio_dirty: bool,
+    pub totp_status: String,
+    pub totp_was_disable: bool,
+    pub window_width: f32,
+    pub window_height: f32,
+    pub cursor_x: f32,
+    pub cursor_y: f32,
+    pub join_preview_pending: bool,
+    pub message_status: String,
+    pub media_status: String,
+    pub screen_monitors: Vec<(u32, String)>,
+    pub uploading: bool,
+    pub pending_upload_path: Option<PathBuf>,
+    pub history_reset_at: Option<Instant>,
     store: Option<Arc<Store>>,
     prepared: Option<Prepared>,
     connection_task: Option<iced::task::Handle>,
@@ -770,7 +895,7 @@ pub struct App {
     swap_guard: Option<Instant>,
     status_seen: String,
     status_at: Instant,
-    profile_requested: Option<i64>,
+    pub profile_requested: Option<i64>,
     ctl: Option<mpsc::UnboundedSender<Command>>,
     stop_media: Option<oneshot::Sender<()>>,
     stop_sound: Option<oneshot::Sender<()>>,
@@ -848,6 +973,32 @@ pub fn external_link(text: &str) -> bool {
     })
 }
 
+pub fn invite_code_from_input(value: &str) -> String {
+    match url::Url::parse(value) {
+        Ok(url) => url
+            .query_pairs()
+            .find(|(key, _)| key == "invite")
+            .map(|(_, value)| value.into_owned())
+            .unwrap_or_default(),
+        Err(_) => value
+            .trim()
+            .trim_matches('/')
+            .rsplit('/')
+            .next()
+            .unwrap_or("")
+            .to_owned(),
+    }
+}
+
+async fn join_invite(api: &Api, code: &str) -> Result<Option<(i64, String)>, belka_api::Error> {
+    let server: belka_protocol::Server = api
+        .post(&format!("/invites/{code}/join"), &json!({}))
+        .await?
+        .json()
+        .await?;
+    Ok(Some((server.id, server.name)))
+}
+
 impl App {
     pub fn new() -> (Self, Task<Ui>) {
         Self::with_store(Store::open().ok().map(Arc::new))
@@ -907,6 +1058,7 @@ impl App {
             nickname: String::new(),
             name: String::new(),
             invite: String::new(),
+            invite_friend_username: String::new(),
             group_user: String::new(),
             dialogs: Vec::new(),
             message_limit: 500,
@@ -931,6 +1083,9 @@ impl App {
             watch: None,
             audio_outputs: Vec::new(),
             bio: String::new(),
+            bio_editor: iced::widget::text_editor::Content::new(),
+            patch_editor: iced::widget::text_editor::Content::new(),
+            patch_edit_editor: iced::widget::text_editor::Content::new(),
             dm_policy: "all".into(),
             patch_version: String::new(),
             patch_title: String::new(),
@@ -962,6 +1117,46 @@ impl App {
             audio_inputs: Vec::new(),
             stats: None,
             key_peers: Vec::new(),
+            key_rows: Vec::new(),
+            camera_devices: Vec::new(),
+            patch_edit_id: None,
+            patch_edit_body: String::new(),
+            patch_loading: false,
+            patch_error: String::new(),
+            public_loading: false,
+            public_error: String::new(),
+            badge_loading: false,
+            badge_error: String::new(),
+            donation_loading: false,
+            donation_error: String::new(),
+            console_loading: false,
+            console_error: String::new(),
+            patch_notes_loaded: false,
+            admin_update_notice: None,
+            admin_update_checked: false,
+            admin_update_pending: false,
+            pending_join_server: false,
+            pending_auto_open_channel: false,
+            pending_presence: None,
+            presence_previous: None,
+            pending_profile_delete: None,
+            profile_action_pending: false,
+            badge_review_pending: None,
+            dm_policy_dirty: false,
+            bio_dirty: false,
+            totp_status: String::new(),
+            totp_was_disable: false,
+            window_width: 1280.0,
+            window_height: 800.0,
+            cursor_x: 360.0,
+            cursor_y: 160.0,
+            join_preview_pending: false,
+            message_status: String::new(),
+            media_status: String::new(),
+            screen_monitors: Vec::new(),
+            uploading: false,
+            pending_upload_path: None,
+            history_reset_at: None,
             mute_until: None,
             store,
             prepared: None,
@@ -1029,6 +1224,12 @@ impl App {
         let events = event::listen_with(|event, handled, _| match event {
             iced::Event::Window(window::Event::Focused) => Some(Ui::Focus(true)),
             iced::Event::Window(window::Event::Unfocused) => Some(Ui::Focus(false)),
+            iced::Event::Window(window::Event::Resized(size)) => {
+                Some(Ui::Resized(size.width, size.height))
+            }
+            iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                Some(Ui::CursorMoved(position.x, position.y))
+            }
             iced::Event::Keyboard(keyboard::Event::KeyPressed {
                 key: keyboard::Key::Named(keyboard::key::Named::Escape),
                 ..
@@ -1066,11 +1267,20 @@ impl App {
                 Field::ServerUrl => self.server_url = value,
                 Field::Username => self.username = value,
                 Field::Password => self.password = Zeroizing::new(value),
-                Field::Totp => self.totp = Zeroizing::new(value),
                 Field::Draft => self.draft = value,
-                Field::Search => self.search = value,
-                Field::Nickname => self.nickname = value,
-                Field::Name => self.name = value,
+                Field::Search => {
+                    self.search = value;
+                    let query = self.search.trim().to_owned();
+                    if query.is_empty() {
+                        self.found.clear();
+                        return Task::none();
+                    }
+                    return Task::perform(
+                        tokio::time::sleep(Duration::from_millis(300)),
+                        move |_| Ui::Search,
+                    );
+                }
+                Field::Name => self.name = value.chars().take(48).collect(),
                 Field::Invite => self.invite = value,
                 Field::GroupUser => self.group_user = value,
                 Field::DeletePassword => self.delete_password = Zeroizing::new(value),
@@ -1091,39 +1301,58 @@ impl App {
                 Field::ScreenAudio => {
                     self.settings.screen_audio = value;
                     self.save();
-                    self.restart_media();
+                    self.media_status = self
+                        .language
+                        .get("Source will be used on next screen share.")
+                        .to_owned();
                 }
                 Field::Camera => {
                     self.settings.camera = value;
                     self.save();
+                    let index = self.settings.camera.parse::<u32>().unwrap_or(u32::MAX);
                     if let Some(call) = &mut self.call {
-                        call.camera_index = self.settings.camera.parse().unwrap_or(0);
+                        call.camera_index = index;
                     }
                     let active = self
                         .call
                         .as_ref()
                         .is_some_and(|call| call.captures.contains_key(&video::Source::Camera));
                     if active {
-                        if let Some(call) = &mut self.call {
-                            call.captures.remove(&video::Source::Camera);
-                        }
-                        if let Some(user) = self.mine() {
-                            if let Some(call) = &mut self.call {
-                                call.video.remove(&(user, 1));
-                            }
-                        }
-                        return self.capture(video::Source::Camera);
+                        return self.replace_capture(video::Source::Camera);
                     }
                 }
-                Field::Bio => self.bio = value,
-                Field::PatchVersion => self.patch_version = value,
-                Field::PatchTitle => self.patch_title = value,
+                Field::Bio => {
+                    self.bio = value.chars().take(100).collect();
+                    self.bio_dirty = true;
+                }
+                Field::PatchVersion => self.patch_version = value.chars().take(32).collect(),
+                Field::PatchTitle => self.patch_title = value.chars().take(160).collect(),
                 Field::PatchBody => self.patch_body = value,
-                Field::DonationUrl => self.donation_url = value,
-                Field::RoleName => self.role_name = value,
-                Field::RoleColor => self.role_color = value,
-                Field::RoleRank => self.role_rank = value,
-                Field::ChannelName => self.channel_name = value,
+                Field::Totp => {
+                    self.totp = Zeroizing::new(
+                        value
+                            .chars()
+                            .filter(|c| c.is_ascii_digit())
+                            .take(6)
+                            .collect::<String>(),
+                    )
+                }
+                Field::Nickname => self.nickname = value.chars().take(32).collect(),
+                Field::RoleColor => {
+                    let value: String = value.chars().take(7).collect();
+                    self.role_color = value;
+                }
+                Field::RoleRank => {
+                    let value: String = value
+                        .chars()
+                        .filter(|c| c.is_ascii_digit())
+                        .take(2)
+                        .collect();
+                    self.role_rank = value;
+                }
+                Field::DonationUrl => self.donation_url = value.chars().take(1000).collect(),
+                Field::RoleName => self.role_name = value.chars().take(32).collect(),
+                Field::ChannelName => self.channel_name = value.chars().take(32).collect(),
                 Field::AdmMessageLimit => self.adm_message_limit = value,
                 Field::AdmHistoryLimit => self.adm_history_limit = value,
                 Field::AdmTextChannels => self.adm_text_channels = value,
@@ -1137,21 +1366,32 @@ impl App {
                 return self.authenticated(result)
             }
             Ui::Logout => {
+                if let Some(call) = &self.call {
+                    let conversation_id = call.room;
+                    let command = match call.phase {
+                        CallPhase::Outgoing => Command::CallCancel { conversation_id },
+                        CallPhase::Incoming => Command::CallDecline { conversation_id },
+                        CallPhase::Active if call.direct => Command::CallEnd { conversation_id },
+                        CallPhase::Active => Command::VoiceLeave { conversation_id },
+                    };
+                    self.command(command);
+                }
                 let old = self.online.clone();
                 let network = self.settings.network;
                 self.disallow_restoration();
                 self.reset();
+                self.busy = false;
+                self.panel = Panel::Chat;
                 if let Some(online) = old {
-                    self.busy = true;
                     let gen = self.generation;
                     return Task::perform(
                         async move {
-                            forget_saved(network, online.clone()).await;
                             let _ = tokio::time::timeout(
                                 Duration::from_secs(4),
                                 post_empty(&online.api, "/logout"),
                             )
                             .await;
+                            forget_saved(network, online).await;
                         },
                         move |_| Ui::SignedOut(gen),
                     );
@@ -1170,6 +1410,16 @@ impl App {
                     self.audio_outputs = belka_media::output_devices();
                     self.audio_inputs = belka_media::input_devices();
                     if opening_settings {
+                        self.bio_dirty = false;
+                        self.dm_policy_dirty = false;
+                        self.admin_status.clear();
+                        if let Some(profile) = self.lists.profile.as_ref() {
+                            self.bio = profile.bio.clone();
+                            self.bio_editor =
+                                iced::widget::text_editor::Content::with_text(&self.bio);
+                            self.dm_policy = profile.dm_policy.clone();
+                            self.nickname = profile.display_name.clone();
+                        }
                         let logged_in = self.online.is_some();
                         if logged_in {
                             let admin = self.lists.profile.as_ref().is_some_and(|p| p.is_admin);
@@ -1380,8 +1630,8 @@ impl App {
             }
             Ui::NoiseSuppression(enabled) => {
                 self.settings.noise_suppression = enabled;
+                self.controls.noise.store(enabled, Ordering::Relaxed);
                 self.save();
-                self.restart_media();
             }
             Ui::PushToTalk(enabled) => {
                 self.settings.push_to_talk = enabled;
@@ -1392,9 +1642,20 @@ impl App {
                 self.save();
             }
             Ui::Ptt(held) => {
-                self.controls
-                    .ptt_held
-                    .store(held && self.settings.push_to_talk, Ordering::Relaxed);
+                let allow = self.settings.push_to_talk
+                    && self
+                        .call
+                        .as_ref()
+                        .is_some_and(|call| call.phase == CallPhase::Active)
+                    && self.dialogs.is_empty()
+                    && self.show_profile.is_none()
+                    && self.panel == Panel::Chat
+                    && self.connected;
+                if !held || allow {
+                    self.controls
+                        .ptt_held
+                        .store(held && allow, Ordering::Relaxed);
+                }
             }
             Ui::AdminWeekly(value) => self.adm_weekly = value,
             Ui::AdminAutoUpdate(value) => self.adm_auto_update = value,
@@ -1419,13 +1680,34 @@ impl App {
                 self.role_color.clear();
                 self.console_loaded = None;
                 self.console_members.clear();
+                self.pending_auto_open_channel = true;
                 self.clear_chat();
                 return Task::batch([self.load_channels(id), self.load_roles(id)]);
             }
             Ui::Channels(gen, id, result) if gen == self.generation && self.server == Some(id) => {
+                self.console_loading = false;
                 match result {
-                    Ok(channels) => self.channels = channels,
-                    Err(e) => self.status = e,
+                    Ok(channels) => {
+                        self.channels = channels;
+                        if self.pending_auto_open_channel {
+                            self.pending_auto_open_channel = false;
+                            if let Some(first) = self
+                                .channels
+                                .iter()
+                                .find(|channel| channel.kind != "voice")
+                                .cloned()
+                            {
+                                return self.select(first.id, format!("# {}", first.name));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        if matches!(self.dialogs.last(), Some(Dialog::ServerConsole(_))) {
+                            self.console_error = e;
+                        } else {
+                            self.status = e;
+                        }
+                    }
                 }
             }
             Ui::Latest(gen, rev, result) if gen == self.generation && rev == self.list_revision => {
@@ -1445,8 +1727,12 @@ impl App {
                             raw_status: Some(profile.presence_status.clone()),
                         },
                     );
-                    self.bio = profile.bio.clone();
-                    self.dm_policy = profile.dm_policy.clone();
+                    if self.panel != Panel::Settings || !self.bio_dirty {
+                        self.bio = profile.bio.clone();
+                    }
+                    if self.panel != Panel::Settings || !self.dm_policy_dirty {
+                        self.dm_policy = profile.dm_policy.clone();
+                    }
                     if self.nickname.trim().is_empty() {
                         self.nickname = profile.display_name.clone();
                     }
@@ -1466,9 +1752,12 @@ impl App {
                     .collect();
                 self.available_calls = active_calls.into_iter().collect();
                 self.lists = lists;
+                let admin_task = self.maybe_check_admin_updates();
                 if let Some(invite) = invite {
-                    return self.incoming(&invite, false);
+                    let incoming = self.incoming(&invite, false);
+                    return Task::batch([admin_task, incoming]);
                 }
+                return admin_task;
             }
             Ui::GetConfig => return self.get_config(),
             Ui::Configure(gen, Some(config)) if gen == self.generation => {
@@ -1554,9 +1843,10 @@ impl App {
             Ui::Run(action) => return self.action(action),
             Ui::Finished(gen, result) if gen == self.generation => {
                 if self.account_deleting {
-                    self.account_deleting = false;
                     match result {
                         Ok(_) => {
+                            self.account_deleting = false;
+                            self.pending_profile_delete = None;
                             let previous = self.online.clone();
                             let network = self.settings.network;
                             self.disallow_restoration();
@@ -1567,8 +1857,61 @@ impl App {
                             });
                         }
                         Err(e) => {
-                            self.status = e;
+                            let lower = e.to_lowercase();
+                            if self.delete_totp.is_empty()
+                                && (lower.contains("totp")
+                                    || lower.contains("2fa")
+                                    || lower.contains("two-factor")
+                                    || lower.contains("two factor"))
+                            {
+                                self.account_deleting = false;
+                                self.dialogs.push(Dialog::Prompt(PromptState {
+                                    action: PromptAction::SelfDeleteTotp,
+                                    value: String::new(),
+                                }));
+                            } else {
+                                self.account_deleting = false;
+                                self.delete_totp = Zeroizing::default();
+                                self.status = e;
+                            }
                             return Task::none();
+                        }
+                    }
+                }
+                let action_ok = result.is_ok();
+                self.profile_action_pending = false;
+                self.badge_review_pending = None;
+                if let Some((new_status, previous)) = self.pending_presence.take() {
+                    if action_ok {
+                        if let Some(profile) = Arc::make_mut(&mut self.lists).profile.as_mut() {
+                            profile.presence_status = new_status.to_owned();
+                        }
+                        if let Some(id) = self.mine() {
+                            self.presence.insert(
+                                id,
+                                Presence {
+                                    user_id: id,
+                                    online: true,
+                                    status: new_status.to_owned(),
+                                    raw_status: Some(new_status.to_owned()),
+                                },
+                            );
+                        }
+                    } else {
+                        self.presence_previous = Some(previous.clone());
+                        if let Some(profile) = Arc::make_mut(&mut self.lists).profile.as_mut() {
+                            profile.presence_status = previous.clone();
+                        }
+                        if let Some(id) = self.mine() {
+                            self.presence.insert(
+                                id,
+                                Presence {
+                                    user_id: id,
+                                    online: true,
+                                    status: previous.clone(),
+                                    raw_status: Some(previous),
+                                },
+                            );
                         }
                     }
                 }
@@ -1578,22 +1921,67 @@ impl App {
                     if self.cleanup_pending {
                         self.cleanup_pending = false;
                     }
+                    if let Err(e) = &result {
+                        match self.dialogs.last() {
+                            Some(Dialog::ServerConsole(_)) => {
+                                self.console_loading = false;
+                                self.console_error = e.clone();
+                            }
+                            Some(Dialog::PatchNotes) => self.patch_error = e.clone(),
+                            Some(Dialog::BadgeRequests) => self.badge_error = e.clone(),
+                            Some(Dialog::PublicServers) => self.public_error = e.clone(),
+                            Some(Dialog::Donation) | Some(Dialog::ConfigurePayment) => {
+                                self.donation_error = e.clone();
+                            }
+                            _ => {}
+                        }
+                    }
+                    if self.pending_profile_delete.take().is_some() {
+                        // Preserve the open profile when deletion failed.
+                    }
                 } else if let Some(key) = self.pending_success.take() {
                     self.status = self.language.get(key).into();
                     if key == "Limits saved" {
                         self.admin_status = self.status.clone();
                     }
+                    if key == "Patch note saved" {
+                        self.patch_edit_id = None;
+                        self.patch_edit_body.clear();
+                        self.patch_editor = iced::widget::text_editor::Content::new();
+                        self.patch_error.clear();
+                    }
+                }
+                if action_ok {
+                    if let Some(id) = self.pending_profile_delete.take() {
+                        if self
+                            .show_profile
+                            .as_ref()
+                            .is_some_and(|profile| profile.id == id)
+                        {
+                            self.show_profile = None;
+                        }
+                    }
                 }
                 match result {
                     Ok(Some((id, title))) => {
+                        if self.pending_join_server {
+                            self.pending_join_server = false;
+                            self.dialogs.clear();
+                            let server_task = self.update(Ui::Server(id));
+                            return Task::batch([self.refresh(), self.directory(), server_task]);
+                        }
                         return Task::batch([
                             self.select(id, title),
                             self.refresh(),
                             self.directory(),
-                        ])
+                        ]);
                     }
                     Ok(None) => {
                         let mut tasks = vec![self.refresh(), self.directory(), self.get_config()];
+                        if self.pending_join_server {
+                            self.pending_join_server = false;
+                            self.dialogs.clear();
+                        }
                         if let Some(id) = self.server {
                             tasks.push(self.load_channels(id));
                             tasks.push(self.load_roles(id));
@@ -1616,9 +2004,19 @@ impl App {
                             Some(Dialog::PatchNotes) => tasks.push(self.load_patch_notes()),
                             Some(Dialog::PublicServers) => tasks.push(self.load_public_servers()),
                             Some(Dialog::BadgeRequests) => tasks.push(self.load_badge_requests()),
-                            Some(Dialog::ServerConsole(_)) => {
+                            Some(Dialog::Donation) | Some(Dialog::ConfigurePayment) => {
+                                tasks.push(self.load_donation());
+                            }
+                            Some(Dialog::ServerConsole(tab)) => {
                                 if let Some(id) = self.server {
-                                    tasks.push(self.load_console_members(id));
+                                    match tab {
+                                        ConsoleTab::Members => {
+                                            tasks.push(self.load_console_members(id))
+                                        }
+                                        ConsoleTab::Roles => tasks.push(self.load_roles(id)),
+                                        ConsoleTab::Channels => tasks.push(self.load_channels(id)),
+                                        ConsoleTab::Overview => {}
+                                    }
                                 }
                             }
                             _ => {}
@@ -1638,6 +2036,76 @@ impl App {
                 }
             }
             Ui::Roster => self.show_roster = !self.show_roster,
+            Ui::Resized(width, height) => {
+                self.window_width = width.max(320.0);
+                self.window_height = height.max(320.0);
+            }
+            Ui::CursorMoved(x, y) => {
+                self.cursor_x = x;
+                self.cursor_y = y;
+            }
+            Ui::AllowNotifications => {
+                self.status = self.language.get("Notifications enabled").into();
+            }
+            Ui::DmPolicyChoice(policy) => {
+                self.dm_policy = if policy == "friends" {
+                    "friends".into()
+                } else {
+                    "all".into()
+                };
+                self.dm_policy_dirty = true;
+                self.status.clear();
+            }
+            Ui::BioEditorAction(action) => {
+                self.bio_editor.perform(action);
+                self.bio = self.bio_editor.text().chars().take(100).collect();
+                self.bio_dirty = true;
+            }
+            Ui::PatchBodyAction(action) => {
+                self.patch_editor.perform(action);
+                self.patch_body = self.patch_editor.text().chars().take(20_000).collect();
+            }
+            Ui::PatchEditAction(action) => {
+                self.patch_edit_editor.perform(action);
+                self.patch_edit_body = self.patch_edit_editor.text().chars().take(20_000).collect();
+            }
+            Ui::PatchEditOpen(id) => {
+                if let Some(note) = self.patch_notes.iter().find(|note| note.id == id) {
+                    self.patch_edit_id = Some(id);
+                    self.patch_edit_body = note.body.clone();
+                    self.patch_edit_editor =
+                        iced::widget::text_editor::Content::with_text(&note.body);
+                }
+            }
+            Ui::PatchEditInput(value) => {
+                self.patch_edit_body = value.chars().take(20_000).collect();
+            }
+            Ui::PatchEditCancel => {
+                self.patch_edit_id = None;
+                self.patch_edit_body.clear();
+            }
+            Ui::PatchEditSave => {
+                let Some(id) = self.patch_edit_id else {
+                    return Task::none();
+                };
+                let body = self.patch_edit_body.trim().to_owned();
+                if body.is_empty() {
+                    return Task::none();
+                }
+                return self.action(Action::PatchNoteSave(id, body));
+            }
+            Ui::InvitePreviewForJoin(gen, code, result) if gen == self.generation => {
+                self.join_preview_pending = false;
+                match result {
+                    Ok(preview) => {
+                        self.dialogs.push(Dialog::JoinInvite { code, preview });
+                    }
+                    Err(e) => self.status = e,
+                }
+            }
+            Ui::CameraDevices(gen, devices) if gen == self.generation => {
+                self.camera_devices = devices;
+            }
             Ui::Profile(id, anchor) => {
                 if self
                     .show_profile
@@ -1681,6 +2149,9 @@ impl App {
                     if matches!(dialog, Dialog::AddServer) {
                         self.server_url.clear();
                     }
+                    if matches!(dialog, Dialog::Attach) {
+                        self.pending_upload_path = None;
+                    }
                     return Task::none();
                 }
                 if self.show_profile.take().is_some() {
@@ -1722,16 +2193,48 @@ impl App {
                     .get("Message is not loaded — load older messages")
                     .into();
             }
-            Ui::Attach => self.dialogs.push(Dialog::Attach),
-            Ui::Upload => return self.upload(),
+            Ui::Attach => {
+                if self.room().is_some() && !self.uploading {
+                    self.message_status.clear();
+                    let gen = self.generation;
+                    return Task::perform(
+                        async move {
+                            rfd::AsyncFileDialog::new()
+                                .pick_file()
+                                .await
+                                .map(|file| file.path().to_owned())
+                        },
+                        move |path| Ui::FilePicked(gen, path),
+                    );
+                }
+            }
+            Ui::FilePicked(gen, path) if gen == self.generation => {
+                if let Some(path) = path {
+                    self.pending_upload_path = Some(path);
+                    self.dialogs.push(Dialog::Attach);
+                }
+            }
+            Ui::Upload => {
+                if matches!(self.dialogs.last(), Some(Dialog::Attach)) {
+                    self.dialogs.pop();
+                }
+                return self.upload();
+            }
             Ui::Uploaded(gen, id, result) if gen == self.generation && self.room() == Some(id) => {
+                self.uploading = false;
                 match result {
                     Ok(Some(text)) => {
+                        self.message_status.clear();
                         self.draft = text;
                         return self.send();
                     }
-                    Ok(None) => {}
-                    Err(e) => self.status = e,
+                    Ok(None) => {
+                        self.message_status.clear();
+                    }
+                    Err(e) => {
+                        self.message_status = e.clone();
+                        self.status = e;
+                    }
                 }
             }
             Ui::Link(url) if external_link(&url) => {
@@ -1812,6 +2315,35 @@ impl App {
                     }
                 }
             }
+            Ui::DismissAdminUpdate => {
+                self.admin_update_notice = None;
+            }
+            Ui::AdminUpdateBanner(gen, result) if gen == self.generation => {
+                self.admin_update_pending = false;
+                if let Ok(info) = result {
+                    let mut parts = Vec::new();
+                    if info.server_update {
+                        parts.push(format!(
+                            "{}: {}",
+                            self.language.get("New Belka server version available"),
+                            info.server_latest.clone().unwrap_or_default()
+                        ));
+                    }
+                    if info.apk_update {
+                        parts.push(format!(
+                            "{}: {}",
+                            self.language.get("New Android app version available"),
+                            info.apk_latest
+                                .as_ref()
+                                .map(|version| version.version_name.clone())
+                                .unwrap_or_default()
+                        ));
+                    }
+                    if !parts.is_empty() {
+                        self.admin_update_notice = Some((parts.join("\n"), Instant::now()));
+                    }
+                }
+            }
             Ui::CheckUpdate => {
                 if let Some(online) = &self.online {
                     let api = online.api.clone();
@@ -1831,6 +2363,7 @@ impl App {
                     return Task::none();
                 };
                 self.status.clear();
+                self.totp_status.clear();
                 self.password = Zeroizing::default();
                 self.totp = Zeroizing::default();
                 self.dialogs.push(Dialog::Totp {
@@ -1847,30 +2380,57 @@ impl App {
                 self.totp_busy = false;
                 match result {
                     Ok(Some(value)) => {
+                        self.totp_status.clear();
                         if let Some(Dialog::Totp { secret, .. }) = self.dialogs.last_mut() {
                             *secret = Some(value);
                         }
                     }
                     Ok(None) => {
-                        let previous = self.online.clone();
-                        let network = self.settings.network;
-                        self.disallow_restoration();
-                        self.reset();
-                        self.status = self.language.get("Two-factor settings updated. Log in again with a fresh code if needed.").into();
-                        if let Some(online) = previous {
-                            return Task::perform(forget_saved(network, online), |_| Ui::Noop);
+                        let enabled = !self.totp_was_disable;
+                        if let Some(profile) = Arc::make_mut(&mut self.lists).profile.as_mut() {
+                            profile.totp_enabled = enabled;
+                        }
+                        if matches!(self.dialogs.last(), Some(Dialog::Totp { .. })) {
+                            self.dialogs.pop();
+                        }
+                        self.password = Zeroizing::default();
+                        self.totp = Zeroizing::default();
+                        self.totp_status.clear();
+                        self.status = self
+                            .language
+                            .get(if enabled {
+                                "2FA enabled."
+                            } else {
+                                "2FA disabled."
+                            })
+                            .into();
+                        if let Some(online) = &self.online {
+                            let api = online.api.clone();
+                            let control = self.start_control(api);
+                            return Task::batch([control, self.directory()]);
                         }
                     }
                     Err(error) if matches!(self.dialogs.last(), Some(Dialog::Totp { .. })) => {
-                        self.status = error
+                        self.totp_status = error;
                     }
                     _ => {}
                 }
             }
             Ui::Confirm(action) => self.dialogs.push(Dialog::Confirm(action)),
             Ui::ConfirmRun(action) => {
-                if matches!(self.dialogs.last(), Some(Dialog::Confirm(_))) {
+                if matches!(
+                    self.dialogs.last(),
+                    Some(
+                        Dialog::Confirm(_)
+                            | Dialog::DeleteChannelConfirm { .. }
+                            | Dialog::DeleteServerConfirm { .. }
+                            | Dialog::MemberModerationConfirm { .. }
+                    )
+                ) {
                     self.dialogs.pop();
+                }
+                if matches!(action, Action::DeleteAccount) {
+                    self.account_deleting = true;
                 }
                 return self.action(action);
             }
@@ -1880,7 +2440,8 @@ impl App {
             Ui::Keys => return self.keys(),
             Ui::GetKeys(gen, id, result) if gen == self.generation && self.room() == Some(id) => {
                 match result {
-                    Ok((_keys, peers)) => {
+                    Ok((keys, peers)) => {
+                        self.key_rows = keys;
                         self.key_peers = peers;
                         self.dialogs.push(Dialog::Keys);
                     }
@@ -1938,21 +2499,20 @@ impl App {
                     if call.phase != CallPhase::Active {
                         return None;
                     }
-                    color = Some(
-                        REACTION_COLORS[if kind == "laugh" {
-                            call.laugh_color % REACTION_COLORS.len()
-                        } else {
-                            call.heart_color % REACTION_COLORS.len()
-                        }],
-                    );
+                    let index = if kind == "laugh" {
+                        (call.laugh_color + 1) % REACTION_COLORS.len()
+                    } else {
+                        (call.heart_color + 1) % REACTION_COLORS.len()
+                    };
+                    color = Some(REACTION_COLORS[index]);
                     Some(call.room)
                 });
                 if let Some(room) = room {
                     if let Some(call) = &mut self.call {
                         if kind == "laugh" {
-                            call.laugh_color = call.laugh_color.wrapping_add(1);
+                            call.laugh_color = (call.laugh_color + 1) % REACTION_COLORS.len();
                         } else {
-                            call.heart_color = call.heart_color.wrapping_add(1);
+                            call.heart_color = (call.heart_color + 1) % REACTION_COLORS.len();
                         }
                     }
                     self.command(Command::VoiceReaction {
@@ -1985,6 +2545,49 @@ impl App {
                     call.hover_tile = tile;
                 }
             }
+            Ui::CallPanelHover(hovered) => {
+                if let Some(call) = &mut self.call {
+                    call.panel_hovered = hovered;
+                }
+            }
+            Ui::ScreenFocus(next) => {
+                if let Some(call) = &mut self.call {
+                    if next.is_none() || call.screen_focus != next {
+                        call.screen_focus = next;
+                    }
+                }
+                self.send_screen_watch();
+            }
+            Ui::ZoomCamera(user) => {
+                if let Some(call) = &mut self.call {
+                    let key = (user, 1);
+                    if !call.zoom.remove(&key) {
+                        call.zoom.clear();
+                        call.zoom.insert(key);
+                    }
+                }
+            }
+            Ui::StageCloseScreen => {
+                if let Some(call) = &mut self.call {
+                    call.screen_focus = None;
+                }
+                self.send_screen_watch();
+            }
+            Ui::StageCloseCamera => {
+                if let Some(call) = &mut self.call {
+                    call.camera_focus = None;
+                    call.show_camera_grid = true;
+                }
+            }
+            Ui::CaptureMonitor(monitor) => {
+                if matches!(self.dialogs.last(), Some(Dialog::ScreenPicker)) {
+                    self.dialogs.pop();
+                }
+                if let Some(call) = &mut self.call {
+                    call.screen_monitor = monitor;
+                }
+                return self.capture(video::Source::Screen);
+            }
             Ui::MixMute(user) => {
                 if let Some(call) = &mut self.call {
                     call.playback.toggle_muted(user);
@@ -2007,11 +2610,73 @@ impl App {
                 if let Some(Dialog::ServerConsole(current)) = self.dialogs.last_mut() {
                     *current = tab;
                 }
+                self.console_loading = true;
+                self.console_error.clear();
+                match tab {
+                    ConsoleTab::Overview => {}
+                    ConsoleTab::Members => {
+                        if let Some(id) = self.server {
+                            return Task::batch([
+                                self.load_console_members(id),
+                                self.load_roles(id),
+                            ]);
+                        }
+                    }
+                    ConsoleTab::Roles => {
+                        if let Some(id) = self.server {
+                            return Task::batch([
+                                self.load_roles(id),
+                                self.load_console_members(id),
+                            ]);
+                        }
+                    }
+                    ConsoleTab::Channels => {
+                        if let Some(id) = self.server {
+                            return self.load_channels(id);
+                        }
+                    }
+                }
             }
             Ui::ChannelKind(kind) => self.channel_kind = kind.to_owned(),
+            Ui::InviteFriendChoice(username) => {
+                self.invite_friend_username = username;
+            }
+            Ui::RoleColorCycle => {
+                const PRESETS: [&str; 7] = [
+                    "#99aab5", "#ff6b6b", "#ffa94d", "#ffd43b", "#69db7c", "#4dabf7", "#b197fc",
+                ];
+                let current = self.role_color.to_ascii_lowercase();
+                let next = PRESETS
+                    .iter()
+                    .position(|color| *color == current)
+                    .map_or(PRESETS[0], |index| PRESETS[(index + 1) % PRESETS.len()]);
+                self.role_color = next.to_owned();
+            }
+            Ui::ChannelContext {
+                server,
+                channel,
+                name,
+                voice,
+                can_delete,
+            } => {
+                if !can_delete {
+                    self.status = self
+                        .language
+                        .get("Only the server owner or an administrator can delete channels")
+                        .into();
+                } else {
+                    self.dialogs.push(Dialog::DeleteChannelConfirm {
+                        server,
+                        channel,
+                        name,
+                        voice,
+                    });
+                }
+            }
             Ui::PromptInput(value) => {
                 if let Some(Dialog::Prompt(prompt)) = self.dialogs.last_mut() {
-                    prompt.value = value;
+                    let limit = prompt_max_length(&prompt.action);
+                    prompt.value = value.chars().take(limit).collect();
                 }
             }
             Ui::PromptSubmit => return self.prompt_submit(),
@@ -2063,6 +2728,22 @@ impl App {
                 if !(1..=32).contains(&count) {
                     self.status = self.language.get("Role name: 1–32 characters").into();
                     return Task::none();
+                }
+                let color = self.role_color.trim();
+                if !color.is_empty()
+                    && (color.len() != 7
+                        || !color.starts_with('#')
+                        || !color[1..].bytes().all(|b| b.is_ascii_hexdigit()))
+                {
+                    self.status = self.language.get("Color must be #RRGGBB or empty").into();
+                    return Task::none();
+                }
+                match self.role_rank.trim().parse::<i64>() {
+                    Ok(rank) if (0..=99).contains(&rank) => {}
+                    _ => {
+                        self.status = self.language.get("Rank must be between 0 and 99").into();
+                        return Task::none();
+                    }
                 }
                 if matches!(self.dialogs.last(), Some(Dialog::RoleEditor(_))) {
                     self.dialogs.pop();
@@ -2141,12 +2822,19 @@ impl App {
             Ui::ConsoleMembers(gen, id, result)
                 if gen == self.generation && self.server == Some(id) =>
             {
+                self.console_loading = false;
                 match result {
                     Ok(members) => {
                         self.console_members = members;
                         self.console_loaded = Some(id);
                     }
-                    Err(e) => self.status = e,
+                    Err(e) => {
+                        if matches!(self.dialogs.last(), Some(Dialog::ServerConsole(_))) {
+                            self.console_error = e;
+                        } else {
+                            self.status = e;
+                        }
+                    }
                 }
             }
             Ui::StatsLoaded(result) => {
@@ -2246,28 +2934,43 @@ impl App {
             Ui::Tick => return self.tick(),
             Ui::DeleteAccount => return self.delete_account(),
             Ui::PatchNotes => return self.load_patch_notes(),
-            Ui::PatchNotesLoaded(gen, result) if gen == self.generation => match result {
-                Ok(notes) => self.patch_notes = notes,
-                Err(e) => self.status = e,
-            },
-            Ui::PublicServers => return self.load_public_servers(),
-            Ui::PublicServersLoaded(gen, result) if gen == self.generation => match result {
-                Ok(servers) => self.public_servers = servers,
-                Err(e) => self.status = e,
-            },
-            Ui::Donation => return self.load_donation(),
-            Ui::DonationLoaded(gen, result) if gen == self.generation => match result {
-                Ok(info) => {
-                    self.donation_url = info.url.clone();
-                    self.donation = Some(info);
+            Ui::PatchNotesLoaded(gen, result) if gen == self.generation => {
+                self.patch_loading = false;
+                match result {
+                    Ok(notes) => {
+                        self.patch_notes = notes;
+                        self.patch_notes_loaded = true;
+                    }
+                    Err(e) => self.patch_error = e,
                 }
-                Err(e) => self.status = e,
-            },
+            }
+            Ui::PublicServers => return self.load_public_servers(),
+            Ui::PublicServersLoaded(gen, result) if gen == self.generation => {
+                self.public_loading = false;
+                match result {
+                    Ok(servers) => self.public_servers = servers,
+                    Err(e) => self.public_error = e,
+                }
+            }
+            Ui::Donation => return self.load_donation(),
+            Ui::DonationLoaded(gen, result) if gen == self.generation => {
+                self.donation_loading = false;
+                match result {
+                    Ok(info) => {
+                        self.donation_url = info.url.clone();
+                        self.donation = Some(info);
+                    }
+                    Err(e) => self.donation_error = e,
+                }
+            }
             Ui::BadgeRequests => return self.load_badge_requests(),
-            Ui::BadgeRequestsLoaded(gen, result) if gen == self.generation => match result {
-                Ok(items) => self.badge_requests = items,
-                Err(e) => self.status = e,
-            },
+            Ui::BadgeRequestsLoaded(gen, result) if gen == self.generation => {
+                self.badge_loading = false;
+                match result {
+                    Ok(items) => self.badge_requests = items,
+                    Err(e) => self.badge_error = e,
+                }
+            }
             Ui::InviteCreated(gen, _server, result) if gen == self.generation => match result {
                 Ok(invite) => {
                     if let Some(online) = &self.online {
@@ -2303,17 +3006,24 @@ impl App {
             Ui::Roles(gen, server, result)
                 if gen == self.generation && self.server == Some(server) =>
             {
+                self.console_loading = false;
                 match result {
                     Ok(roles) => self.roles = roles,
-                    Err(e) => self.status = e,
+                    Err(e) => {
+                        if matches!(self.dialogs.last(), Some(Dialog::ServerConsole(_))) {
+                            self.console_error = e;
+                        } else {
+                            self.status = e;
+                        }
+                    }
                 }
             }
             Ui::WorkshopInfoLoaded(gen, result) if gen == self.generation => match result {
                 Ok(info) => self.android_update = Some(info),
-                Err(e) => self.status = e,
+                Err(_) => self.android_update = None,
             },
             Ui::Copy(text) => {
-                self.status = self.language.get("Copied").into();
+                self.status = self.language.get("Link copied").into();
                 return iced::clipboard::write(text);
             }
             _ => {}
@@ -2337,10 +3047,28 @@ impl App {
                 }
                 _ => {}
             },
+            Dialog::ScreenPicker => {
+                self.screen_monitors = belka_media::video::list_monitors();
+            }
             Dialog::MediaSettings => {
                 self.audio_outputs = belka_media::output_devices();
                 self.audio_inputs = belka_media::input_devices();
+                self.media_status.clear();
+                let gen = self.generation;
+                return Task::perform(
+                    async move { belka_media::video::list_cameras() },
+                    move |devices| Ui::CameraDevices(gen, devices),
+                );
             }
+            Dialog::InviteFriend { .. } => {
+                self.invite_friend_username = self
+                    .lists
+                    .friends
+                    .first()
+                    .map(|friend| friend.username.clone())
+                    .unwrap_or_default();
+            }
+            Dialog::JoinInvite { .. } => {}
             _ => {}
         }
         self.dialogs.push(dialog);
@@ -2349,19 +3077,37 @@ impl App {
                 self.patch_version.clear();
                 self.patch_title.clear();
                 self.patch_body.clear();
+                self.patch_editor = iced::widget::text_editor::Content::new();
+                self.patch_edit_id = None;
+                self.patch_edit_body.clear();
+                self.patch_loading = true;
+                self.patch_error.clear();
+                self.patch_notes_loaded = false;
                 return self.load_patch_notes();
             }
-            Some(Dialog::PublicServers) => return self.load_public_servers(),
-            Some(Dialog::Donation) => return self.load_donation(),
-            Some(Dialog::ConfigurePayment) => {
-                if let Some(info) = &self.donation {
-                    self.donation_url = info.url.clone();
-                }
+            Some(Dialog::PublicServers) => {
+                self.public_loading = true;
+                self.public_error.clear();
+                return self.load_public_servers();
+            }
+            Some(Dialog::Donation) => {
+                self.donation_loading = true;
+                self.donation_error.clear();
                 return self.load_donation();
             }
-            Some(Dialog::BadgeRequests) => return self.load_badge_requests(),
+            Some(Dialog::ConfigurePayment) => {
+                self.donation_url = self.effective_donation_url();
+                return self.load_donation();
+            }
+            Some(Dialog::BadgeRequests) => {
+                self.badge_loading = true;
+                self.badge_error.clear();
+                return self.load_badge_requests();
+            }
             Some(Dialog::Workshop) => return self.load_workshop_info(),
             Some(Dialog::ServerConsole(tab)) => {
+                self.console_loading = true;
+                self.console_error.clear();
                 if let Some(server) = self
                     .server
                     .and_then(|id| self.lists.servers.iter().find(|server| server.id == id))
@@ -2424,9 +3170,29 @@ impl App {
                     self.status = self.language.get("Enter an invitation link or code").into();
                     return Task::none();
                 }
+                let code = invite_code_from_input(&value);
+                if code.is_empty() {
+                    self.status = self.language.get("Enter an invitation link or code").into();
+                    return Task::none();
+                }
                 self.dialogs.pop();
                 self.invite = value;
-                self.action(Action::JoinServer)
+                self.join_preview_pending = true;
+                let Some(online) = &self.online else {
+                    self.join_preview_pending = false;
+                    return Task::none();
+                };
+                let api = online.api.clone();
+                let gen = self.generation;
+                let key = code.clone();
+                return Task::perform(
+                    async move {
+                        api.get::<belka_protocol::InvitePreview>(&format!("/invites/{code}"))
+                            .await
+                            .map_err(error)
+                    },
+                    move |result| Ui::InvitePreviewForJoin(gen, key.clone(), result),
+                );
             }
             PromptAction::RenameServer(server) => {
                 self.dialogs.pop();
@@ -2447,7 +3213,7 @@ impl App {
                 }
                 self.dialogs.pop();
                 self.dialogs
-                    .push(Dialog::Confirm(Action::AdminDeleteUser(user_id)));
+                    .push(Dialog::Confirm(Action::AdminDeleteUser(user_id, username)));
                 Task::none()
             }
             PromptAction::NewChannel { server } => {
@@ -2514,6 +3280,26 @@ impl App {
                 self.badge_url = url;
                 self.badge_note = value;
                 self.action(Action::RequestBadge("artist"))
+            }
+            PromptAction::SelfDeletePassword => {
+                if value.is_empty() {
+                    return Task::none();
+                }
+                self.delete_password = Zeroizing::new(value);
+                self.delete_totp = Zeroizing::default();
+                self.dialogs.pop();
+                self.dialogs.push(Dialog::Confirm(Action::DeleteAccount));
+                Task::none()
+            }
+            PromptAction::SelfDeleteTotp => {
+                if value.len() != 6 || !value.bytes().all(|b| b.is_ascii_digit()) {
+                    self.status = self.language.get("Enter your two-factor code").into();
+                    return Task::none();
+                }
+                self.delete_totp = Zeroizing::new(value);
+                self.dialogs.pop();
+                self.account_deleting = true;
+                self.action(Action::DeleteAccount)
             }
         }
     }
@@ -2692,10 +3478,13 @@ impl App {
         {
             return Task::none();
         }
+        self.totp_was_disable = matches!(action, TotpAction::Disable);
+        self.totp_status.clear();
         let code = if matches!(action, TotpAction::Prepare) {
             None
         } else {
             if self.totp.len() != 6 || !self.totp.bytes().all(|b| b.is_ascii_digit()) {
+                self.totp_status = self.language.get("Enter your two-factor code").into();
                 return Task::none();
             }
             Some(std::mem::take(&mut self.totp))
@@ -2707,7 +3496,7 @@ impl App {
         };
         self.totp_busy = true;
         self.status.clear();
-        let password = std::mem::take(&mut self.password);
+        let password = self.password.clone();
         let username = online.session.username.clone();
         let api = online.api.clone();
         let gen = self.generation;
@@ -2747,6 +3536,54 @@ impl App {
                 Ok(response.secret.map(Zeroizing::new))
             },
             move |result| Ui::TotpConfigured(gen, result),
+        )
+    }
+
+    pub fn effective_donation_url(&self) -> String {
+        let Some(info) = &self.donation else {
+            return self.donation_url.clone();
+        };
+        if !info.url.is_empty() {
+            return info.url.clone();
+        }
+        if let Some(links) = &info.links {
+            for key in ["sbp", "card", "eur", "usd"] {
+                if let Some(value) = links.get(key).and_then(Value::as_str) {
+                    if !value.is_empty() {
+                        return value.to_owned();
+                    }
+                }
+            }
+        }
+        String::new()
+    }
+
+    fn maybe_check_admin_updates(&mut self) -> Task<Ui> {
+        if self.admin_update_checked || self.admin_update_pending {
+            return Task::none();
+        }
+        if !self
+            .lists
+            .profile
+            .as_ref()
+            .is_some_and(|profile| profile.is_admin)
+        {
+            return Task::none();
+        }
+        let Some(online) = &self.online else {
+            return Task::none();
+        };
+        self.admin_update_checked = true;
+        self.admin_update_pending = true;
+        let api = online.api.clone();
+        let gen = self.generation;
+        Task::perform(
+            async move {
+                api.get::<UpdateCheck>("/admin/update-check")
+                    .await
+                    .map_err(error)
+            },
+            move |result| Ui::AdminUpdateBanner(gen, result),
         )
     }
 
@@ -3184,6 +4021,7 @@ impl App {
         self.nickname.clear();
         self.name.clear();
         self.invite.clear();
+        self.invite_friend_username.clear();
         self.group_user.clear();
         self.show_profile = None;
         self.profile_requested = None;
@@ -3194,6 +4032,42 @@ impl App {
         self.admin_loaded = false;
         self.admin_status.clear();
         self.key_peers.clear();
+        self.key_rows.clear();
+        self.camera_devices.clear();
+        self.patch_edit_id = None;
+        self.patch_edit_body.clear();
+        self.patch_loading = false;
+        self.patch_error.clear();
+        self.public_loading = false;
+        self.public_error.clear();
+        self.badge_loading = false;
+        self.badge_error.clear();
+        self.donation_loading = false;
+        self.donation_error.clear();
+        self.console_loading = false;
+        self.console_error.clear();
+        self.patch_notes_loaded = false;
+        self.admin_update_notice = None;
+        self.admin_update_checked = false;
+        self.admin_update_pending = false;
+        self.pending_join_server = false;
+        self.pending_auto_open_channel = false;
+        self.pending_presence = None;
+        self.presence_previous = None;
+        self.pending_profile_delete = None;
+        self.profile_action_pending = false;
+        self.badge_review_pending = None;
+        self.dm_policy_dirty = false;
+        self.bio_dirty = false;
+        self.totp_status.clear();
+        self.totp_was_disable = false;
+        self.join_preview_pending = false;
+        self.message_status.clear();
+        self.media_status.clear();
+        self.screen_monitors.clear();
+        self.uploading = false;
+        self.pending_upload_path = None;
+        self.history_reset_at = None;
         self.role_edit_id = None;
         self.role_permissions = ServerPermissions::default();
         self.channel_name.clear();
@@ -3336,6 +4210,11 @@ impl App {
         self.voice_played.clear();
         self.voice_errors.clear();
         self.loading = false;
+        self.message_status.clear();
+        self.media_status.clear();
+        self.screen_monitors.clear();
+        self.uploading = false;
+        self.pending_upload_path = None;
     }
 
     fn select(&mut self, id: i64, label: String) -> Task<Ui> {
@@ -3525,12 +4404,13 @@ impl App {
         )
     }
 
-    fn search(&self) -> Task<Ui> {
+    fn search(&mut self) -> Task<Ui> {
         let Some(online) = &self.online else {
             return Task::none();
         };
         let query = self.search.trim().to_owned();
         if query.is_empty() {
+            self.found.clear();
             return Task::none();
         }
         let path = format!(
@@ -3645,16 +4525,35 @@ impl App {
                 }
             }
         }
-        if let Action::AdminDeleteUser(id) = &action {
-            if self
-                .show_profile
-                .as_ref()
-                .is_some_and(|profile| profile.id == *id)
-            {
-                self.show_profile = None;
-                self.profile_requested = None;
-            }
+        self.pending_profile_delete = match &action {
+            Action::AdminDeleteUser(id, _) => Some(*id),
+            _ => None,
+        };
+        self.pending_presence = None;
+        if let Action::SetPresence(status) = &action {
+            let previous = self.own_raw_status().to_string();
+            self.presence_previous = Some(previous.clone());
+            self.pending_presence = Some((*status, previous));
         }
+        if matches!(&action, Action::UpdateBio(_) | Action::UpdateDmPolicy(_)) {
+            self.bio_dirty = false;
+            self.dm_policy_dirty = false;
+        }
+        self.profile_action_pending = matches!(
+            &action,
+            Action::GrantBadge(_, _)
+                | Action::RemoveBadge(_, _, _)
+                | Action::GrantAdmin(_, _)
+                | Action::AdminDeleteUser(_, _)
+        );
+        self.badge_review_pending = match &action {
+            Action::ReviewBadge(id, _) => Some(*id),
+            _ => None,
+        };
+        self.pending_join_server = matches!(
+            &action,
+            Action::JoinCode(_) | Action::JoinServer | Action::JoinPublicServer(_)
+        );
         let keep_dialog = matches!(
             self.dialogs.last(),
             Some(
@@ -3674,6 +4573,7 @@ impl App {
         };
         let api = online.api.clone();
         let pins = online.pins.clone();
+        let session = online.session.clone();
         let local_username = online.session.username.clone();
         let account_username = online.session.username.clone();
         let gen = self.generation;
@@ -3707,35 +4607,56 @@ impl App {
         if matches!(action, Action::AdminCleanup) {
             self.cleanup_pending = true;
         }
+        if matches!(
+            &action,
+            Action::PatchNoteCreate(_, _, _) | Action::PatchNoteSave(_, _)
+        ) {
+            self.patch_error.clear();
+        }
+        if matches!(&action, Action::DonationSave(_)) {
+            self.donation_error.clear();
+        }
+        if matches!(
+            &action,
+            Action::JoinCode(_) | Action::JoinServer | Action::JoinPublicServer(_)
+        ) {
+            // close public/invite modals on success in Finished
+        }
         self.reaction_pending = match &action {
             Action::Reaction(id, _) => Some(*id),
             _ => None,
         };
         self.pending_success = match &action {
             Action::InstallUpdate => Some("Server update started"),
-            Action::RequestBadge(_) => Some("Request sent to the administrators"),
-            Action::ReviewBadge(_, _) => Some("Badge request reviewed"),
+            Action::RequestBadge("sponsor") => Some("Donation submitted for review"),
+            Action::RequestBadge(_) => Some("Application sent to Belka admins"),
+            Action::ReviewBadge(_, true) => Some("Badge granted"),
+            Action::ReviewBadge(_, false) => Some("Request declined"),
             Action::PatchNoteSave(_, _) | Action::PatchNoteCreate(_, _, _) => {
                 Some("Patch note saved")
             }
             Action::DonationSave(_) => Some("Payment settings saved"),
-            Action::JoinPublicServer(_) | Action::JoinCode(_) | Action::JoinServer => {
-                Some("You joined the server")
-            }
+            Action::JoinCode(_) | Action::JoinServer => None,
+            Action::JoinPublicServer(_) => None,
+            Action::InviteFriend(_, _) => Some("Invitation sent"),
             Action::BlockUser(_, true) => Some("User blocked"),
             Action::BlockUser(_, false) => Some("User unblocked"),
             Action::DeleteVoice(_) => Some("Voice message deleted"),
             Action::DeleteConversation(_) => Some("Conversation deleted"),
-            Action::UpdateBio(_) | Action::UpdateDmPolicy(_) => Some("Profile updated"),
+            Action::UpdateBio(_) | Action::UpdateDmPolicy(_) => Some("Saved"),
             Action::ResetPin(_) => Some("Key pin reset"),
             Action::Nickname => Some("Nickname updated"),
-            Action::AdminDeleteUser(_) => Some("Account deleted"),
+            Action::AdminDeleteUser(_, _) => Some("Account deleted"),
             Action::DeleteRole(_, _) => Some("Role deleted"),
             Action::AssignRole(_, _, _) => Some("Role updated"),
             Action::RemoveFriend(_) => Some("Friend removed"),
             Action::RenameServer(_, _) => Some("Server name saved"),
             Action::DeleteServer(_) => Some("Server deleted"),
             Action::GrantAdmin(_, _) => Some("Administrator granted"),
+            Action::GrantBadge(_, _) => Some("Tester badge granted"),
+            Action::RemoveBadge(_, kind, _) if kind == "artist" => Some("Artist badge removed"),
+            Action::RemoveBadge(_, kind, _) if kind == "sponsor" => Some("Sponsor badge removed"),
+            Action::RemoveBadge(_, _, _) => Some("Tester badge removed"),
             Action::SaveAdmin(_) => Some("Limits saved"),
             Action::AdminCleanup => Some("Messages cleared"),
             Action::KickMember(_, _, "kick") => Some("Member kicked"),
@@ -3804,21 +4725,27 @@ impl App {
                         .delete(&format!("/servers/{server}/channels/{channel}"))
                         .await
                         .map(|_| None),
+                    Action::InviteFriend(server, username) => {
+                        let invite: belka_protocol::InvitePreview = api
+                            .post(
+                                &format!("/servers/{server}/invite"),
+                                &json!({ "expires_hours": 24, "max_uses": 1 }),
+                            )
+                            .await?
+                            .json()
+                            .await?;
+                        let dm: Conversation = api
+                            .post("/dm", &json!({ "username": username }))
+                            .await?
+                            .json()
+                            .await?;
+                        let link = format!("{}?invite={}", api.origin(), invite.code);
+                        api.send_encrypted(&session, pins.as_ref(), dm.id, &link)
+                            .await?;
+                        Ok(None)
+                    }
                     Action::JoinServer => {
-                        let code = match url::Url::parse(invite.trim()) {
-                            Ok(url) => url
-                                .query_pairs()
-                                .find(|(key, _)| key == "invite")
-                                .map(|(_, value)| value.into_owned())
-                                .unwrap_or_default(),
-                            Err(_) => invite
-                                .trim()
-                                .trim_matches('/')
-                                .rsplit('/')
-                                .next()
-                                .unwrap_or("")
-                                .to_owned(),
-                        };
+                        let code = invite_code_from_input(invite.trim());
                         if code.is_empty()
                             || !code
                                 .bytes()
@@ -3826,13 +4753,9 @@ impl App {
                         {
                             return Err(belka_api::Error::Endpoint);
                         }
-                        post_empty(&api, &format!("/invites/{code}/join"))
-                            .await
-                            .map(|_| None)
+                        join_invite(&api, &code).await
                     }
-                    Action::JoinCode(code) => post_empty(&api, &format!("/invites/{code}/join"))
-                        .await
-                        .map(|_| None),
+                    Action::JoinCode(code) => join_invite(&api, &code).await,
                     Action::SetPresence(status) => api
                         .post("/me/presence", &json!({ "status": status }))
                         .await
@@ -3841,7 +4764,7 @@ impl App {
                         .post("/me/nickname", &json!({ "nickname": nickname }))
                         .await
                         .map(|_| None),
-                    Action::AdminDeleteUser(id) => api
+                    Action::AdminDeleteUser(id, _) => api
                         .delete(&format!("/admin/users/{id}"))
                         .await
                         .map(|_| None),
@@ -3979,10 +4902,14 @@ impl App {
                         Ok(None)
                     }
                     Action::JoinPublicServer(id) => {
-                        post_empty(&api, &format!("/public-servers/{id}/join"))
-                            .await
-                            .map(|_| None)
+                        let server: Server = api
+                            .post(&format!("/public-servers/{id}/join"), &json!({}))
+                            .await?
+                            .json()
+                            .await?;
+                        Ok(Some((server.id, server.name)))
                     }
+
                     Action::OpenServer(_) | Action::CreateInvite(_) => Ok(None),
                     Action::RequestBadge(kind) => api
                         .post(
@@ -3998,7 +4925,7 @@ impl App {
                         )
                         .await
                         .map(|_| None),
-                    Action::RemoveBadge(id, kind) => api
+                    Action::RemoveBadge(id, kind, _) => api
                         .post(
                             &format!("/admin/users/{id}/badge"),
                             &json!({ "kind": kind }),
@@ -4038,10 +4965,7 @@ impl App {
                         .await
                         .map(|_| None),
                     Action::PatchNoteSave(id, body) => api
-                        .post(
-                            &format!("/patch-notes/{id}"),
-                            &json!({ "version": "", "title": "", "body": body }),
-                        )
+                        .post(&format!("/patch-notes/{id}"), &json!({ "body": body }))
                         .await
                         .map(|_| None),
                     Action::PatchNoteCreate(version, title, body) => api
@@ -4100,19 +5024,19 @@ impl App {
     }
 
     fn upload(&mut self) -> Task<Ui> {
-        self.dialogs.clear();
         let Some(id) = self.room() else {
             return Task::none();
         };
+        let Some(path) = self.pending_upload_path.take() else {
+            return Task::none();
+        };
+        self.uploading = true;
+        self.message_status = self.language.get("Uploading…").to_owned();
         let gen = self.generation;
         Task::perform(
             async move {
-                let Some(file) = rfd::AsyncFileDialog::new().pick_file().await else {
-                    return Ok(None);
-                };
-                belka_api::upload_file(file.path().to_owned())
-                    .await
-                    .map(Some)
+                let text = belka_api::upload_file(path).await.map_err(error)?;
+                Ok(Some(text))
             },
             move |result| Ui::Uploaded(gen, id, result),
         )
@@ -4198,6 +5122,7 @@ impl App {
                 self.stop_rtc();
                 if let Some(call) = &mut self.call {
                     call.ready = false;
+                    call.resume_sources.extend(call.captures.keys().copied());
                     call.captures.clear();
                     call.video_tx = None;
                 }
@@ -4362,6 +5287,7 @@ impl App {
                     .conversation_id
                     .is_none_or(|id| self.room() == Some(id))
                 {
+                    self.history_reset_at = Some(Instant::now());
                     if let Some(id) = self.room() {
                         self.messages.clear();
                         return self.load_chat(id, false);
@@ -4489,6 +5415,7 @@ impl App {
                         call.group = true;
                         call.invite = None;
                         call.ready = false;
+                        call.resume_sources.extend(call.captures.keys().copied());
                         call.captures.clear();
                         call.video_tx = None;
                         call.recipients = None;
@@ -4950,6 +5877,9 @@ impl App {
         self.controls
             .push_to_talk
             .store(self.settings.push_to_talk, Ordering::Relaxed);
+        self.controls
+            .noise
+            .store(self.settings.noise_suppression, Ordering::Relaxed);
         self.controls.ptt_held.store(false, Ordering::Relaxed);
         let group = self
             .conversations
@@ -4966,7 +5896,7 @@ impl App {
         }
         let mut call = Call::new(id, label, phase, None, direct);
         call.group = group;
-        call.camera_index = self.settings.camera.parse().unwrap_or(0);
+        call.camera_index = self.settings.camera.parse::<u32>().unwrap_or(u32::MAX);
         self.call = Some(call);
         if direct {
             self.command(Command::CallInvite {
@@ -4987,11 +5917,14 @@ impl App {
         self.controls
             .push_to_talk
             .store(self.settings.push_to_talk, Ordering::Relaxed);
+        self.controls
+            .noise
+            .store(self.settings.noise_suppression, Ordering::Relaxed);
         self.controls.ptt_held.store(false, Ordering::Relaxed);
         let group = self.available_calls.get(&id).copied().unwrap_or(false);
         let mut call = Call::new(id, label, CallPhase::Active, None, direct);
         call.group = group;
-        call.camera_index = self.settings.camera.parse().unwrap_or(0);
+        call.camera_index = self.settings.camera.parse::<u32>().unwrap_or(u32::MAX);
         self.call = Some(call);
         self.command(Command::CallJoin {
             conversation_id: id,
@@ -5012,6 +5945,9 @@ impl App {
         self.controls
             .push_to_talk
             .store(self.settings.push_to_talk, Ordering::Relaxed);
+        self.controls
+            .noise
+            .store(self.settings.noise_suppression, Ordering::Relaxed);
         self.controls.ptt_held.store(false, Ordering::Relaxed);
         let label = if direct {
             event
@@ -5241,6 +6177,10 @@ impl App {
             .copied()
             .filter(|id| *id != own)
             .collect();
+        let resume_camera = call.camera_index;
+        let resume_monitor = call.screen_monitor;
+        call.resume_sources.extend(call.captures.keys().copied());
+        let resume_sources: Vec<video::Source> = call.resume_sources.drain().collect();
         call.captures.clear();
         call.media_state_sent.clear();
         call.screen_watch_sent.clear();
@@ -5286,64 +6226,147 @@ impl App {
         };
         tokio::spawn(relay.run(tx, ended));
         self.sync_rtc();
-        Task::run(receiver_stream(rx), move |notice| {
+        let notice_task = Task::run(receiver_stream(rx), move |notice| {
             Ui::Relay(gen, media, notice)
-        })
+        });
+        if resume_sources.is_empty() {
+            notice_task
+        } else {
+            let mut tasks = vec![notice_task];
+            for source in resume_sources {
+                tasks.push(self.spawn_capture(source, resume_camera, resume_monitor, true));
+            }
+            self.broadcast_media_state();
+            Task::batch(tasks)
+        }
+    }
+
+    fn capture_error_text(&self, source: video::Source, error: &str) -> String {
+        let lower = error.to_lowercase();
+        let key = match source {
+            video::Source::Camera => {
+                if lower.contains("permission")
+                    || lower.contains("denied")
+                    || lower.contains("access")
+                    || lower.contains("not authorized")
+                {
+                    "Camera access was not granted"
+                } else if lower.contains("no ")
+                    || lower.contains("not found")
+                    || lower.contains("no supported")
+                {
+                    "No camera is available"
+                } else {
+                    "Could not enable camera"
+                }
+            }
+            video::Source::Screen => {
+                if lower.contains("permission")
+                    || lower.contains("denied")
+                    || lower.contains("access")
+                {
+                    "Screen capture access was not granted"
+                } else {
+                    "Could not enable screen sharing"
+                }
+            }
+        };
+        self.language.get(key).to_owned()
+    }
+
+    fn spawn_capture(
+        &mut self,
+        source: video::Source,
+        camera_index: u32,
+        monitor_id: u32,
+        replace: bool,
+    ) -> Task<Ui> {
+        let Some(tx) = self.call.as_ref().and_then(|call| call.video_tx.clone()) else {
+            self.status = self.language.get("Video is not ready yet").into();
+            return Task::none();
+        };
+        self.capture_generation = self.capture_generation.wrapping_add(1);
+        let sequence = self.capture_generation;
+        let (end, rx) = oneshot::channel();
+        match video::start_monitor(source, camera_index, monitor_id, tx, move |source| {
+            let _ = end.send(source);
+        }) {
+            Ok(handle) => {
+                if let Some(call) = &mut self.call {
+                    let old = call.captures.insert(source, (sequence, handle));
+                    drop(old);
+                }
+                self.broadcast_media_state();
+                Task::perform(rx, move |value| {
+                    value.map_or(Ui::Noop, |source| Ui::CaptureEnded(sequence, source))
+                })
+            }
+            Err(error) => {
+                self.status = self.capture_error_text(source, &error.to_string());
+                Task::none()
+            }
+        }
     }
 
     fn capture(&mut self, source: video::Source) -> Task<Ui> {
         let own = self.mine();
-        let mut toggled = false;
-        let mut task = Task::none();
         if let Some(call) = &mut self.call {
-            if call.captures.remove(&source).is_some() {
+            if call.captures.contains_key(&source) {
+                call.captures.remove(&source);
                 if let Some(user) = own {
                     call.video.remove(&(user, source.wire_kind()));
                 }
-                toggled = true;
-            } else {
-                let camera_index = call.camera_index;
-                if let Some(tx) = call.video_tx.clone().filter(|_| call.ready) {
-                    self.capture_generation = self.capture_generation.wrapping_add(1);
-                    let sequence = self.capture_generation;
-                    let (end, rx) = oneshot::channel();
-                    match video::start(source, camera_index, tx, move |source| {
-                        let _ = end.send(source);
-                    }) {
-                        Ok(handle) => {
-                            call.captures.insert(source, (sequence, handle));
-                            toggled = true;
-                            task = Task::perform(rx, move |value| {
-                                value.map_or(Ui::Noop, |source| Ui::CaptureEnded(sequence, source))
-                            });
-                        }
-                        Err(_) => {
-                            self.status = self.language.get("Could not start video capture").into();
-                        }
-                    }
-                }
+                self.broadcast_media_state();
+                return Task::none();
             }
         }
-        if toggled {
-            self.broadcast_media_state();
-        }
-        task
+        let Some((camera_index, monitor_id)) = self
+            .call
+            .as_ref()
+            .map(|call| (call.camera_index, call.screen_monitor))
+        else {
+            return Task::none();
+        };
+        self.spawn_capture(source, camera_index, monitor_id, false)
+    }
+
+    fn replace_capture(&mut self, source: video::Source) -> Task<Ui> {
+        let Some((camera_index, monitor_id)) = self
+            .call
+            .as_ref()
+            .map(|call| (call.camera_index, call.screen_monitor))
+        else {
+            return Task::none();
+        };
+        self.spawn_capture(source, camera_index, monitor_id, true)
     }
 
     fn switch_camera(&mut self) -> Task<Ui> {
-        let own = self.mine();
         let Some(call) = &mut self.call else {
             return Task::none();
         };
         if !call.captures.contains_key(&video::Source::Camera) {
             return Task::none();
         }
-        call.captures.remove(&video::Source::Camera);
-        call.camera_index = call.camera_index.wrapping_add(1);
-        if let Some(user) = own {
-            call.video.remove(&(user, 1));
-        }
-        self.capture(video::Source::Camera)
+        let count = self.camera_devices.len() as u32;
+        call.camera_index = if count > 1 {
+            let current = if call.camera_index == u32::MAX {
+                0
+            } else {
+                call.camera_index
+            };
+            (current + 1) % count
+        } else {
+            u32::MAX
+        };
+        let index = call.camera_index;
+        self.settings.camera = if index == u32::MAX {
+            String::new()
+        } else {
+            index.to_string()
+        };
+        self.save();
+        self.replace_capture(video::Source::Camera)
     }
 
     fn broadcast_media_state(&mut self) {
@@ -5391,6 +6414,7 @@ impl App {
         }
         let room = call.room;
         let own = self.mine().unwrap_or(0);
+        let focus = call.screen_focus;
         let targets: Vec<i64> = call
             .roster
             .iter()
@@ -5400,16 +6424,24 @@ impl App {
         let mut sends = Vec::new();
         if let Some(call) = &mut self.call {
             for id in targets {
-                if call.screen_watch_sent.insert(id) {
-                    sends.push(id);
+                let want = focus == Some(id);
+                let had = call.screen_watch_sent.contains(&id);
+                if want == had {
+                    continue;
                 }
+                if want {
+                    call.screen_watch_sent.insert(id);
+                } else {
+                    call.screen_watch_sent.remove(&id);
+                }
+                sends.push((id, want));
             }
         }
-        for id in sends {
+        for (id, enabled) in sends {
             self.command(Command::VoiceSignal {
                 conversation_id: room,
                 target_user: id,
-                signal: json!({ "type": "screen_watch", "enabled": true }),
+                signal: json!({ "type": "screen_watch", "enabled": enabled }),
             });
         }
     }
@@ -5456,6 +6488,7 @@ impl App {
             }
             Notice::Stopped | Notice::Failed(_) => {
                 call.ready = false;
+                call.resume_sources.extend(call.captures.keys().copied());
                 call.captures.clear();
                 call.video_tx = None;
                 call.attempts += 1;
@@ -5534,6 +6567,19 @@ impl App {
         {
             self.highlight = None;
             self.highlight_since = None;
+        }
+        if self
+            .history_reset_at
+            .is_some_and(|started| started.elapsed() >= Duration::from_secs(3))
+        {
+            self.history_reset_at = None;
+        }
+        if self
+            .admin_update_notice
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed() >= Duration::from_secs(10))
+        {
+            self.admin_update_notice = None;
         }
         let clicks: Vec<i64> = NOTIFICATION_CLICKS
             .lock()
@@ -5783,6 +6829,12 @@ impl Call {
             video: BTreeMap::new(),
             zoom: HashSet::new(),
             hover_tile: None,
+            screen_focus: None,
+            camera_focus: None,
+            show_camera_grid: false,
+            panel_hovered: false,
+            panel_focus: false,
+            screen_monitor: u32::MAX,
             reactions: Vec::new(),
             playback: belka_media::Playback::default(),
             rtc_users: Vec::new(),
@@ -5791,6 +6843,7 @@ impl Call {
             admin_muted: false,
             camera_index: 0,
             captures: HashMap::new(),
+            resume_sources: HashSet::new(),
             video_tx: None,
             recipients: None,
             attempts: 0,
@@ -5799,7 +6852,7 @@ impl Call {
             rtc_bridge: false,
             rtc_capture: broadcast::channel(8).0,
             heart_color: 0,
-            laugh_color: 0,
+            laugh_color: 2,
         }
     }
 }
