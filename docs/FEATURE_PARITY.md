@@ -245,3 +245,18 @@ When `/rtc-config` reports `mediaTransport: "webrtc"`, the desktop client:
   notification enable flow, async monitor enumeration, public-server loading/
   delete/join semantics, plain TOTP login with focus, raw password prompt values
   and full RU/ZH/HI coverage for new keys.
+
+## v0.8.0 layout regression hotfix
+
+- Fixed the 0.7.0 zero-width workspace row (`desktop()` lacked
+  `width(Length::Fill)`) that collapsed the chat/call pane and made messages,
+  text channels and call tiles unusable.
+- Restored explicit `Fill` sizing inside message bubble inner wrappers so text
+  and timestamps render at the intended message width.
+- Rebuilt the sidebar account panel as content-sized two-row controls instead
+  of a clipped 58px fixed-height box, keeping identity/mic/headphones/bell/
+  settings and account links inside the bottom viewport.
+- Removed the Fill-height spacer from the focused call tile strip so participant
+  tiles are not pushed out of the visible scroll area.
+- Added `docs/SUPER_PROMPT_SELF_REGRESSION_080.md` with root-cause analysis and
+  acceptance checks.

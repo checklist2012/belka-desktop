@@ -1969,7 +1969,9 @@ fn instances<'a>(app: &'a App, target: &'a crate::store::Settings) -> Element<'a
 }
 
 fn desktop(app: &App) -> Element<'_, Ui> {
-    let mut page = row![rail(app), sidebar(app), chat(app)].height(Length::Fill);
+    let mut page = row![rail(app), sidebar(app), chat(app)]
+        .width(Length::Fill)
+        .height(Length::Fill);
     let roster_visible = app.show_roster
         && app.panel == Panel::Chat
         && app.server.is_some()
@@ -3746,15 +3748,15 @@ fn sidebar(app: &App) -> Element<'_, Ui> {
         text(identity_tip).size(12),
         tooltip::Position::Top,
     );
-    let mut links = row![
-        container(
-            row![current_user, dot(app, own_status)]
-                .spacing(6)
-                .align_y(Alignment::Center)
-        )
-        .width(Length::Fill)
-        .max_width(185)
-        .clip(true),
+    let identity_row = container(
+        row![current_user, dot(app, own_status)]
+            .spacing(6)
+            .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .clip(true);
+    let controls = row![
+        identity_row,
         account_icon_button(app, svg_bytes!("mic"), "Microphone", Ui::Mic, mic_muted),
         account_icon_button(
             app,
@@ -3770,7 +3772,6 @@ fn sidebar(app: &App) -> Element<'_, Ui> {
             Ui::NotificationSound(!app.settings.notification_sound),
             false,
         ),
-        link_button(app, "2FA".to_owned(), Ui::TotpSettings),
         account_icon_button(
             app,
             svg_bytes!("settings"),
@@ -3778,13 +3779,19 @@ fn sidebar(app: &App) -> Element<'_, Ui> {
             Ui::Panel(Panel::Settings),
             app.panel == Panel::Settings,
         ),
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+    let mut links = row![
+        link_button(app, "2FA".to_owned(), Ui::TotpSettings),
         link_button(
             app,
             t.get("What's new").to_owned(),
             Ui::OpenDialog(Dialog::PatchNotes)
         ),
     ]
-    .spacing(4)
+    .spacing(2)
     .align_y(Alignment::Center);
     if profile.is_some_and(|profile| profile.is_admin) {
         links = links.push(link_button(
@@ -3795,11 +3802,14 @@ fn sidebar(app: &App) -> Element<'_, Ui> {
     }
     links = links.push(link_button(app, t.get("Log out").to_owned(), Ui::Logout));
     let bottom = container(
-        container(links.wrap())
-            .padding([10, 11])
-            .width(Length::Fill)
-            .height(Length::Fixed(58.0))
-            .style(bordered_box(c, c.bg, c.border, 18.0)),
+        container(
+            column![controls, links.wrap()]
+                .spacing(4)
+                .width(Length::Fill),
+        )
+        .padding([10, 11])
+        .width(Length::Fill)
+        .style(bordered_box(c, c.bg, c.border, 18.0)),
     )
     .padding(iced::Padding {
         top: 0.0,
@@ -5321,14 +5331,15 @@ fn bubble<'a>(
         row![avatar_node, msg_body]
     }
     .spacing(10)
-    .align_y(Alignment::Center);
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
 
-    let mut inner = column![].spacing(0);
+    let mut inner = column![].spacing(0).width(Length::Fill);
     if let Some(reply) = &item.reply {
         inner = inner.push(reply_quote(app, reply));
     }
     inner = inner.push(row);
-    let inner = container(inner).max_width(max_message);
+    let inner = container(inner).width(Length::Fill).max_width(max_message);
     container(
         mouse_area(inner).on_right_press(Ui::OpenDialog(Dialog::MessageActions(item.wire.id))),
     )
@@ -6155,9 +6166,7 @@ fn call<'a>(app: &'a App) -> Element<'a, Ui> {
         )
         .width(Length::Fill)
         .height(Length::Fill);
-        let mut strip = column![Space::new(0.0, Length::Fill)]
-            .spacing(12)
-            .width(Length::Fill);
+        let mut strip = column![].spacing(12).width(Length::Fill);
         for tile in tile_elements {
             strip = strip.push(tile);
         }
