@@ -366,6 +366,7 @@ pub enum Ui {
     CancelConnection,
     RetryConnection,
     ConnectionProgress(u64, &'static str, usize),
+    ConnectionFallback(u64, Network, String),
     Prepared(u64, Settings, Result<Prepared, &'static str>),
     Restored(u64, Option<Arc<Online>>),
     SignedOut(u64),
@@ -1059,6 +1060,15 @@ impl App {
                 if let Startup::Preparing(_, _, start) = self.startup {
                     self.startup = Startup::Preparing(message, attempt, start);
                 }
+            }
+            Ui::ConnectionFallback(gen, network, endpoint)
+                if gen == self.generation && matches!(self.startup, Startup::Preparing(..)) =>
+            {
+                if let Some(target) = &mut self.target {
+                    target.network = network;
+                    target.endpoint = endpoint;
+                }
+                self.startup = Startup::Preparing("Checking the fallback instance…", 0, Instant::now());
             }
             Ui::Prepared(gen, target, result) if gen == self.generation => {
                 self.connection_task.take();
@@ -2092,6 +2102,27 @@ impl App {
         let (tx, rx) = mpsc::channel(24);
         let store = self.store.clone();
         let node = self.prepared.as_ref().and_then(|p| p.node.clone());
+        let fallback = if automatic {
+            let (network, endpoint) = match target.network {
+                Network::Clear => {
+                    let network = Network::Ygg;
+                    let endpoint = target.last_good(network)
+                        .unwrap_or_else(|| connection::default_endpoint(network));
+                    (network, Some(endpoint.to_owned()))
+                }
+                Network::Ygg => {
+                    let network = Network::Ygg;
+                    let endpoint = self.instances.iter()
+                        .find(|(net, item)| *net == network
+                            && item.url.trim_end_matches('/') != target.endpoint.trim_end_matches('/'))
+                        .map(|(_, item)| item.url.clone());
+                    (network, endpoint)
+                }
+            };
+            endpoint.map(|endpoint| (network, endpoint))
+        } else {
+            None
+        };
         let failed_target = target.clone();
         let task = Task::perform(async move {
             let mut target = target;
@@ -2111,33 +2142,35 @@ impl App {
                 }
             }
             let progress = |message, attempt| {
-                let _ = tx.try_send((message, attempt));
+                let _ = tx.try_send(Ui::ConnectionProgress(gen, message, attempt));
             };
             let result = connection::prepare(&target, node.clone(), progress).await;
-            let default = connection::default_endpoint(target.network);
-            if automatic && result.as_ref().is_err_and(|e| *e == "The instance did not respond" || *e == "Could not reach the instance through Yggdrasil")
-                && target.endpoint.trim_end_matches('/') != default
+            if result.as_ref().is_err_and(|e| ygg::is_unreachable(e))
             {
-                target.endpoint = default.to_owned();
-                target.remember = false;
-                target.proxy.clear();
-                target.ca.clear();
-                target.ca_sha256 = None;
-                if let Some(store) = store.clone() {
-                    target = tokio::task::spawn_blocking(move || {
-                        store.route(&mut target);
-                        target
-                    }).await.ok()?;
+                if let Some((network, endpoint)) = fallback {
+                    let _ = tx.try_send(Ui::ConnectionFallback(gen, network, endpoint.clone()));
+                    target.network = network;
+                    target.endpoint = endpoint;
+                    target.remember = false;
+                    target.proxy.clear();
+                    target.ca.clear();
+                    target.ca_sha256 = None;
+                    if let Some(store) = store {
+                        target = tokio::task::spawn_blocking(move || {
+                            store.route(&mut target);
+                            target
+                        }).await.ok()?;
+                    }
+                    let result = connection::prepare(&target, node, progress).await;
+                    return Some((target, result));
                 }
-                let result = connection::prepare(&target, node, progress).await;
-                return Some((target, result));
             }
             Some((target, result))
         }, move |result| match result {
             Some((target, result)) => Ui::Prepared(gen, target, result),
             None => Ui::Prepared(gen, failed_target.clone(), Err("Could not load connection settings")),
         });
-        let progress = Task::run(receiver_stream(rx), move |(message, attempt)| Ui::ConnectionProgress(gen, message, attempt));
+        let progress = Task::run(receiver_stream(rx), |message| message);
         let (task, handle) = Task::batch([task, progress]).abortable();
         self.connection_task = Some(handle.abort_on_drop());
         task

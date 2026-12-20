@@ -23,6 +23,7 @@ use zeroize::Zeroizing;
 
 const PEERS: &str = include_str!("../../../assets/ygg-peers.json");
 const UNREACHABLE: &str = "The instance did not respond";
+const YGG_UNREACHABLE: &str = "Could not reach the instance through Yggdrasil";
 const TLS: &str = "TLS verification failed. Check this instance’s certificate.";
 const PROBE: Duration = Duration::from_secs(4);
 const MAX_LOG: u64 = 256 * 1024;
@@ -69,29 +70,15 @@ pub fn setup_error(error: Error) -> &'static str {
     }
 }
 
+pub fn is_unreachable(error: &str) -> bool {
+    matches!(error, UNREACHABLE | YGG_UNREACHABLE)
+}
+
 pub async fn probe(api: &Api) -> Result<(), &'static str> {
     match time::timeout(PROBE, api.get::<Value>("/stats")).await {
         Ok(Ok(value)) if value.get("users").is_some_and(Value::is_number) => Ok(()),
         Ok(Ok(_)) => Err("The server did not return Belka statistics"),
-        Ok(Err(Error::Request(error))) => {
-            let mut source = std::error::Error::source(&error);
-            while let Some(cause) = source {
-                if matches!(
-                    cause.downcast_ref::<rustls::Error>(),
-                    Some(rustls::Error::InvalidCertificate(_))
-                ) || cause.downcast_ref::<std::io::Error>().is_some_and(|io| {
-                    matches!(
-                        io.get_ref()
-                            .and_then(|inner| inner.downcast_ref::<rustls::Error>()),
-                        Some(rustls::Error::InvalidCertificate(_))
-                    )
-                }) {
-                    return Err(TLS);
-                }
-                source = cause.source();
-            }
-            Err(UNREACHABLE)
-        }
+        Ok(Err(error)) if error.is_tls_verification_failure() => Err(TLS),
         _ => Err(UNREACHABLE),
     }
 }
@@ -213,12 +200,12 @@ pub async fn embedded(
             previous = Some(child);
             interval = interval.mul_f32(1.5).min(Duration::from_secs(120));
         }
-        Err("Could not reach the instance through Yggdrasil")
+        Err(YGG_UNREACHABLE)
     })
     .await;
     result.unwrap_or_else(|_| {
         log("Yggdrasil convergence timed out");
-        Err("Could not reach the instance through Yggdrasil")
+        Err(YGG_UNREACHABLE)
     })
 }
 

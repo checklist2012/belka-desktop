@@ -447,12 +447,18 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "belka-api"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "belka-crypto",
  "belka-protocol",
  "data-encoding",
  "futures-util",
+ "http",
+ "http-body",
+ "http-body-util",
+ "hyper-rustls",
+ "hyper-util",
+ "rcgen",
  "reqwest",
  "rustls",
  "rustls-pemfile",
@@ -460,6 +466,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "tokio-socks",
  "tokio-tungstenite",
  "totp-rs",
@@ -471,7 +478,7 @@ dependencies = [
 
 [[package]]
 name = "belka-crypto"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -489,7 +496,7 @@ dependencies = [
 
 [[package]]
 name = "belka-desktop"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "belka-api",
  "belka-crypto",
@@ -506,7 +513,6 @@ dependencies = [
  "open",
  "rfd",
  "rusqlite",
- "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -519,7 +525,7 @@ dependencies = [
 
 [[package]]
 name = "belka-media"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "belka-api",
  "belka-crypto",
@@ -541,7 +547,7 @@ dependencies = [
 
 [[package]]
 name = "belka-protocol"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -549,7 +555,7 @@ dependencies = [
 
 [[package]]
 name = "belka-webrtc"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "belka-protocol",
  "opus",

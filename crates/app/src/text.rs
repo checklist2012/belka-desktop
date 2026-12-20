@@ -94,6 +94,7 @@ impl Language {
             "Advanced connection settings" => ("Дополнительные настройки подключения", "高级连接设置", "उन्नत कनेक्शन सेटिंग्स"),
             "Discovering instances…" => ("Поиск инстансов…", "正在查找实例…", "इंस्टेंस खोजे जा रहे हैं…"),
             "Checking the instance…" => ("Проверка инстанса…", "正在检查实例…", "इंस्टेंस की जाँच हो रही है…"),
+            "Checking the fallback instance…" => ("Проверка резервного инстанса…", "正在检查备用实例…", "बैकअप इंस्टेंस की जाँच हो रही है…"),
             "Restoring saved session…" => ("Восстановление сохранённого сеанса…", "正在恢复已保存的会话…", "सहेजा गया सत्र बहाल हो रहा है…"),
             "Starting Yggdrasil…" => ("Запуск Yggdrasil…", "正在启动 Yggdrasil…", "Yggdrasil शुरू हो रहा है…"),
             "Waiting for Yggdrasil peers…" => ("Ожидание узлов Yggdrasil…", "正在等待 Yggdrasil 对等节点…", "Yggdrasil पीयर की प्रतीक्षा है…"),

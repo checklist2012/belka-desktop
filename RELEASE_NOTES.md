@@ -1,4 +1,4 @@
-# Belka Desktop 0.4.0
+# Belka Desktop 0.4.1
 
 - Choose Clearnet or Yggdrasil at first launch. Belka checks the route before
   showing login and remembers the last reachable instance on each network.
@@ -8,6 +8,8 @@
 - The AppImage, Windows ZIP/MSI, and macOS app bundles include `yggstack`.
   Belka can also use an existing Yggdrasil route, reuse a working embedded node,
   and reopen an idle route after repeated probe failures.
+- IPv6 instance addresses work over SOCKS5 with full certificate and IP
+  subject alternative name verification.
 - Opt in to passwordless session restoration using the OS keyring. Belka
   verifies the account and its public key before entering chat. Private CA
   settings apply only to the selected instance.

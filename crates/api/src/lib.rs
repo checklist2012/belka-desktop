@@ -24,6 +24,9 @@ use tokio_tungstenite::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
+mod socks_http;
+use socks_http::SocksHttp;
+
 pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 #[derive(Serialize, Deserialize)]
@@ -82,6 +85,8 @@ pub enum Error {
     Http(StatusCode),
     #[error("Could not complete the HTTP request")]
     Request(#[from] reqwest::Error),
+    #[error("Could not complete the HTTP request")]
+    Transport(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("WebSocket connection closed or failed")]
     Socket,
     #[error("Server did not complete the media-ticket handshake")]
@@ -92,6 +97,22 @@ pub enum Error {
     Crypto(#[from] belka_crypto::Error),
     #[error("Could not start authentication")]
     Worker,
+}
+
+impl Error {
+    pub fn is_tls_verification_failure(&self) -> bool {
+        let mut source = std::error::Error::source(self);
+        while let Some(cause) = source {
+            if matches!(cause.downcast_ref::<rustls::Error>(), Some(rustls::Error::InvalidCertificate(_))) {
+                return true;
+            }
+            source = cause.downcast_ref::<std::io::Error>()
+                .and_then(std::io::Error::get_ref)
+                .map(|inner| inner as &dyn std::error::Error)
+                .or_else(|| cause.source());
+        }
+        false
+    }
 }
 
 #[derive(Default)]
@@ -146,6 +167,7 @@ pub struct Api {
     origin: Url,
     network: Network,
     client: Client,
+    socks_http: Option<SocksHttp>,
     proxy: Option<(String, u16)>,
     tls: Arc<rustls::ClientConfig>,
     token: Option<Arc<Zeroizing<String>>>,
@@ -184,7 +206,7 @@ impl Api {
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(timeout)
             .timeout(timeout);
-        let proxy = if network == Network::Ygg && !proxy.trim().is_empty() {
+        let proxy_url = if network == Network::Ygg && !proxy.trim().is_empty() {
             let url =
                 Url::parse(&format!("socks5h://{}", proxy.trim())).map_err(|_| Error::Proxy)?;
             let (Some(host), Some(port)) = (url.host_str(), url.port()) else {
@@ -199,8 +221,7 @@ impl Api {
             {
                 return Err(Error::Proxy);
             }
-            builder = builder.proxy(reqwest::Proxy::all(url.clone()).map_err(|_| Error::Proxy)?);
-            Some((host.trim_matches(['[', ']']).to_owned(), port))
+            Some((url.clone(), host.trim_matches(['[', ']']).to_owned(), port))
         } else {
             None
         };
@@ -228,10 +249,24 @@ impl Api {
         .map_err(|_| Error::Certificate)?
         .with_root_certificates(roots)
         .with_no_client_auth();
+        let mut socks_http = None;
+        let proxy = if let Some((url, host, port)) = proxy_url {
+            if matches!(origin.host(), Some(url::Host::Ipv6(_))) {
+                // Reqwest passes bracketed IPv6 literals to Rustls with SOCKS.
+                // Hyper-Rustls handles the original IP and verifies its SAN.
+                socks_http = Some(SocksHttp::new(&url, tls.clone())?);
+            } else {
+                builder = builder.proxy(reqwest::Proxy::all(url).map_err(|_| Error::Proxy)?);
+            }
+            Some((host, port))
+        } else {
+            None
+        };
         Ok(Self {
             origin,
             network,
             client: builder.build()?,
+            socks_http,
             proxy,
             tls: Arc::new(tls),
             token: None,
@@ -363,9 +398,17 @@ impl Api {
         check(response)
     }
 
+    async fn send(&self, request: reqwest::RequestBuilder) -> Result<reqwest::Response, Error> {
+        if let Some(client) = &self.socks_http {
+            client.send(request, self.timeout).await
+        } else {
+            Ok(request.send().await?)
+        }
+    }
+
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
         Ok(self
-            .finish(self.request(Method::GET, path).send().await?)?
+            .finish(self.send(self.request(Method::GET, path)).await?)?
             .json()
             .await?)
     }
@@ -373,17 +416,16 @@ impl Api {
     pub async fn get_absolute<T: DeserializeOwned>(&self, url: &str) -> Result<T, Error> {
         let response = time::timeout(
             Duration::from_secs(8),
-            self.client.get(url).send(),
+            self.send(self.client.get(url)),
         )
         .await
         .map_err(|_| Error::Socket)??;
-        self.jar.store_from(response.headers());
         Ok(check(response)?.json().await?)
     }
 
     pub async fn get_bytes(&self, path: &str) -> Result<Vec<u8>, Error> {
         Ok(self
-            .finish(self.request(Method::GET, path).send().await?)?
+            .finish(self.send(self.request(Method::GET, path)).await?)?
             .bytes()
             .await?
             .to_vec())
@@ -394,7 +436,7 @@ impl Api {
         path: &str,
         body: &T,
     ) -> Result<reqwest::Response, Error> {
-        let response = self.request(Method::POST, path).json(body).send().await?;
+        let response = self.send(self.request(Method::POST, path).json(body)).await?;
         self.finish(response)
     }
 
@@ -403,11 +445,7 @@ impl Api {
         path: &str,
         body: &T,
     ) -> Result<(), Error> {
-        let response = self
-            .request(Method::DELETE, path)
-            .json(body)
-            .send()
-            .await?;
+        let response = self.send(self.request(Method::DELETE, path).json(body)).await?;
         self.finish(response)?;
         Ok(())
     }
@@ -418,17 +456,12 @@ impl Api {
         headers: HeaderMap,
         bytes: Vec<u8>,
     ) -> Result<reqwest::Response, Error> {
-        let response = self
-            .request(Method::POST, path)
-            .headers(headers)
-            .body(bytes)
-            .send()
-            .await?;
+        let response = self.send(self.request(Method::POST, path).headers(headers).body(bytes)).await?;
         self.finish(response)
     }
 
     pub async fn delete(&self, path: &str) -> Result<(), Error> {
-        let response = self.request(Method::DELETE, path).send().await?;
+        let response = self.send(self.request(Method::DELETE, path)).await?;
         self.finish(response)?;
         Ok(())
     }
@@ -581,7 +614,7 @@ impl Api {
         let sent = self
             .post_encrypted(session, pins, room, &marker, Some(id))
             .await;
-        if matches!(&sent, Err(error) if !matches!(error, Error::Request(_))) {
+        if matches!(&sent, Err(error) if !matches!(error, Error::Request(_) | Error::Transport(_))) {
             let _ = self.delete(&format!("/voice-messages/{id}")).await;
         }
         sent
@@ -812,7 +845,7 @@ pub async fn discover_sources(api: &Api) -> Vec<(&'static str, belka_protocol::I
 }
 
 async fn fetch_instance_list(api: &Api, path: &str) -> Option<belka_protocol::Instances> {
-    let mut response = check(api.request(Method::GET, path).send().await.ok()?).ok()?;
+    let mut response = check(api.send(api.request(Method::GET, path)).await.ok()?).ok()?;
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.ok()? {
         if body.len() + chunk.len() > 256 * 1024 {

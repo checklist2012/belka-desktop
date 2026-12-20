@@ -13,7 +13,7 @@ permissions:
 env:
   CMAKE_POLICY_VERSION_MINIMUM: '3.5'
   YGGSTACK_REV: dd5b2b2356da8dd8330ccdf6e9f6a83eef24ff63
-  BELKA_VERSION: '0.4.0'
+  BELKA_VERSION: '0.4.1'
 
 jobs:
   check:

@@ -23,8 +23,10 @@ APPIMAGE_EXTRACT_AND_RUN=1 ./Belka-x86_64.AppImage
 
 On first launch, choose **Clearnet** or **Yggdrasil**. Belka checks the selected
 instance before showing login. On later launches it starts with the last
-reachable instance on the selected network. If that instance cannot be reached,
-Belka can try the built-in address on the same network. Use **Cancel** to stop
+reachable instance on the selected network. If Clearnet is unreachable during
+startup, Belka tries Yggdrasil. If a Yggdrasil instance is unreachable, Belka
+can try one alternative from the cached or bundled list. Credentials stay
+scoped to each instance even during fallback. Use **Cancel** to stop
 preparing a connection or **Instances** to choose a different address.
 
 The instance picker groups named entries by network. It requests
