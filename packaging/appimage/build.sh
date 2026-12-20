@@ -14,7 +14,7 @@ chmod 755 "$appdir"
 mkdir -p "$out" "$appdir/usr/bin" "$appdir/usr/lib" \
     "$appdir/usr/share/applications" "$appdir/usr/share/metainfo" \
     "$appdir/usr/share/icons/hicolor/256x256/apps" \
-    "$appdir/usr/share/doc/belka-desktop" "$appdir/usr/share/fonts/belka"
+    "$appdir/usr/share/doc/belka-desktop" "$appdir/usr/share/doc/belka-desktop/fonts"
 install -m 755 "$binary" "$appdir/usr/bin/belka-desktop"
 install -m 755 "$yggstack" "$appdir/usr/bin/yggstack"
 install -m 755 "$root/packaging/appimage/AppRun" "$appdir/AppRun"
@@ -24,17 +24,7 @@ install -m 644 "$root/packaging/appimage/belka-desktop.metainfo.xml" \
     "$appdir/usr/share/metainfo/belka-desktop.metainfo.xml"
 install -m 644 "$root/LICENSE" "$root/packaging/appimage/yggstack.LICENSE" \
     "$root/packaging/appimage/THIRD_PARTY_NOTICES" "$appdir/usr/share/doc/belka-desktop/"
-for font in NotoSansCJK-Regular.ttc NotoSansDevanagari-Regular.ttf NotoColorEmoji.ttf; do
-    source=$(find /usr/share/fonts -type f -name "$font" -print -quit)
-    test -n "$source"
-    install -m 644 "$source" "$appdir/usr/share/fonts/belka/$font"
-done
-for package in fonts-noto-cjk fonts-noto-core fonts-noto-color-emoji; do
-    license="/usr/share/doc/$package/copyright"
-    if test -f "$license"; then
-        install -m 644 "$license" "$appdir/usr/share/doc/belka-desktop/$package.copyright"
-    fi
-done
+install -m 644 "$root"/assets/fonts/licenses/*.copyright "$appdir/usr/share/doc/belka-desktop/fonts/"
 convert "$root/assets/logo.png" -resize 256x256 "$appdir/belka-desktop.png"
 install -m 644 "$appdir/belka-desktop.png" "$appdir/usr/share/icons/hicolor/256x256/apps/"
 ln -s belka-desktop.png "$appdir/.DirIcon"

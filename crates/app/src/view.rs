@@ -2,26 +2,53 @@ use std::sync::atomic::Ordering;
 
 use chrono::{DateTime, Local};
 use iced::{
-    application,
+    Alignment, Background, Border, Color, ContentFit, Element, Length, Shadow, Theme, application,
+    font::Weight,
     widget::{
-        button, checkbox, column, container, horizontal_space, image, mouse_area, row, scrollable,
-        slider, stack, svg, text_input, tooltip, Space,
+        Space, button, checkbox, column, container, horizontal_space, image, mouse_area, pick_list,
+        row, scrollable, slider, stack, svg, text_input, tooltip,
     },
-    Alignment, Background, Border, Color, ContentFit, Element, Length, Shadow, Theme,
 };
 
 use crate::{
     connection::{default_endpoint, network_name},
     state::{
-        effective_presence, Action, App, Call, CallPhase, ChatMessage, ConsoleTab, Dialog, Field,
-        Panel, ProfileAnchor, PromptAction, PromptState, Startup, TotpAction, Ui,
+        Action, App, Call, CallPhase, ChatMessage, ConsoleTab, Dialog, Field, Panel, ProfileAnchor,
+        PromptAction, PromptState, Startup, TotpAction, Ui, effective_presence,
     },
 };
 use belka_media::video::Source;
 use belka_protocol::Network;
 
+pub fn ui_font(weight: Weight) -> iced::Font {
+    iced::Font {
+        weight,
+        ..iced::Font::with_name("Noto Sans")
+    }
+}
+
 fn text<'a>(value: impl iced::widget::text::IntoFragment<'a>) -> iced::widget::Text<'a> {
-    iced::widget::text(value).shaping(iced::widget::text::Shaping::Advanced)
+    iced::widget::text(value)
+        .font(ui_font(Weight::Normal))
+        .line_height(1.5)
+        .shaping(iced::widget::text::Shaping::Advanced)
+}
+
+fn heading<'a>(value: impl iced::widget::text::IntoFragment<'a>) -> iced::widget::Text<'a> {
+    text(value).font(ui_font(Weight::Bold))
+}
+
+fn eyebrow<'a>(value: impl iced::widget::text::IntoFragment<'a>) -> iced::widget::Text<'a> {
+    text(value)
+        .size(9)
+        .font(ui_font(Weight::Bold))
+        .line_height(1.3)
+}
+
+fn clean_scrollable<'a>(content: impl Into<Element<'a, Ui>>) -> scrollable::Scrollable<'a, Ui> {
+    scrollable(content).direction(scrollable::Direction::Vertical(
+        scrollable::Scrollbar::new().width(0.0).scroller_width(0.0),
+    ))
 }
 
 const BG: [u32; 7] = [
@@ -47,7 +74,18 @@ struct Colors {
     button: Color,
     ink: Color,
     soft: Color,
+    hint: Color,
+    bg_dark: Color,
+    bg_hover: Color,
+    green: Color,
     radius: f32,
+    square: bool,
+}
+
+impl Colors {
+    fn radius(self, value: f32) -> f32 {
+        if self.square { 0.0 } else { value }
+    }
 }
 
 fn rgb(hex: u32) -> Color {
@@ -91,14 +129,12 @@ impl From<&App> for Colors {
             _ => BG,
         }
         .map(rgb);
-        // Brown keeps the pure white accent as the base for soft surfaces and
-        // ink derivation, while buttons use the softer #c3c2c2 value.
-        let button = if theme == 0 { rgb(0xc3c2c2) } else { accent };
         let ink = if luminance(accent) >= 0.179 {
             rgb(0x0b0d0e)
         } else {
             Color::WHITE
         };
+        let square = app.settings.square;
         Self {
             bg,
             surface,
@@ -107,10 +143,19 @@ impl From<&App> for Colors {
             text,
             muted,
             accent,
-            button,
+            button: accent,
             ink,
             soft: mix(surface, accent, 0.16),
-            radius: if app.settings.square { 0.0 } else { 12.0 },
+            hint: if theme == 0 { rgb(0xa3a3a9) } else { muted },
+            bg_dark: match theme {
+                1 => rgb(0x0a130f),
+                2 => rgb(0x081019),
+                _ => rgb(0x171210),
+            },
+            bg_hover: raised,
+            green: rgb(0x4ade80),
+            radius: if square { 0.0 } else { 12.0 },
+            square,
         }
     }
 }
@@ -157,16 +202,58 @@ enum ButtonKind {
 
 fn button_style(c: Colors, kind: ButtonKind) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
-        let (base, ink) = match kind {
-            ButtonKind::Plain => (c.surface, c.text),
-            ButtonKind::Primary => (c.button, c.ink),
-            ButtonKind::Selected => (c.soft, c.text),
-            ButtonKind::Danger => (rgb(0x48232e), Color::WHITE),
+        let (base, text_color, border_color) = match kind {
+            ButtonKind::Plain => (c.surface, c.text, c.border),
+            ButtonKind::Primary => (
+                mix(c.surface, c.accent, 0.74),
+                c.ink,
+                mix(c.border, c.accent, 0.62),
+            ),
+            ButtonKind::Selected => (c.bg_hover, c.text, mix(c.border, c.accent, 0.45)),
+            ButtonKind::Danger => (rgb(0x48232e), rgb(DANGER_TEXT), rgb(DANGER_TEXT)),
+        };
+        let (fill, border) = match status {
+            button::Status::Hovered => match kind {
+                ButtonKind::Primary => (c.accent, c.accent),
+                ButtonKind::Danger => (rgb(0x572a37), rgb(DANGER_TEXT)),
+                _ => (c.bg_hover, mix(c.border, c.accent, 0.30)),
+            },
+            button::Status::Pressed => (mix(base, c.bg, 0.16), border_color),
+            button::Status::Disabled => (mix(base, c.bg, 0.62), c.border),
+            _ => (base, border_color),
+        };
+        button::Style {
+            background: Some(Background::Color(fill)),
+            text_color: if status == button::Status::Disabled {
+                c.muted
+            } else {
+                text_color
+            },
+            border: Border {
+                color: border,
+                width: 1.0,
+                radius: c.radius.into(),
+            },
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+fn circle_button_style(
+    c: Colors,
+    kind: ButtonKind,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let (base, ink, border) = match kind {
+            ButtonKind::Plain => (c.surface, c.text, c.border),
+            ButtonKind::Selected => (c.soft, c.accent, mix(c.border, c.accent, 0.45)),
+            ButtonKind::Danger => (rgb(0x48232e), rgb(DANGER_TEXT), rgb(DANGER_TEXT)),
+            ButtonKind::Primary => (c.button, c.ink, c.button),
         };
         let fill = match status {
-            button::Status::Hovered => mix(base, Color::WHITE, 0.07),
-            button::Status::Pressed => mix(base, c.bg, 0.18),
-            button::Status::Disabled => mix(base, c.bg, 0.65),
+            button::Status::Hovered => c.bg_hover,
+            button::Status::Pressed => mix(base, c.bg, 0.15),
+            button::Status::Disabled => mix(base, c.bg, 0.55),
             _ => base,
         };
         button::Style {
@@ -177,7 +264,56 @@ fn button_style(c: Colors, kind: ButtonKind) -> impl Fn(&Theme, button::Status) 
                 ink
             },
             border: Border {
-                color: c.border,
+                color: if status == button::Status::Hovered {
+                    c.accent
+                } else {
+                    border
+                },
+                width: 1.0,
+                radius: c.radius(23.0).into(),
+            },
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+fn call_control_style(
+    c: Colors,
+    kind: ButtonKind,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let (base, ink, border) = match kind {
+            ButtonKind::Danger => (
+                Color::from_rgba(255.0 / 255.0, 101.0 / 255.0, 122.0 / 255.0, 0.10),
+                rgb(0xff9aa7),
+                Color::from_rgba(255.0 / 255.0, 101.0 / 255.0, 122.0 / 255.0, 0.25),
+            ),
+            ButtonKind::Selected => (
+                Color::from_rgba(66.0 / 255.0, 211.0 / 255.0, 146.0 / 255.0, 0.17),
+                rgb(0x8be5ba),
+                Color::from_rgba(66.0 / 255.0, 211.0 / 255.0, 146.0 / 255.0, 0.42),
+            ),
+            _ => (
+                Color::from_rgba(66.0 / 255.0, 211.0 / 255.0, 146.0 / 255.0, 0.10),
+                rgb(0x8be5ba),
+                Color::from_rgba(66.0 / 255.0, 211.0 / 255.0, 146.0 / 255.0, 0.22),
+            ),
+        };
+        let fill = match status {
+            button::Status::Hovered => mix(base, ink, 0.12),
+            button::Status::Pressed => mix(base, c.bg, 0.15),
+            button::Status::Disabled => mix(base, c.bg, 0.55),
+            _ => base,
+        };
+        button::Style {
+            background: Some(Background::Color(fill)),
+            text_color: if status == button::Status::Disabled {
+                c.muted
+            } else {
+                ink
+            },
+            border: Border {
+                color: border,
                 width: 1.0,
                 radius: c.radius.into(),
             },
@@ -192,10 +328,14 @@ fn action<'a>(
     event: Ui,
     kind: ButtonKind,
 ) -> button::Button<'a, Ui> {
-    button(text(app.language.get(label)).size(13))
-        .padding([9, 12])
-        .on_press(event)
-        .style(button_style(app.into(), kind))
+    button(
+        text(app.language.get(label))
+            .size(13)
+            .font(ui_font(Weight::Medium)),
+    )
+    .padding([9, 12])
+    .on_press(event)
+    .style(button_style(app.into(), kind))
 }
 
 fn label_action<'a>(
@@ -204,35 +344,37 @@ fn label_action<'a>(
     event: Ui,
     kind: ButtonKind,
 ) -> button::Button<'a, Ui> {
-    button(text(label).size(13))
+    button(text(label).size(13).font(ui_font(Weight::Medium)))
         .padding([9, 12])
         .on_press(event)
         .style(button_style(app.into(), kind))
+}
+
+fn tool_action<'a>(
+    app: &App,
+    label: String,
+    event: Option<Ui>,
+    kind: ButtonKind,
+) -> button::Button<'a, Ui> {
+    button(text(label).size(11).font(ui_font(Weight::Bold)))
+        .padding([7, 10])
+        .on_press_maybe(event)
+        .style(button_style(app.into(), kind))
+}
+
+fn reply_cancel<'a>(app: &App, event: Ui) -> button::Button<'a, Ui> {
+    button(text("×").size(16).line_height(1.0))
+        .padding(0)
+        .width(28)
+        .height(28)
+        .on_press(event)
+        .style(button_style(app.into(), ButtonKind::Plain))
 }
 
 fn chip<'a>(app: &App, label: String, event: Ui, selected: bool) -> button::Button<'a, Ui> {
     button(text(label).size(13))
         .padding([8, 11])
         .on_press(event)
-        .style(button_style(
-            app.into(),
-            if selected {
-                ButtonKind::Selected
-            } else {
-                ButtonKind::Plain
-            },
-        ))
-}
-
-fn selected_chip<'a>(
-    app: &App,
-    label: String,
-    event: Option<Ui>,
-    selected: bool,
-) -> button::Button<'a, Ui> {
-    button(text(label).size(13))
-        .padding([8, 11])
-        .on_press_maybe(event)
         .style(button_style(
             app.into(),
             if selected {
@@ -270,8 +412,14 @@ fn icon_button<'a>(
     } else {
         c.text
     };
+    let glyph = match size {
+        48 => 21,
+        52 => 18,
+        42 => 28,
+        _ => 18,
+    };
     let button = button(
-        container(icon(bytes, if size >= 48 { 24 } else { 19 }, ink))
+        container(icon(bytes, glyph, ink))
             .center_x(Length::Fill)
             .center_y(Length::Fill),
     )
@@ -288,6 +436,34 @@ fn icon_button<'a>(
     .into()
 }
 
+fn glyph_button<'a>(
+    app: &App,
+    glyph: &'static str,
+    label: &'static str,
+    event: Option<Ui>,
+    size: u16,
+    kind: ButtonKind,
+) -> Element<'a, Ui> {
+    let c = Colors::from(app);
+    let ink = if matches!(kind, ButtonKind::Primary) {
+        c.ink
+    } else {
+        c.text
+    };
+    let button = button(text(glyph).size(19).line_height(1.0).color(ink))
+        .width(size)
+        .height(size)
+        .padding(0)
+        .on_press_maybe(event)
+        .style(button_style(c, kind));
+    tooltip(
+        button,
+        text(app.language.get(label)).size(12),
+        tooltip::Position::Top,
+    )
+    .into()
+}
+
 fn call_control<'a>(
     app: &App,
     bytes: &'static [u8],
@@ -295,9 +471,23 @@ fn call_control<'a>(
     event: Option<Ui>,
     kind: ButtonKind,
 ) -> Element<'a, Ui> {
-    container(icon_button(app, bytes, label, event, 52, kind))
-        .padding(6)
-        .into()
+    let c = Colors::from(app);
+    let ink = match kind {
+        ButtonKind::Danger => rgb(0xff9aa7),
+        ButtonKind::Primary => c.ink,
+        _ => rgb(0x8be5ba),
+    };
+    let button = button(icon(bytes, 18, if event.is_some() { ink } else { c.muted }))
+        .height(38)
+        .padding([8, 13])
+        .on_press_maybe(event)
+        .style(call_control_style(c, kind));
+    tooltip(
+        button,
+        text(app.language.get(label)).size(12),
+        tooltip::Position::Top,
+    )
+    .into()
 }
 
 fn input<'a>(
@@ -326,6 +516,60 @@ fn input<'a>(
             placeholder: c.muted,
             value: c.text,
             selection: c.soft,
+        })
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Choice {
+    label: String,
+    value: String,
+}
+
+impl Choice {
+    fn new(label: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            value: value.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for Choice {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.label)
+    }
+}
+
+fn select_choice<'a>(
+    app: &App,
+    options: Vec<Choice>,
+    selected: Option<Choice>,
+    on_select: impl Fn(Choice) -> Ui + 'a,
+) -> pick_list::PickList<'a, Choice, Vec<Choice>, Choice, Ui> {
+    let c = Colors::from(app);
+    pick_list(options, selected, on_select)
+        .padding([9, 11])
+        .text_size(13)
+        .style(move |_, status| pick_list::Style {
+            text_color: c.text,
+            placeholder_color: c.muted,
+            handle_color: c.muted,
+            background: match status {
+                pick_list::Status::Hovered | pick_list::Status::Opened => c.bg_hover.into(),
+                _ => c.bg.into(),
+            },
+            border: Border {
+                color: if matches!(
+                    status,
+                    pick_list::Status::Hovered | pick_list::Status::Opened
+                ) {
+                    c.accent
+                } else {
+                    c.border
+                },
+                width: 1.0,
+                radius: c.radius.into(),
+            },
         })
 }
 
@@ -404,6 +648,15 @@ fn check_with<'a>(
         })
 }
 
+fn section_title<'a>(app: &App, key: &'static str) -> iced::widget::Text<'a> {
+    let c = Colors::from(app);
+    text(app.language.get(key).to_uppercase())
+        .size(10)
+        .font(ui_font(Weight::Bold))
+        .color(c.muted)
+        .line_height(1.3)
+}
+
 fn label<'a>(app: &App, value: &'static str) -> iced::widget::Text<'a> {
     text(app.language.get(value))
         .size(12)
@@ -436,12 +689,21 @@ fn format_duration(seconds: u64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
-fn avatar(value: &str) -> String {
+fn avatar_for(value: &str, fallback: &str) -> String {
     if value.is_empty() {
-        "🙂".into()
+        fallback.into()
     } else {
         value.chars().take(12).collect()
     }
+}
+
+/// Browser avatar spans render the server string as-is (empty stays empty).
+fn avatar(value: &str) -> String {
+    value.chars().take(12).collect()
+}
+
+fn identity_avatar(value: &str) -> String {
+    avatar_for(value, "🙂")
 }
 
 fn presence_online(app: &App, user_id: i64, fallback: bool, fallback_status: &str) -> bool {
@@ -580,42 +842,46 @@ fn badge_names(badge: Option<&str>) -> Vec<&'static str> {
     kinds
 }
 
-fn badge_pills<'a>(
-    app: &'a App,
-    badge: Option<&str>,
-    is_admin: bool,
-    compact: bool,
-) -> Element<'a, Ui> {
-    let mut row = row![].spacing(5).align_y(Alignment::Center);
-    let mut count = 0;
+fn profile_badge_pills<'a>(app: &'a App, badge: Option<&str>, is_admin: bool) -> Element<'a, Ui> {
+    let c = Colors::from(app);
+    let mut kinds: Vec<&'static str> = Vec::new();
     if is_admin {
-        let label = if compact {
-            "🛡️".to_owned()
-        } else {
-            format!("🛡️ {}", app.language.get("Administrator"))
-        };
-        row = row.push(pill(app, label));
-        count += 1;
+        kinds.push("Administrator");
     }
-    for kind in badge_names(badge) {
-        let emoji = match kind {
-            "Artist" => "🎵",
-            "Sponsor" => "💱",
-            _ => "🧪",
-        };
-        let label = if compact {
-            emoji.to_owned()
-        } else {
-            format!("{emoji} {}", app.language.get(kind))
-        };
-        row = row.push(pill(app, label));
-        count += 1;
+    kinds.extend(badge_names(badge));
+    if kinds.is_empty() {
+        return Space::new(0, 0).into();
     }
-    if count == 0 {
-        Space::new(0, 0).into()
-    } else {
-        row.into()
+    let mut row = row![].spacing(6).align_y(Alignment::Center);
+    for kind in kinds {
+        let (icon, tester) = match kind {
+            "Administrator" => ("🛡️", false),
+            "Artist" => ("🎵", false),
+            "Sponsor" => ("💱", false),
+            _ => ("🧪", true),
+        };
+        let color = if tester { c.green } else { c.accent };
+        let label = format!("{icon} {}", app.language.get(kind)).to_uppercase();
+        let pill = container(
+            text(label)
+                .size(10)
+                .font(ui_font(Weight::Bold))
+                .color(color)
+                .line_height(1.0),
+        )
+        .padding([7, 10])
+        .style(move |_| container::Style {
+            background: Some(c.surface.into()),
+            border: Border {
+                color,
+                width: 1.0,
+                radius: c.radius(12.0).into(),
+            },
+            ..Default::default()
+        });
+        row = row.push(pill);
     }
+    row.wrap().into()
 }
 
 pub fn view(app: &App) -> Element<'_, Ui> {
@@ -635,7 +901,6 @@ pub fn view(app: &App) -> Element<'_, Ui> {
     } else {
         page
     };
-    let page = call_overlay(app, page);
     if app.status.is_empty() {
         page
     } else {
@@ -646,16 +911,28 @@ pub fn view(app: &App) -> Element<'_, Ui> {
                 .color(c.text)
                 .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
         )
-        .padding([9, 14])
-        .max_width(620)
-        .style(plain_container(c, c.raised));
+        .padding([10, 14])
+        .max_width(460)
+        .style(move |_| container::Style {
+            background: Some(c.bg_dark.into()),
+            border: Border {
+                color: c.border,
+                width: 1.0,
+                radius: c.radius(12.0).into(),
+            },
+            ..Default::default()
+        });
         stack![
             page,
             container(toast)
-                .padding(20)
-                .center_x(Length::Fill)
-                .align_bottom(Length::Fill)
+                .padding(18)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::End)
+                .align_y(Alignment::End)
         ]
+        .width(Length::Fill)
+        .height(Length::Fill)
         .into()
     }
 }
@@ -670,7 +947,7 @@ fn call_overlay<'a>(app: &'a App, page: Element<'a, Ui>) -> Element<'a, Ui> {
     let c = Colors::from(app);
     let t = app.language;
     let incoming = call.phase == CallPhase::Incoming;
-    let eyebrow = if incoming {
+    let eyebrow_key = if incoming {
         if call.invite.is_some() {
             "Voice channel invitation"
         } else {
@@ -688,56 +965,84 @@ fn call_overlay<'a>(app: &'a App, page: Element<'a, Ui>) -> Element<'a, Ui> {
     } else {
         "Waiting for answer…"
     };
-    let mut card = column![
-        container(text("☎").size(28))
-            .width(58)
-            .height(58)
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
-            .style(plain_container(c, c.raised)),
-        label(app, eyebrow),
-        text(if call.label.is_empty() {
-            t.get("Belka").to_owned()
-        } else {
-            call.label.clone()
-        })
-        .size(22),
-        text(t.get(subtitle)).size(13).color(c.muted),
-    ]
-    .spacing(9)
-    .align_x(Alignment::Center)
-    .width(Length::Fill);
+    let avatar = container(text("☎").size(30).color(Color::WHITE))
+        .width(76)
+        .height(76)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(c.bg_hover.into()),
+            border: Border {
+                color: Color::from_rgba(1.0, 1.0, 1.0, 0.15),
+                width: 1.0,
+                radius: c.radius(18.0).into(),
+            },
+            ..Default::default()
+        });
+    let mut card = column![avatar]
+        .spacing(0)
+        .align_x(Alignment::Center)
+        .width(Length::Fill);
+    card = card
+        .push(eyebrow(t.get(eyebrow_key)).color(c.muted))
+        .push(
+            heading(if call.label.is_empty() {
+                t.get("Belka").to_owned()
+            } else {
+                call.label.clone()
+            })
+            .size(23),
+        )
+        .push(text(t.get(subtitle)).size(13).color(rgb(0x999bad)));
     let actions: Element<'a, Ui> = if incoming {
         row![
-            action(app, "Decline", Ui::Answer(false), ButtonKind::Danger),
-            action(app, "Accept", Ui::Answer(true), ButtonKind::Primary),
+            action(app, "Decline", Ui::Answer(false), ButtonKind::Danger)
+                .width(128)
+                .height(42),
+            action(app, "Accept", Ui::Answer(true), ButtonKind::Primary)
+                .width(128)
+                .height(42),
         ]
         .spacing(10)
         .align_y(Alignment::Center)
         .into()
     } else {
         row![
-            text(t.get("Calling…")).size(12).color(c.muted),
-            action(app, "Cancel call", Ui::Hangup, ButtonKind::Danger),
+            action(app, "Cancel call", Ui::Hangup, ButtonKind::Danger)
+                .width(156)
+                .height(42),
         ]
-        .spacing(12)
+        .spacing(10)
         .align_y(Alignment::Center)
         .into()
     };
-    card = card.push(actions);
+    card = card.push(
+        container(actions)
+            .padding(iced::Padding::default().top(25))
+            .width(Length::Fill)
+            .center_x(Length::Fill),
+    );
     let dialog = container(
         container(card)
-            .width(380)
-            .padding(26)
+            .width(360)
+            .padding(iced::Padding {
+                top: 30.0,
+                right: 26.0,
+                bottom: 24.0,
+                left: 26.0,
+            })
             .style(surface(c, c.surface, true)),
     )
-    .padding(14)
+    .padding(20)
+    .width(Length::Fill)
+    .height(Length::Fill)
     .center_x(Length::Fill)
     .center_y(Length::Fill);
-    let shade = container(Space::new(Length::Fill, Length::Fill)).style(|_| container::Style {
-        background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.62).into()),
-        ..Default::default()
-    });
+    let shade =
+        container(Space::new(Length::Fill, Length::Fill)).style(move |_| container::Style {
+            background: Some(c.bg.into()),
+            ..Default::default()
+        });
     stack![page, shade, dialog].into()
 }
 
@@ -756,12 +1061,14 @@ fn network_badge(app: &App, network: Network) -> Element<'_, Ui> {
 fn startup(app: &App) -> Element<'_, Ui> {
     let c = Colors::from(app);
     let t = app.language;
-    let mut body = column![row![
-        icon(svg_bytes!("icon-belka"), 55, c.text),
-        text("Belka").size(30)
+    let mut body = column![
+        row![
+            icon(svg_bytes!("icon-belka"), 55, c.text),
+            text("Belka").size(30)
+        ]
+        .spacing(14)
+        .align_y(Alignment::Center)
     ]
-    .spacing(14)
-    .align_y(Alignment::Center)]
     .spacing(14);
     match app.startup {
         Startup::Choose => {
@@ -849,19 +1156,14 @@ fn login(app: &App) -> Element<'_, Ui> {
     let mut fields = column![
         container(
             row![
-                icon(svg_bytes!("icon-belka"), 65, c.text),
-                text("Belka").size(30)
+                icon(svg_bytes!("icon-belka"), 68, rgb(0xffffff)),
+                heading("Belka").size(30).color(c.text)
             ]
-            .spacing(16)
+            .spacing(14)
             .align_y(Alignment::Center)
         )
         .center_x(Length::Fill)
-        .padding(iced::Padding::default().bottom(17)),
-        text(
-            app.language
-                .login_heading(t.get(network_name(app.settings.network)))
-        )
-        .size(15),
+        .padding(iced::Padding::default().bottom(30)),
         input(app, "Username", &app.username, Field::Username),
         password,
     ]
@@ -877,7 +1179,7 @@ fn login(app: &App) -> Element<'_, Ui> {
                     name,
                     &app.settings.endpoint,
                 ))
-                .size(12)
+                .size(11)
                 .color(c.muted),
             );
         }
@@ -890,37 +1192,57 @@ fn login(app: &App) -> Element<'_, Ui> {
         );
     }
     let login = button(
-        container(text(t.get(if app.busy {
-            "Connecting…"
-        } else {
-            "Log in"
-        })))
+        container(
+            text(t.get(if app.busy { "Connecting…" } else { "Log in" }))
+                .font(ui_font(Weight::Medium)),
+        )
+        .width(Length::Fill)
         .center_x(Length::Fill),
     )
     .on_press_maybe(submit)
-    .padding(10)
+    .height(40)
+    .padding([8, 12])
     .width(Length::Fill)
     .style(button_style(c, ButtonKind::Primary));
-    let register = button(container(text(t.get("Register"))).center_x(Length::Fill))
-        .on_press_maybe((!app.busy && !app.needs_totp).then_some(Ui::Authenticate(true)))
-        .padding(10)
-        .width(Length::Fill)
-        .style(button_style(c, ButtonKind::Plain));
-    let back = button(container(text(t.get("Go back to instances"))).center_x(Length::Fill))
-        .on_press(Ui::Panel(Panel::Instances))
-        .padding(10)
-        .width(Length::Fill)
-        .style(button_style(c, ButtonKind::Plain));
+    let register = button(
+        container(text(t.get("Register")).font(ui_font(Weight::Medium)))
+            .width(Length::Fill)
+            .center_x(Length::Fill),
+    )
+    .on_press_maybe((!app.busy && !app.needs_totp).then_some(Ui::Authenticate(true)))
+    .height(40)
+    .padding([8, 12])
+    .width(Length::Fill)
+    .style(button_style(c, ButtonKind::Plain));
+    let back = button(
+        container(text(t.get("Go back to instances")))
+            .width(Length::Fill)
+            .center_x(Length::Fill),
+    )
+    .on_press(Ui::Panel(Panel::Instances))
+    .height(38)
+    .padding([8, 12])
+    .width(Length::Fill)
+    .style(button_style(c, ButtonKind::Plain));
     let stats_line: Element<'_, Ui> = if let Some(stats) = &app.stats {
         text(
             app.language
                 .stats_line(stats.users, stats.servers, stats.messages),
         )
-        .size(11)
+        .size(12)
         .color(c.muted)
         .into()
     } else {
         Space::new(0, 0).into()
+    };
+    let error_line: Element<'_, Ui> = if app.status.is_empty() {
+        Space::new(0, 0).into()
+    } else {
+        text(&app.status)
+            .size(13)
+            .color(rgb(0xff8291))
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+            .into()
     };
     let box_ = fields
         .push(row![login, register].spacing(10))
@@ -928,19 +1250,29 @@ fn login(app: &App) -> Element<'_, Ui> {
         .push(
             text(t.get("Only a nickname and password are needed."))
                 .size(12)
-                .color(c.muted)
+                .color(c.hint)
+                .line_height(1.7)
                 .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
         )
+        .push(error_line)
         .push(stats_line);
     container(
         container(box_)
             .width(420)
-            .padding(39)
-            .style(surface(c, c.surface, true)),
+            .padding(38)
+            .style(move |_| container::Style {
+                background: Some(c.surface.into()),
+                border: Border {
+                    color: c.border,
+                    width: 1.0,
+                    radius: c.radius(18.0).into(),
+                },
+                ..Default::default()
+            }),
     )
     .center_x(Length::Fill)
     .center_y(Length::Fill)
-    .padding(12)
+    .padding(24)
     .into()
 }
 
@@ -1038,7 +1370,7 @@ fn instances<'a>(app: &'a App, target: &'a crate::store::Settings) -> Element<'a
         .width(Length::Fill)
         .style(button_style(c, ButtonKind::Plain));
     container(
-        container(column![header, scrollable(list).height(Length::Shrink), add].spacing(14))
+        container(column![header, clean_scrollable(list).height(Length::Shrink), add].spacing(14))
             .width(560)
             .max_height(720)
             .padding(28)
@@ -1063,52 +1395,51 @@ fn desktop(app: &App) -> Element<'_, Ui> {
     {
         page = page.push(roster(app));
     }
-    let base: Element<'_, Ui> = page.into();
-    let mut overlay: Element<'_, Ui> = Space::new(0, 0).into();
+    let base: Element<'_, Ui> = call_overlay(app, page.into());
+    // Every layer is pushed directly onto a stack whose first child is the
+    // full-size workspace. Do not wrap a zero-sized placeholder in stack!,
+    // because iced sizes a Stack from its first child.
+    let mut layers = stack![base];
 
-    // Floating "Return to call" while the active call is not in view.
     let call_visible = app
         .call
         .as_ref()
         .is_some_and(|call| call.phase == CallPhase::Active && app.room() == Some(call.room));
     if !call_visible
+        && app.dialogs.is_empty()
         && app
             .call
             .as_ref()
             .is_some_and(|call| call.phase == CallPhase::Active)
     {
         let c = Colors::from(app);
-        let label = app
-            .call
-            .as_ref()
-            .map(|call| call.label.clone())
-            .unwrap_or_default();
-        let button = button(
-            row![
-                icon(svg_bytes!("phone"), 18, c.text),
-                text(app.language.get("Return to call")).size(13),
-                text(format!("· {label}")).size(12).color(c.muted),
-            ]
+        let mut content = row![icon(svg_bytes!("phone"), 20, c.text)]
             .spacing(7)
-            .align_y(Alignment::Center),
-        )
-        .padding([10, 14])
-        .on_press(Ui::ReturnToCall)
-        .style(button_style(c, ButtonKind::Primary));
+            .align_y(Alignment::Center);
+        if let Some(call) = &app.call {
+            if !call.label.is_empty() {
+                content = content.push(text(format!("· {}", call.label)).size(11).color(c.muted));
+            }
+        }
+        let button = button(content)
+            .padding(12)
+            .on_press(Ui::ReturnToCall)
+            .style(button_style(c, ButtonKind::Primary));
         let floating = container(button)
-            .padding(20)
+            .padding(18)
             .width(Length::Fill)
             .height(Length::Fill)
             .align_x(Alignment::End)
             .align_y(Alignment::End);
-        overlay = stack![overlay, floating].into();
+        layers = layers.push(floating);
     }
 
-    // Website-style right-side settings drawer over the workspace.
     if app.panel == Panel::Settings {
         let shade = mouse_area(
             container(Space::new(Length::Fill, Length::Fill)).style(|_| container::Style {
-                background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.42).into()),
+                background: Some(
+                    Color::from_rgba(6.0 / 255.0, 5.0 / 255.0, 5.0 / 255.0, 0.60).into(),
+                ),
                 ..Default::default()
             }),
         )
@@ -1117,66 +1448,92 @@ fn desktop(app: &App) -> Element<'_, Ui> {
             .width(Length::Fill)
             .height(Length::Fill)
             .align_x(Alignment::End);
-        overlay = stack![overlay, shade, drawer].into();
+        layers = layers.push(shade).push(drawer);
     }
 
     if let Some(profile) = &app.show_profile {
-        overlay = stack![overlay, profile_popover(app, profile)].into();
+        layers = layers.push(profile_popover(app, profile));
     }
-    stack![base, overlay].into()
+    layers.width(Length::Fill).height(Length::Fill).into()
+}
+
+fn profile_field_title<'a>(app: &App, key: &'static str) -> iced::widget::Text<'a> {
+    let c = Colors::from(app);
+    text(app.language.get(key))
+        .size(10)
+        .font(ui_font(Weight::Bold))
+        .color(c.muted)
+        .line_height(1.3)
 }
 
 fn profile_popover<'a>(app: &'a App, profile: &'a belka_protocol::Profile) -> Element<'a, Ui> {
     let c = Colors::from(app);
     let t = app.language;
     let mine = app.mine() == Some(profile.id);
-    let mut view = column![].spacing(9);
-    view = view.push(
-        row![
-            container(text(avatar(&profile.avatar_emoji)).size(25))
-                .width(42)
-                .height(42)
-                .center_x(Length::Fill)
-                .center_y(Length::Fill)
-                .style(plain_container(c, c.surface)),
-            column![
-                text(if profile.display_name.is_empty() {
-                    profile.username.clone()
-                } else {
-                    profile.display_name.clone()
-                })
-                .size(20),
-                text(format!("@{} · #{}", profile.username, profile.account_no))
-                    .size(12)
-                    .color(c.muted)
-            ]
-            .spacing(2)
+    let has_artist_link =
+        profile.badge_url.starts_with("https://") || profile.badge_url.starts_with("http://");
+
+    let avatar_box = container(text(avatar_for(&profile.avatar_emoji, "👤")).size(24))
+        .width(48)
+        .height(48)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(c.bg_hover.into()),
+            border: Border {
+                color: c.border,
+                width: 1.0,
+                radius: c.radius(12.0).into(),
+            },
+            ..Default::default()
+        });
+    let header = row![
+        avatar_box,
+        column![
+            heading(if profile.display_name.is_empty() {
+                profile.username.clone()
+            } else {
+                profile.display_name.clone()
+            })
+            .size(17),
+            text(if profile.account_no > 0 {
+                format!("#{}", profile.account_no)
+            } else {
+                String::new()
+            })
+            .size(12)
+            .color(c.muted),
         ]
-        .spacing(10)
-        .align_y(Alignment::Center),
-    );
-    view = view.push(badge_pills(
+        .spacing(2)
+        .width(Length::Fill),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center);
+
+    let mut content = column![header].spacing(10).width(Length::Fill);
+    content = content.push(profile_badge_pills(
         app,
         profile.badge.as_deref(),
         profile.is_admin,
-        false,
     ));
-    view = view.push(label(app, "About me")).push(
+    content = content.push(profile_field_title(app, "About me")).push(
         text(if profile.bio.trim().is_empty() {
             t.get("Nothing yet")
         } else {
             profile.bio.as_str()
         })
-        .size(14)
+        .size(13)
         .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
     );
     if let Some(role) = &profile.role {
-        let role_text = text(role.name.clone()).size(14);
+        let role_text = text(role.name.clone()).size(13);
         let role_text = match role.color.as_deref().and_then(hex_color) {
             Some(color) => role_text.color(color),
             None => role_text,
         };
-        view = view.push(label(app, "Role on the server")).push(role_text);
+        content = content
+            .push(profile_field_title(app, "Role on the server"))
+            .push(role_text);
     }
     let shared = if profile.shared_servers.is_empty() {
         t.get("None").to_owned()
@@ -1188,128 +1545,150 @@ fn profile_popover<'a>(app: &'a App, profile: &'a belka_protocol::Profile) -> El
             .collect::<Vec<_>>()
             .join(", ")
     };
-    view = view.push(label(app, "Shared servers")).push(
-        text(shared)
-            .size(14)
-            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-    );
+    content = content
+        .push(profile_field_title(app, "Shared servers"))
+        .push(
+            text(shared)
+                .size(13)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+        );
     let registered = format_date(profile.created_at);
     if !registered.is_empty() {
-        view = view
-            .push(label(app, "Registration date"))
-            .push(text(registered).size(14));
+        content = content
+            .push(profile_field_title(app, "Registration date"))
+            .push(text(registered).size(13));
     }
-    if profile
-        .badge
-        .as_deref()
-        .is_some_and(|badge| badge.split('+').any(|kind| kind == "artist"))
-        && (profile.badge_url.starts_with("https://") || profile.badge_url.starts_with("http://"))
-    {
-        view = view.push(action(
-            app,
-            "Artist link",
-            Ui::Link(profile.badge_url.clone()),
-            ButtonKind::Plain,
-        ));
+    if has_artist_link {
+        content = content.push(
+            label_action(
+                app,
+                t.get("Artist link").to_owned(),
+                Ui::Link(profile.badge_url.clone()),
+                ButtonKind::Plain,
+            )
+            .width(Length::Fill),
+        );
     }
     if !mine {
-        view = view.push(label_action(
-            app,
-            t.get("Message").to_owned(),
-            Ui::Run(Action::Dm(profile.username.clone())),
-            ButtonKind::Primary,
-        ));
+        content = content.push(
+            label_action(
+                app,
+                t.get("Message").to_owned(),
+                Ui::Run(Action::Dm(profile.username.clone())),
+                ButtonKind::Primary,
+            )
+            .width(Length::Fill),
+        );
     }
     if profile.viewer_is_admin {
-        view = view.push(label(app, "Administration"));
         let kinds = profile
             .badge
             .as_deref()
             .unwrap_or_default()
             .split('+')
             .collect::<Vec<_>>();
-        let mut admin = row![].spacing(7);
+        let mut admin = column![].spacing(8).width(Length::Fill);
+        admin = admin.push(
+            container(
+                text(t.get("Administration"))
+                    .size(13)
+                    .font(ui_font(Weight::Bold)),
+            )
+            .padding(iced::Padding::default().top(12)),
+        );
         for (kind, remove_key) in [
             ("artist", "Remove artist badge"),
             ("sponsor", "Remove sponsor badge"),
             ("tester", "Remove tester badge"),
         ] {
             if kinds.contains(&kind) {
-                admin = admin.push(label_action(
-                    app,
-                    t.get(remove_key).to_owned(),
-                    Ui::Confirm(Action::RemoveBadge(profile.id, kind.into())),
-                    ButtonKind::Danger,
-                ));
+                admin = admin.push(
+                    label_action(
+                        app,
+                        t.get(remove_key).to_owned(),
+                        Ui::Confirm(Action::RemoveBadge(profile.id, kind.into())),
+                        ButtonKind::Danger,
+                    )
+                    .width(Length::Fill),
+                );
             }
         }
         if !kinds.contains(&"tester") {
-            admin = admin.push(label_action(
-                app,
-                t.get("Grant tester badge").to_owned(),
-                Ui::Run(Action::GrantBadge(profile.id, "tester".into())),
-                ButtonKind::Plain,
-            ));
-        }
-        if !profile.is_admin && !mine {
-            admin = admin.push(label_action(
-                app,
-                t.get("Make administrator").to_owned(),
-                Ui::OpenDialog(Dialog::Prompt(PromptState {
-                    action: PromptAction::MakeAdmin {
-                        user_id: profile.id,
-                        username: profile.username.clone(),
-                    },
-                    value: String::new(),
-                })),
-                ButtonKind::Danger,
-            ));
-            admin = admin.push(label_action(
-                app,
-                t.get("Delete account").to_owned(),
-                Ui::OpenDialog(Dialog::Prompt(PromptState {
-                    action: PromptAction::DeleteUser {
-                        user_id: profile.id,
-                        username: profile.username.clone(),
-                    },
-                    value: String::new(),
-                })),
-                ButtonKind::Danger,
-            ));
-        }
-        view = view.push(admin.wrap());
-    }
-    if mine {
-        view = view.push(label_action(
-            app,
-            t.get("Delete my account").to_owned(),
-            Ui::OpenDialog(Dialog::DeleteAccount),
-            ButtonKind::Danger,
-        ));
-    }
-    if let Some(public_key) = &profile.crypto_public_key {
-        if let Ok(fingerprint) = belka_crypto::fingerprint(public_key) {
-            view = view.push(
-                text(format!("{}: {fingerprint}", t.get("Fingerprint")))
-                    .size(10)
-                    .color(c.muted)
-                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+            admin = admin.push(
+                label_action(
+                    app,
+                    t.get("Grant tester badge").to_owned(),
+                    Ui::Run(Action::GrantBadge(profile.id, "tester".into())),
+                    ButtonKind::Plain,
+                )
+                .width(Length::Fill),
             );
         }
+        if !profile.is_admin && !mine {
+            admin = admin.push(
+                label_action(
+                    app,
+                    t.get("Make administrator").to_owned(),
+                    Ui::OpenDialog(Dialog::Prompt(PromptState {
+                        action: PromptAction::MakeAdmin {
+                            user_id: profile.id,
+                            username: profile.username.clone(),
+                        },
+                        value: String::new(),
+                    })),
+                    ButtonKind::Danger,
+                )
+                .width(Length::Fill),
+            );
+            admin = admin.push(
+                label_action(
+                    app,
+                    t.get("Delete account").to_owned(),
+                    Ui::OpenDialog(Dialog::Prompt(PromptState {
+                        action: PromptAction::DeleteUser {
+                            user_id: profile.id,
+                            username: profile.username.clone(),
+                        },
+                        value: String::new(),
+                    })),
+                    ButtonKind::Danger,
+                )
+                .width(Length::Fill),
+            );
+        }
+        content = content.push(admin);
     }
-    let card = container(scrollable(view))
-        .width(330)
-        .max_height(600)
+    if mine {
+        content = content.push(
+            label_action(
+                app,
+                t.get("Delete my account").to_owned(),
+                Ui::OpenDialog(Dialog::DeleteAccount),
+                ButtonKind::Danger,
+            )
+            .width(Length::Fill),
+        );
+    }
+
+    let card = container(clean_scrollable(content))
+        .width(340)
+        .max_height(640)
         .padding(16)
-        .style(surface(c, c.raised, true));
-    // Non-dimming popover anchored to the region that opened it. Outside
-    // clicks close it; pressing the same profile trigger again toggles it.
+        .style(move |_| container::Style {
+            background: Some(c.bg_dark.into()),
+            border: Border {
+                color: c.border,
+                width: 1.0,
+                radius: c.radius(18.0).into(),
+            },
+            ..Default::default()
+        });
     let (horizontal, pad) = match app.profile_anchor {
-        ProfileAnchor::Sidebar => (Alignment::Start, iced::Padding::default().top(150).left(76)),
-        ProfileAnchor::Chat => (Alignment::Center, iced::Padding::default().top(84)),
+        ProfileAnchor::Sidebar => (Alignment::Start, iced::Padding::default().top(120).left(76)),
+        ProfileAnchor::Chat => (Alignment::Start, iced::Padding::default().top(96).left(360)),
         ProfileAnchor::Roster => (Alignment::End, iced::Padding::default().top(84).right(250)),
         ProfileAnchor::Voice => (Alignment::Center, iced::Padding::default().top(120)),
-        ProfileAnchor::Settings => (Alignment::End, iced::Padding::default().top(84).right(470)),
+        ProfileAnchor::Settings => (Alignment::End, iced::Padding::default().top(84).right(430)),
     };
     let layer = container(card)
         .padding(pad)
@@ -1321,6 +1700,8 @@ fn profile_popover<'a>(app: &'a App, profile: &'a belka_protocol::Profile) -> El
         mouse_area(Space::new(Length::Fill, Length::Fill)).on_press(Ui::Close),
         layer
     ]
+    .width(Length::Fill)
+    .height(Length::Fill)
     .into()
 }
 
@@ -1374,7 +1755,7 @@ fn rail(app: &App) -> Element<'_, Ui> {
         .push(tooltip(
             icon_button(
                 app,
-                svg_bytes!("heart"),
+                svg_bytes!("donate_hand"),
                 "Support Belka",
                 Some(Ui::OpenDialog(Dialog::Donation)),
                 42,
@@ -1396,9 +1777,9 @@ fn rail(app: &App) -> Element<'_, Ui> {
             tooltip::Position::Right,
         ))
         .push(tooltip(
-            icon_button(
+            glyph_button(
                 app,
-                svg_bytes!("join"),
+                "↪",
                 "Join by invitation",
                 Some(Ui::OpenDialog(Dialog::Prompt(PromptState {
                     action: PromptAction::JoinInvite,
@@ -1411,7 +1792,7 @@ fn rail(app: &App) -> Element<'_, Ui> {
             tooltip::Position::Right,
         ));
     let _ = c;
-    container(scrollable(rail).width(Length::Fill))
+    container(clean_scrollable(rail).width(Length::Fill))
         .width(62)
         .height(Length::Fill)
         .padding(9)
@@ -1422,13 +1803,15 @@ fn rail(app: &App) -> Element<'_, Ui> {
 fn sidebar(app: &App) -> Element<'_, Ui> {
     let c = Colors::from(app);
     let t = app.language;
-    let mut items = column![row![
-        text("Belka").size(22),
-        network_badge(app, app.settings.network)
+    let mut items = column![
+        row![
+            text("Belka").size(22),
+            network_badge(app, app.settings.network)
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .wrap()
     ]
-    .spacing(8)
-    .align_y(Alignment::Center)
-    .wrap()]
     .spacing(12);
     if let Some(server) = app
         .lists
@@ -1472,7 +1855,7 @@ fn sidebar(app: &App) -> Element<'_, Ui> {
         }
         items = items.push(server_actions.wrap());
 
-        let mut head = row![label(app, "Channels")].align_y(Alignment::Center);
+        let mut head = row![section_title(app, "Channels")].align_y(Alignment::Center);
         if server.permissions.manage_channels {
             head = head.push(horizontal_space()).push(icon_button(
                 app,
@@ -1579,7 +1962,7 @@ fn sidebar(app: &App) -> Element<'_, Ui> {
                     .on_press(Ui::OpenDialog(Dialog::PublicServers))
                     .style(button_style(c, ButtonKind::Plain)),
             )
-            .push(label(app, "Groups"));
+            .push(section_title(app, "Groups"));
         if app.conversations.is_empty() {
             items = items.push(label(app, "No conversations yet"));
         }
@@ -1620,7 +2003,7 @@ fn sidebar(app: &App) -> Element<'_, Ui> {
                     .on_right_press(Ui::Confirm(Action::DeleteConversation(conversation.id))),
             );
         }
-        items = items.push(label(app, "Friends"));
+        items = items.push(section_title(app, "Friends"));
         if app.lists.friends.is_empty() {
             items = items.push(label(app, "No friends yet"));
         }
@@ -1656,12 +2039,12 @@ fn sidebar(app: &App) -> Element<'_, Ui> {
                         30,
                         ButtonKind::Plain,
                     ),
-                    icon_button(
+                    glyph_button(
                         app,
-                        svg_bytes!("close"),
+                        "×",
                         "Remove friend",
                         Some(Ui::Run(Action::RemoveFriend(friend.id))),
-                        30,
+                        27,
                         ButtonKind::Plain,
                     ),
                 ]
@@ -1669,7 +2052,7 @@ fn sidebar(app: &App) -> Element<'_, Ui> {
                 .align_y(Alignment::Center),
             );
         }
-        items = items.push(label(app, "Friend requests"));
+        items = items.push(section_title(app, "Friend requests"));
         if app.lists.requests.is_empty() {
             items = items.push(label(app, "No incoming requests"));
         }
@@ -1695,7 +2078,7 @@ fn sidebar(app: &App) -> Element<'_, Ui> {
                     .wrap(),
                 );
         }
-        items = items.push(label(app, "Group invitations"));
+        items = items.push(section_title(app, "Group invitations"));
         if app.lists.rooms.is_empty() {
             items = items.push(label(app, "No group invitations"));
         }
@@ -1722,7 +2105,7 @@ fn sidebar(app: &App) -> Element<'_, Ui> {
                 );
         }
         items = items
-            .push(label(app, "Find friends"))
+            .push(section_title(app, "Find friends"))
             .push(input(app, "Search by name…", &app.search, Field::Search).on_submit(Ui::Search))
             .push(action(app, "Search", Ui::Search, ButtonKind::Plain));
         for profile in &app.found {
@@ -1769,7 +2152,7 @@ fn sidebar(app: &App) -> Element<'_, Ui> {
         |profile| {
             format!(
                 "{} {}",
-                avatar(&profile.avatar_emoji),
+                identity_avatar(&profile.avatar_emoji),
                 if profile.display_name.is_empty() {
                     profile.username.clone()
                 } else {
@@ -1891,7 +2274,7 @@ fn sidebar(app: &App) -> Element<'_, Ui> {
     .padding(9)
     .width(Length::Fill)
     .style(surface(c, c.bg, true));
-    container(column![scrollable(items).height(Length::Fill), bottom].spacing(10))
+    container(column![clean_scrollable(items).height(Length::Fill), bottom].spacing(10))
         .width(260)
         .height(Length::Fill)
         .padding(12)
@@ -1976,9 +2359,9 @@ fn voice_status_text(app: &App) -> String {
 fn header_call_button<'a>(app: &'a App, id: i64, title: String, kind: &str) -> Element<'a, Ui> {
     let c = Colors::from(app);
     let t = app.language;
-    let (label, event, selected, danger) = if let Some(call) = &app.call {
+    let (label, event, calling) = if let Some(call) = &app.call {
         match call.phase {
-            CallPhase::Outgoing => ("Cancel call", Some(Ui::Hangup), false, true),
+            CallPhase::Outgoing => ("Cancel call", Some(Ui::Hangup), true),
             CallPhase::Active => (
                 if call.direct {
                     "End call"
@@ -1987,9 +2370,8 @@ fn header_call_button<'a>(app: &'a App, id: i64, title: String, kind: &str) -> E
                 },
                 Some(Ui::Hangup),
                 true,
-                true,
             ),
-            CallPhase::Incoming => ("Incoming call", None, true, false),
+            CallPhase::Incoming => ("Incoming call", None, true),
         }
     } else if let Some(group) = app.available_calls.get(&id).copied() {
         (
@@ -2000,7 +2382,6 @@ fn header_call_button<'a>(app: &'a App, id: i64, title: String, kind: &str) -> E
             },
             app.connected
                 .then_some(Ui::JoinAvailableCall(id, title, true)),
-            true,
             false,
         )
     } else {
@@ -2008,28 +2389,62 @@ fn header_call_button<'a>(app: &'a App, id: i64, title: String, kind: &str) -> E
             "Call",
             app.connected.then_some(Ui::StartCall(id, title, true)),
             false,
-            false,
         )
     };
-    let kind_style = if danger {
-        ButtonKind::Danger
-    } else if selected {
-        ButtonKind::Selected
+    let (text_color, border_color, bg_color) = if calling {
+        (
+            rgb(0xff9aa7),
+            Color::from_rgba(255.0 / 255.0, 101.0 / 255.0, 122.0 / 255.0, 0.30),
+            Color::from_rgba(255.0 / 255.0, 101.0 / 255.0, 122.0 / 255.0, 0.12),
+        )
     } else {
-        ButtonKind::Plain
+        (
+            rgb(0x8be5ba),
+            Color::from_rgba(66.0 / 255.0, 211.0 / 255.0, 146.0 / 255.0, 0.22),
+            Color::from_rgba(66.0 / 255.0, 211.0 / 255.0, 146.0 / 255.0, 0.10),
+        )
     };
-    let ink = c.text;
     button(
         row![
-            icon(svg_bytes!("phone"), 16, ink),
-            text(t.get(label)).size(12).color(ink)
+            icon(
+                svg_bytes!("phone"),
+                18,
+                if event.is_some() { text_color } else { c.muted }
+            ),
+            text(t.get(label))
+                .size(11)
+                .font(ui_font(Weight::Bold))
+                .line_height(1.2)
+                .color(if event.is_some() { text_color } else { c.muted })
         ]
-        .spacing(5)
+        .spacing(7)
         .align_y(Alignment::Center),
     )
-    .padding([7, 10])
+    .height(36)
+    .padding([7, 11])
     .on_press_maybe(event)
-    .style(button_style(c, kind_style))
+    .style(move |_, status| {
+        let fill = match status {
+            button::Status::Hovered => mix(bg_color, text_color, 0.14),
+            button::Status::Pressed => mix(bg_color, c.bg, 0.15),
+            button::Status::Disabled => mix(bg_color, c.bg, 0.55),
+            _ => bg_color,
+        };
+        button::Style {
+            background: Some(Background::Color(fill)),
+            text_color: if status == button::Status::Disabled {
+                c.muted
+            } else {
+                text_color
+            },
+            border: Border {
+                color: border_color,
+                width: 1.0,
+                radius: c.radius.into(),
+            },
+            shadow: Shadow::default(),
+        }
+    })
     .into()
 }
 
@@ -2074,7 +2489,7 @@ fn chat(app: &App) -> Element<'_, Ui> {
         t.get("End-to-end encryption").to_owned()
     };
 
-    let mut tools = row![].spacing(7).align_y(Alignment::Center);
+    let mut tools = row![].spacing(8).align_y(Alignment::Center);
     if let Some((id, _)) = active {
         let is_dm = active_kind == "dm";
         let is_group = active_kind == "group";
@@ -2085,19 +2500,19 @@ fn chat(app: &App) -> Element<'_, Ui> {
                 .find(|member| Some(member.user_id) != app.mine())
                 .map(|member| member.user_id)
             {
-                tools = tools.push(label_action(
+                tools = tools.push(tool_action(
                     app,
                     t.get("Block").to_owned(),
-                    Ui::BlockDm(peer),
+                    Some(Ui::BlockDm(peer)),
                     ButtonKind::Plain,
                 ));
             }
         }
         if app.server.is_some() && active_kind == "channel" {
-            tools = tools.push(label_action(
+            tools = tools.push(tool_action(
                 app,
                 t.get("Members").to_owned(),
-                Ui::Roster,
+                Some(Ui::Roster),
                 if app.show_roster {
                     ButtonKind::Selected
                 } else {
@@ -2107,31 +2522,31 @@ fn chat(app: &App) -> Element<'_, Ui> {
         }
         let call_status = call_status_text(app);
         if !call_status.is_empty() {
-            tools = tools.push(text(call_status).size(12).color(c.muted));
+            tools = tools.push(text(call_status).size(11).color(rgb(0xb7b2d8)));
         }
         if is_dm || is_group || app.call.is_some() {
             tools = tools.push(header_call_button(app, *id, title.clone(), active_kind));
         }
         if is_group {
-            tools = tools.push(label_action(
+            tools = tools.push(tool_action(
                 app,
                 format!("+ {}", t.get("Member")),
-                Ui::GroupInvite(*id),
+                Some(Ui::GroupInvite(*id)),
                 ButtonKind::Plain,
             ));
         }
         tools = tools
-            .push(label_action(
+            .push(tool_action(
                 app,
                 t.get("Keys E2E").to_owned(),
-                Ui::Keys,
+                Some(Ui::Keys),
                 ButtonKind::Plain,
             ))
-            .push(text(voice_status_text(app)).size(12).color(
+            .push(text(voice_status_text(app)).size(11).color(
                 if app.call.is_some() && app.connected {
-                    c.accent
+                    rgb(0x77e2b2)
                 } else {
-                    c.muted
+                    rgb(0x86868c)
                 },
             ));
         if app
@@ -2139,10 +2554,10 @@ fn chat(app: &App) -> Element<'_, Ui> {
             .as_ref()
             .is_some_and(|call| call.phase == CallPhase::Active && !call.direct && call.room == *id)
         {
-            tools = tools.push(label_action(
+            tools = tools.push(tool_action(
                 app,
                 t.get("Leave voice").to_owned(),
-                Ui::Hangup,
+                Some(Ui::Hangup),
                 ButtonKind::Plain,
             ));
         }
@@ -2150,21 +2565,23 @@ fn chat(app: &App) -> Element<'_, Ui> {
     let header = container(
         row![
             column![
-                text(t.get("Messages")).size(10).color(c.muted),
-                text(title.clone()).size(19),
+                eyebrow(t.get("Messages")).color(c.muted),
+                heading(title.clone()).size(17).color(rgb(0xf3f2fa)),
                 text(subtitle)
-                    .size(12)
-                    .color(c.muted)
+                    .size(11)
+                    .color(rgb(0x86868c))
                     .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
             ]
             .spacing(2)
             .width(Length::Fill),
-            tools.wrap(),
+            container(tools.wrap())
+                .align_x(Alignment::End)
+                .max_width(640),
         ]
-        .spacing(9)
+        .spacing(14)
         .align_y(Alignment::Center),
     )
-    .padding([12, 22])
+    .padding([13, 26])
     .width(Length::Fill)
     .style(surface(c, c.surface, false));
 
@@ -2213,7 +2630,7 @@ fn chat(app: &App) -> Element<'_, Ui> {
                 && item.reply.is_none()
                 && p.wire.created_at > 0
                 && item.wire.created_at > 0
-                && (item.wire.created_at - p.wire.created_at).abs() < 300
+                && p.wire.created_at.div_euclid(60) == item.wire.created_at.div_euclid(60)
         });
         messages = messages.push(bubble(app, item, stacked, gap));
         previous = Some(item);
@@ -2222,71 +2639,98 @@ fn chat(app: &App) -> Element<'_, Ui> {
     let count = app.draft.chars().count();
     let muted = app.muted_by_server();
     let allowed = !muted && count > 0 && count <= app.message_limit;
-    let mut composer = column![].spacing(7);
+    let mut pre_composer = column![].spacing(0).width(Length::Fill);
     if let Some(started) = app.recording_since {
-        composer = composer.push(
-            row![
-                text("●").size(12).color(rgb(DANGER_TEXT)),
-                label(app, "Recording…"),
-                text(format!(
-                    "{} / 0:30",
-                    format_duration(started.elapsed().as_secs().min(30))
-                ))
-                .size(12),
-                action(app, "Cancel", Ui::FinishRecording(false), ButtonKind::Plain),
-                action(app, "Send", Ui::FinishRecording(true), ButtonKind::Primary),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
+        pre_composer = pre_composer.push(
+            container(
+                row![
+                    container(Space::new(Length::Fixed(10.0), Length::Fixed(10.0))).style(|_| {
+                        container::Style {
+                            background: Some(rgb(DANGER_TEXT).into()),
+                            border: Border::default().rounded(10),
+                            ..Default::default()
+                        }
+                    }),
+                    text(format!(
+                        "{} / 0:30",
+                        format_duration(started.elapsed().as_secs().min(30))
+                    ))
+                    .size(13),
+                    action(app, "Cancel", Ui::FinishRecording(false), ButtonKind::Plain),
+                    action(app, "Send", Ui::FinishRecording(true), ButtonKind::Primary),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            )
+            .padding([10, 26])
+            .width(Length::Fill)
+            .style(surface(c, c.surface, false)),
         );
     }
     if let Some(reply) = &app.reply {
-        composer = composer.push(
-            row![
-                text(t.reply_label(&reply.author, &reply.text))
-                    .size(13)
-                    .width(Length::Fill),
-                icon_button(
-                    app,
-                    svg_bytes!("close"),
-                    "Cancel reply",
-                    Some(Ui::Unreply),
-                    30,
-                    ButtonKind::Plain
-                )
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
+        pre_composer = pre_composer.push(
+            container(
+                row![
+                    text(t.reply_label(&reply.author, &reply.text))
+                        .size(12)
+                        .width(Length::Fill),
+                    reply_cancel(app, Ui::Unreply),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .padding([7, 20])
+            .width(Length::Fill)
+            .style(surface(c, c.bg_dark, false)),
         );
     }
+    let mut composer = column![].spacing(0).width(Length::Fill);
     if muted {
         composer = composer.push(
             container(
-                text(t.get("You are temporarily muted"))
-                    .size(14)
-                    .color(c.muted),
+                row![
+                    container(
+                        text(t.get("You are temporarily muted"))
+                            .size(13)
+                            .color(c.muted)
+                    )
+                    .width(Length::Fill),
+                    icon_button(
+                        app,
+                        svg_bytes!("paperclip"),
+                        "Attach",
+                        None,
+                        48,
+                        ButtonKind::Plain
+                    ),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
             )
-            .padding([10, 12])
-            .width(Length::Fill)
-            .style(plain_container(c, c.bg)),
+            .padding([12, 20])
+            .width(Length::Fill),
         );
     } else {
         let mut row_input = row![
             input(app, "Write a message…", &app.draft, Field::Draft)
                 .on_submit_maybe(allowed.then_some(Ui::Send)),
-            text(format!("{count} / {}", app.message_limit))
-                .size(12)
-                .color(if count > app.message_limit {
-                    rgb(DANGER_TEXT)
-                } else {
-                    c.muted
-                }),
+            container(
+                text(format!("{count} / {}", app.message_limit))
+                    .size(11)
+                    .line_height(1.0)
+                    .color(if count > app.message_limit {
+                        rgb(DANGER_TEXT)
+                    } else {
+                        c.muted
+                    })
+            )
+            .padding(iced::Padding::default().left(6)),
             icon_button(
                 app,
                 svg_bytes!("paperclip"),
                 "Attach",
                 Some(Ui::Attach),
-                44,
+                48,
                 ButtonKind::Plain
             ),
         ]
@@ -2298,7 +2742,7 @@ fn chat(app: &App) -> Element<'_, Ui> {
                 svg_bytes!("mic"),
                 "Record voice message",
                 app.can_record_voice().then_some(Ui::RecordVoice),
-                44,
+                48,
                 ButtonKind::Plain,
             ));
         }
@@ -2307,11 +2751,12 @@ fn chat(app: &App) -> Element<'_, Ui> {
             svg_bytes!("send"),
             "Send",
             allowed.then_some(Ui::Send),
-            44,
+            48,
             ButtonKind::Primary,
         ));
-        composer = composer.push(row_input);
+        composer = composer.push(container(row_input).padding([12, 20]).width(Length::Fill));
     }
+    let bottom_bar: Element<'_, Ui> = column![pre_composer, composer].width(Length::Fill).into();
 
     let mut main = column![header];
     // The call panel belongs to the active call conversation (or to a live
@@ -2326,14 +2771,13 @@ fn chat(app: &App) -> Element<'_, Ui> {
         main = main.push(group_call_preview(app, *id, title.clone()));
     }
     main = main.push(
-        scrollable(container(messages).padding([16, 24]).width(Length::Fill))
+        clean_scrollable(container(messages).padding([24, 40]).width(Length::Fill))
             .id(scrollable::Id::new("messages"))
             .height(Length::Fill),
     );
     if !voice_room {
         main = main.push(
-            container(composer)
-                .padding([12, 20])
+            container(bottom_bar)
                 .width(Length::Fill)
                 .style(surface(c, c.surface, false)),
         );
@@ -2384,12 +2828,12 @@ fn can_moderate(app: &App) -> bool {
 
 fn voice_waveform<'a>(app: &App, voice_id: i64, active: bool) -> Element<'a, Ui> {
     let c = Colors::from(app);
-    let mut bars = row![].spacing(2).align_y(Alignment::End).height(22);
+    let mut bars = row![].spacing(3).align_y(Alignment::End).height(22);
     for index in 0..14i64 {
         let height = 6 + ((voice_id.wrapping_mul(index + 7).wrapping_mul(13)).rem_euclid(16));
         let color = if active { c.accent } else { c.muted };
         bars = bars.push(
-            container(Space::new(Length::Fixed(2.0), Length::Fixed(height as f32))).style(
+            container(Space::new(Length::Fixed(3.0), Length::Fixed(height as f32))).style(
                 move |_| container::Style {
                     background: Some(color.into()),
                     border: Border::default().rounded(1),
@@ -2399,6 +2843,36 @@ fn voice_waveform<'a>(app: &App, voice_id: i64, active: bool) -> Element<'a, Ui>
         );
     }
     bars.into()
+}
+
+fn reaction_chip<'a>(app: &App, label: String, event: Ui, mine: bool) -> button::Button<'a, Ui> {
+    let c = Colors::from(app);
+    button(text(label).size(12))
+        .padding([5, 9])
+        .on_press(event)
+        .style(move |_, status| {
+            let base = if mine { c.soft } else { c.surface };
+            let fill = match status {
+                button::Status::Hovered => c.bg_hover,
+                button::Status::Pressed => mix(base, c.bg, 0.15),
+                button::Status::Disabled => mix(base, c.bg, 0.55),
+                _ => base,
+            };
+            button::Style {
+                background: Some(Background::Color(fill)),
+                text_color: if mine { c.accent } else { c.text },
+                border: Border {
+                    color: if mine {
+                        mix(c.border, c.accent, 0.5)
+                    } else {
+                        c.border
+                    },
+                    width: 1.0,
+                    radius: c.radius.into(),
+                },
+                shadow: Shadow::default(),
+            }
+        })
 }
 
 fn bubble<'a>(app: &'a App, item: &'a ChatMessage, stacked: bool, gap: f32) -> Element<'a, Ui> {
@@ -2413,9 +2887,6 @@ fn bubble<'a>(app: &'a App, item: &'a ChatMessage, stacked: bool, gap: f32) -> E
         c.surface
     };
 
-    // Message body: author link (outside the bubble), quote, bubble contents,
-    // reactions below the bubble. All message actions live behind right-click
-    // just like the website — no permanent Reply/Delete/heart row.
     let mut body = column![].spacing(4);
     if !stacked {
         let name_color = item
@@ -2431,37 +2902,50 @@ fn bubble<'a>(app: &'a App, item: &'a ChatMessage, stacked: bool, gap: f32) -> E
         };
         let author_button = button(
             text(author_name)
-                .size(12)
-                .color(name_color)
-                .shaping(iced::widget::text::Shaping::Advanced),
+                .size(11)
+                .font(ui_font(Weight::Normal))
+                .line_height(1.4)
+                .color(name_color),
         )
-        .padding([0, 2])
-        .style(move |_, _status| button::Style {
+        .padding(0)
+        .style(move |_, status| button::Style {
             background: None,
-            text_color: name_color,
+            text_color: if status == button::Status::Hovered {
+                mix(name_color, Color::WHITE, 0.25)
+            } else {
+                name_color
+            },
             border: Border::default(),
             shadow: Shadow::default(),
             ..button::Style::default()
         })
         .on_press(Ui::Profile(item.wire.sender.user_id, ProfileAnchor::Chat));
-        let mut author = row![author_button].spacing(4).align_y(Alignment::Center);
-        if item.wire.badge.is_some() {
-            author = author.push(badge_pills(app, item.wire.badge.as_deref(), false, true));
-        }
-        body = body.push(author);
+        body = body.push(author_button);
     }
 
-    let mut bubble_content = column![].spacing(5);
     if let Some(reply) = &item.reply {
-        bubble_content = bubble_content.push(chip(
-            app,
-            format!("↪ {}: {}", reply.author, reply.text),
-            Ui::Jump(reply.id),
-            false,
-        ));
+        body = body.push(
+            button(
+                text(format!("↪ {}: {}", reply.author, reply.text))
+                    .size(11)
+                    .color(c.muted),
+            )
+            .padding([1, 3])
+            .style(move |_, _| button::Style {
+                background: None,
+                text_color: c.muted,
+                border: Border::default(),
+                shadow: Shadow::default(),
+                ..button::Style::default()
+            })
+            .on_press(Ui::Jump(reply.id)),
+        );
     }
+
+    let mut bubble_content = column![].spacing(7);
     if let Some(file) = &item.file {
-        bubble_content = bubble_content
+        let mut file_card = column![].spacing(6);
+        file_card = file_card
             .push(
                 text(format!(
                     "📎 {}{}",
@@ -2472,7 +2956,7 @@ fn bubble<'a>(app: &'a App, item: &'a ChatMessage, stacked: bool, gap: f32) -> E
                         format!(" ({})", file.size)
                     }
                 ))
-                .size(14)
+                .size(13)
                 .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
             )
             .push(
@@ -2496,20 +2980,25 @@ fn bubble<'a>(app: &'a App, item: &'a ChatMessage, stacked: bool, gap: f32) -> E
             Ui::Link(file.url.clone()),
             ButtonKind::Plain,
         ));
-        bubble_content = bubble_content.push(file_actions);
+        file_card = file_card.push(file_actions);
+        bubble_content = bubble_content.push(
+            container(file_card)
+                .padding(10)
+                .style(plain_container(c, c.surface)),
+        );
     } else if let Some(voice) = &item.voice {
         let played = app.voice_played.contains(&voice.id);
         let error = app.voice_errors.get(&voice.id);
         let playing = app.playing == Some(voice.id);
-        let mut card = row![].spacing(8).align_y(Alignment::Center);
+        let mut card = row![].spacing(10).align_y(Alignment::Center);
         if !mine && played && error.is_none() {
             card = card.push(
                 container(icon(svg_bytes!("check"), 18, c.accent))
-                    .width(36)
-                    .height(36)
+                    .width(38)
+                    .height(38)
                     .center_x(Length::Fill)
                     .center_y(Length::Fill)
-                    .style(plain_container(c, c.bg)),
+                    .style(plain_container(c, c.surface)),
             );
         } else {
             card = card.push(icon_button(
@@ -2521,7 +3010,7 @@ fn bubble<'a>(app: &'a App, item: &'a ChatMessage, stacked: bool, gap: f32) -> E
                 },
                 "Play voice message",
                 Some(Ui::PlayVoice(voice.id)),
-                36,
+                38,
                 ButtonKind::Plain,
             ));
         }
@@ -2542,11 +3031,20 @@ fn bubble<'a>(app: &'a App, item: &'a ChatMessage, stacked: bool, gap: f32) -> E
                 ButtonKind::Plain,
             ));
         } else if played {
-            card = card.push(text(t.get("Listened")).size(12).color(c.accent));
+            card = card.push(
+                text(t.get("Listened"))
+                    .size(12)
+                    .color(mix(c.muted, c.surface, 0.35)),
+            );
         } else if playing {
             card = card.push(text(t.get("Playing…")).size(12).color(c.muted));
         }
-        bubble_content = bubble_content.push(card);
+        bubble_content = bubble_content.push(
+            container(card)
+                .padding([10, 13])
+                .width(Length::Fill)
+                .style(plain_container(c, c.surface)),
+        );
     } else if item.error {
         bubble_content = bubble_content.push(
             text(t.get("Could not decrypt message"))
@@ -2556,7 +3054,7 @@ fn bubble<'a>(app: &'a App, item: &'a ChatMessage, stacked: bool, gap: f32) -> E
     } else if !(item.invite_only && !item.invite_codes.is_empty()) {
         bubble_content = bubble_content.push(
             text(&item.body)
-                .size(14)
+                .size(13)
                 .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
         );
     }
@@ -2584,29 +3082,37 @@ fn bubble<'a>(app: &'a App, item: &'a ChatMessage, stacked: bool, gap: f32) -> E
             ));
             bubble_content = bubble_content.push(
                 container(card)
-                    .padding(8)
+                    .padding(10)
                     .width(Length::Fill)
-                    .style(plain_container(c, c.bg)),
+                    .style(plain_container(c, c.surface)),
             );
         }
     }
     if item.wire.created_at > 0 {
         let timestamp = format_stamp(item.wire.created_at);
         if !timestamp.is_empty() {
-            bubble_content = bubble_content
-                .push(container(text(timestamp).size(10).color(c.muted)).align_right(Length::Fill));
+            bubble_content =
+                bubble_content.push(text(timestamp).size(10).color(Color { a: 0.75, ..c.muted }));
         }
     }
     let bubble_card = container(bubble_content)
-        .padding([8, 11])
-        .max_width(500)
-        .style(surface(c, background, true));
+        .padding([11, 14])
+        .max_width(620)
+        .style(move |_| container::Style {
+            background: Some(background.into()),
+            border: Border {
+                color: Color::from_rgba(1.0, 1.0, 1.0, 0.055),
+                width: 1.0,
+                radius: c.radius(14.0).into(),
+            },
+            ..Default::default()
+        });
     body = body.push(bubble_card);
 
     if !item.wire.reactions.is_empty() {
         let mut reactions = row![].spacing(5).align_y(Alignment::Center);
         for reaction in &item.wire.reactions {
-            reactions = reactions.push(chip(
+            reactions = reactions.push(reaction_chip(
                 app,
                 format!("{} {}", reaction.emoji, reaction.count),
                 Ui::Run(Action::Reaction(item.wire.id, reaction.emoji.clone())),
@@ -2616,25 +3122,45 @@ fn bubble<'a>(app: &'a App, item: &'a ChatMessage, stacked: bool, gap: f32) -> E
         body = body.push(reactions.wrap());
     }
 
-    let msg_body = container(body).width(Length::Fill).align_x(if mine {
-        Alignment::End
-    } else {
-        Alignment::Start
-    });
+    let msg_body = container(body)
+        .width(Length::Fill)
+        .max_width(720)
+        .align_x(if mine {
+            Alignment::End
+        } else {
+            Alignment::Start
+        });
+    let avatar_emoji = avatar(&item.wire.avatar_emoji);
     let avatar_node: Element<'_, Ui> = if stacked {
-        Space::new(36, 36).into()
+        Space::new(32, 32).into()
     } else {
         button(
-            container(text(avatar(&item.wire.avatar_emoji)).size(17))
-                .width(36)
-                .height(36)
+            container(text(avatar_emoji).size(13).line_height(1.0))
+                .width(32)
+                .height(32)
                 .center_x(Length::Fill)
                 .center_y(Length::Fill),
         )
-        .width(36)
-        .height(36)
+        .width(32)
+        .height(32)
         .padding(0)
-        .style(button_style(c, ButtonKind::Plain))
+        .style(move |_, status| {
+            let fill = if status == button::Status::Hovered {
+                c.bg_hover
+            } else {
+                c.surface
+            };
+            button::Style {
+                background: Some(Background::Color(fill)),
+                text_color: c.text,
+                border: Border {
+                    color: c.border,
+                    width: 1.0,
+                    radius: c.radius(11.0).into(),
+                },
+                shadow: Shadow::default(),
+            }
+        })
         .on_press(Ui::Profile(item.wire.sender.user_id, ProfileAnchor::Chat))
         .into()
     };
@@ -2667,14 +3193,16 @@ fn roster(app: &App) -> Element<'_, Ui> {
         let online_b = presence_online(app, b.user_id, b.online, &b.presence_status);
         online_b.cmp(&online_a).then_with(|| b.rank.cmp(&a.rank))
     });
-    let mut members = column![text(format!(
-        "{} · {} {}",
-        t.get("Members"),
-        online_count,
-        t.get("online")
-    ))
-    .size(12)
-    .color(c.muted),]
+    let mut members = column![
+        text(format!(
+            "{} · {} {}",
+            t.get("Members"),
+            online_count,
+            t.get("online")
+        ))
+        .size(12)
+        .color(c.muted),
+    ]
     .spacing(9);
     for member in sorted {
         let online = presence_online(app, member.user_id, member.online, &member.presence_status);
@@ -2707,9 +3235,11 @@ fn roster(app: &App) -> Element<'_, Ui> {
         let server = app
             .server
             .and_then(|id| app.lists.servers.iter().find(|server| server.id == id));
-        let mut member_row = column![row![dot(app, status), member_button]
-            .spacing(6)
-            .align_y(Alignment::Center)]
+        let mut member_row = column![
+            row![dot(app, status), member_button]
+                .spacing(6)
+                .align_y(Alignment::Center)
+        ]
         .spacing(4);
         if let Some(server) = server {
             if app.mine() != Some(member.user_id) {
@@ -2790,7 +3320,7 @@ fn roster(app: &App) -> Element<'_, Ui> {
         }
         members = members.push(member_row);
     }
-    container(scrollable(members))
+    container(clean_scrollable(members))
         .width(225)
         .height(Length::Fill)
         .padding(13)
@@ -2835,12 +3365,13 @@ fn call_tile<'a>(
         })
         .on_press(Ui::Profile(user_id, ProfileAnchor::Voice));
     let mut name_row = row![name_button].spacing(4).align_y(Alignment::Center);
-    if admin_muted {
-        name_row = name_row.push(text("🔇").size(11));
-    } else if deafened {
-        name_row = name_row.push(text("🔈").size(11));
-    } else if self_muted {
-        name_row = name_row.push(text("🎙").size(11));
+    if admin_muted || deafened || self_muted {
+        let (icon_bytes, tint) = if deafened {
+            (svg_bytes!("headphones_off"), rgb(0xff9aa7))
+        } else {
+            (svg_bytes!("mic_off"), rgb(0xff9aa7))
+        };
+        name_row = name_row.push(icon(icon_bytes, 15, tint));
     }
     let base: Element<'a, Ui> = if let Some(handle) = handle {
         stack![
@@ -3046,24 +3577,31 @@ fn call<'a>(app: &'a App) -> Element<'a, Ui> {
     // colour cycling; only when there is a camera/screen stage.
     if has_stage {
         let mut reactions = row![].spacing(6).align_y(Alignment::Center);
-        reactions = reactions.push(call_control(
-            app,
-            svg_bytes!("heart"),
-            "Heart",
-            Some(Ui::CallReaction("❤️", "heart")),
-            ButtonKind::Plain,
+        reactions = reactions.push(tooltip(
+            button(
+                container(icon(svg_bytes!("heart"), 22, c.text))
+                    .width(46)
+                    .height(46)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill),
+            )
+            .padding(0)
+            .on_press(Ui::CallReaction("❤️", "heart"))
+            .style(circle_button_style(c, ButtonKind::Plain)),
+            text(t.get("Heart")).size(12),
+            tooltip::Position::Top,
         ));
         reactions = reactions.push(tooltip(
             button(
-                container(text("😂").size(22))
-                    .width(50)
-                    .height(50)
+                container(icon(svg_bytes!("laugh"), 22, c.text))
+                    .width(46)
+                    .height(46)
                     .center_x(Length::Fill)
                     .center_y(Length::Fill),
             )
             .padding(0)
             .on_press(Ui::CallReaction("😂", "laugh"))
-            .style(button_style(c, ButtonKind::Plain)),
+            .style(circle_button_style(c, ButtonKind::Plain)),
             text(t.get("Laugh")).size(12),
             tooltip::Position::Top,
         ));
@@ -3179,6 +3717,30 @@ fn call<'a>(app: &'a App) -> Element<'a, Ui> {
         .into()
 }
 
+fn settings_heading<'a>(app: &App, key: &'static str) -> Element<'a, Ui> {
+    let c = Colors::from(app);
+    let label = app.language.get(key).to_uppercase();
+    column![
+        container(Space::new(Length::Fill, Length::Fixed(1.0)))
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(c.border.into()),
+                ..Default::default()
+            }),
+        container(
+            text(label)
+                .size(11)
+                .font(ui_font(Weight::Bold))
+                .color(c.muted)
+                .line_height(1.3)
+        )
+        .padding(iced::Padding::default().top(16).bottom(2)),
+    ]
+    .spacing(0)
+    .width(Length::Fill)
+    .into()
+}
+
 fn settings(app: &App) -> Element<'_, Ui> {
     let c = Colors::from(app);
     let t = app.language;
@@ -3197,55 +3759,51 @@ fn settings(app: &App) -> Element<'_, Ui> {
         "You're on Clearnet — the regular internet. Yggdrasil is for when the regular internet is unavailable; the account there is separate."
     };
 
-    let mut body = column![row![
-        text(t.get("Settings")).size(22),
-        horizontal_space(),
-        icon_button(
-            app,
-            svg_bytes!("close"),
-            "Close",
-            Some(Ui::Panel(Panel::Chat)),
-            34,
-            ButtonKind::Plain
-        )
+    let mut body = column![
+        row![
+            text(t.get("Settings")).size(16).font(ui_font(Weight::Bold)),
+            horizontal_space(),
+            glyph_button(
+                app,
+                "×",
+                "Close",
+                Some(Ui::Panel(Panel::Chat)),
+                34,
+                ButtonKind::Plain
+            )
+        ]
+        .align_y(Alignment::Center),
     ]
-    .align_y(Alignment::Center),]
     .spacing(14)
     .width(Length::Fill);
 
     // ── Profile ─────────────────────────────────────────────
-    body = body.push(label(app, "Profile"));
+    body = body.push(settings_heading(app, "Profile"));
     if let Some(profile) = profile {
         body = body.push(
-            row![button(
-                row![
-                    text(avatar(&profile.avatar_emoji)).size(18),
-                    text(if profile.display_name.is_empty() {
-                        profile.username.clone()
-                    } else {
-                        profile.display_name.clone()
-                    })
-                    .size(15),
-                    text(format!("#{}", profile.account_no))
-                        .size(12)
-                        .color(c.muted),
-                ]
-                .spacing(7)
-                .align_y(Alignment::Center),
-            )
-            .padding([5, 7])
-            .on_press(Ui::Profile(profile.id, ProfileAnchor::Settings))
-            .style(button_style(c, ButtonKind::Plain)),]
+            row![
+                button(
+                    row![
+                        text(avatar(&profile.avatar_emoji)).size(18),
+                        text(if profile.display_name.is_empty() {
+                            profile.username.clone()
+                        } else {
+                            profile.display_name.clone()
+                        })
+                        .size(15),
+                        text(format!("#{}", profile.account_no))
+                            .size(12)
+                            .color(c.muted),
+                    ]
+                    .spacing(7)
+                    .align_y(Alignment::Center),
+                )
+                .padding([5, 7])
+                .on_press(Ui::Profile(profile.id, ProfileAnchor::Settings))
+                .style(button_style(c, ButtonKind::Plain)),
+            ]
             .spacing(8),
         );
-        if let Some(fingerprint) = app.fingerprint() {
-            body = body.push(
-                text(format!("{}: {fingerprint}", t.get("Fingerprint")))
-                    .size(10)
-                    .color(c.muted)
-                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-            );
-        }
     }
     let bio_count = app.bio.chars().count();
     body = body
@@ -3277,100 +3835,89 @@ fn settings(app: &App) -> Element<'_, Ui> {
         }
     }
     body = body
-        .push(
-            row![
-                action(
-                    app,
-                    "Save",
-                    Ui::Run(Action::UpdateBio(app.bio.trim().to_owned())),
-                    ButtonKind::Primary
-                ),
-                action(
-                    app,
-                    "Delete my account",
-                    Ui::OpenDialog(Dialog::DeleteAccount),
-                    ButtonKind::Danger
-                ),
-            ]
-            .spacing(8)
-            .wrap(),
-        )
-        .push(label(app, "Privacy"))
-        .push(label(app, "Presence status"));
-    let mut presence = row![].spacing(6);
-    let own = app.own_raw_status();
-    for (key, title) in [
-        ("online", "Online"),
-        ("dnd", "Do not disturb"),
-        ("invisible", "Invisible"),
-    ] {
-        presence = presence.push(chip(
+        .push(action(
             app,
-            t.get(title).to_owned(),
-            Ui::Run(Action::SetPresence(key)),
-            own == key,
-        ));
-    }
+            "Save",
+            Ui::Run(Action::UpdateBio(app.bio.trim().to_owned())),
+            ButtonKind::Primary,
+        ))
+        .push(settings_heading(app, "Privacy"))
+        .push(label(app, "Presence status"));
+    let own = app.own_raw_status();
+    let presence_options = vec![
+        Choice::new(t.get("Online"), "online"),
+        Choice::new(t.get("Do not disturb"), "dnd"),
+        Choice::new(t.get("Invisible"), "invisible"),
+    ];
+    let presence_selected = presence_options
+        .iter()
+        .find(|choice| choice.value == own)
+        .cloned();
     body = body
-        .push(presence.wrap())
+        .push(
+            select_choice(app, presence_options.clone(), presence_selected, |choice| {
+                Ui::Run(Action::SetPresence(match choice.value.as_str() {
+                    "dnd" => "dnd",
+                    "invisible" => "invisible",
+                    _ => "online",
+                }))
+            })
+            .width(Length::Fill),
+        )
         .push(
             text(t.get("Invisible — others see you offline"))
                 .size(11)
                 .color(c.muted),
         )
         .push(label(app, "Who can message me"));
+    let dm_options = vec![
+        Choice::new(t.get("Everyone"), "all"),
+        Choice::new(t.get("Friends only"), "friends"),
+    ];
+    let dm_selected = dm_options
+        .iter()
+        .find(|choice| {
+            choice.value
+                == if app.dm_policy == "friends" {
+                    "friends"
+                } else {
+                    "all"
+                }
+        })
+        .cloned();
     body = body.push(
-        row![
-            chip(
-                app,
-                t.get("Everyone").to_owned(),
-                Ui::Run(Action::UpdateDmPolicy("all".into())),
-                app.dm_policy != "friends",
-            ),
-            chip(
-                app,
-                t.get("Friends only").to_owned(),
-                Ui::Run(Action::UpdateDmPolicy("friends".into())),
-                app.dm_policy == "friends",
-            ),
-        ]
-        .spacing(6),
+        select_choice(app, dm_options, dm_selected, |choice| {
+            Ui::Run(Action::UpdateDmPolicy(if choice.value == "friends" {
+                "friends".into()
+            } else {
+                "all".into()
+            }))
+        })
+        .width(Length::Fill),
     );
 
     // ── Notifications ───────────────────────────────────────
     body = body
-        .push(label(app, "Notifications"))
-        .push(
-            text(t.get("Notifications are delivered when the Belka window is unfocused. Your operating system may also ask for notification permission."))
-                .size(11)
-                .color(c.muted)
-                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-        )
-        .push(
-            row![
-                action(
-                    app,
-                    "Allow notifications",
-                    Ui::Mute(false),
-                    if app.settings.mute { ButtonKind::Primary } else { ButtonKind::Plain }
-                ),
-                check(app, "Mute notifications", app.settings.mute, Ui::Mute),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .wrap(),
-        );
+        .push(settings_heading(app, "Notifications"))
+        .push(action(
+            app,
+            "Allow notifications",
+            Ui::Mute(false),
+            ButtonKind::Plain,
+        ));
 
     // ── Voice messages ──────────────────────────────────────
-    body = body.push(label(app, "Voice messages")).push(check(
-        app,
-        "Autoplay the next voice message",
-        app.settings.autoplay,
-        Ui::Autoplay,
-    ));
+    body = body
+        .push(settings_heading(app, "Voice messages"))
+        .push(check(
+            app,
+            "Autoplay the next voice message",
+            app.settings.autoplay,
+            Ui::Autoplay,
+        ));
 
     // ── Theme ───────────────────────────────────────────────
-    body = body.push(label(app, "Interface theme"));
+    body = body.push(settings_heading(app, "Interface theme"));
     let mut choices = row![].spacing(10).align_y(Alignment::Center);
     for (index, title, color) in [
         (0u8, "OLED", 0xd6d6d6u32),
@@ -3444,12 +3991,13 @@ fn settings(app: &App) -> Element<'_, Ui> {
 
     // ── Nickname ────────────────────────────────────────────
     body = body
-        .push(label(app, "Display name"))
+        .push(settings_heading(app, "Nickname"))
         .push(
             text(t.get("Login stays the same — only the display name changes. Once per hour."))
                 .size(10)
                 .color(c.muted),
         )
+        .push(label(app, "Display name"))
         .push(
             row![
                 input(app, "2–32 characters", &app.nickname, Field::Nickname)
@@ -3466,7 +4014,7 @@ fn settings(app: &App) -> Element<'_, Ui> {
         );
 
     // ── Badge ───────────────────────────────────────────────
-    body = body.push(label(app, "Badge"));
+    body = body.push(settings_heading(app, "Badge"));
     if let Some(profile) = profile {
         let badge_state = if profile
             .badge
@@ -3488,37 +4036,52 @@ fn settings(app: &App) -> Element<'_, Ui> {
     body = body.push(action(
         app,
         "Request a badge",
-        Ui::OpenDialog(Dialog::BadgeRequest("artist")),
+        Ui::OpenDialog(Dialog::Prompt(PromptState {
+            action: PromptAction::BadgeArtistUrl,
+            value: String::new(),
+        })),
         ButtonKind::Plain,
     ));
 
     // ── Language ────────────────────────────────────────────
-    body = body.push(label(app, "Interface language"));
-    let mut languages = row![].spacing(6);
-    for (value, name) in [
-        ("", t.get("System")),
-        ("en", "English"),
-        ("ru", "Русский"),
-        ("zh", "中文"),
-        ("hi", "हिन्दी"),
-    ] {
-        languages = languages.push(chip(
-            app,
-            name.to_owned(),
-            Ui::Language(value),
-            app.settings.language == value,
-        ));
-    }
-    body = body.push(languages.wrap()).push(
-        text(t.get("Applied immediately, without reloading."))
-            .size(10)
-            .color(c.muted),
-    );
+    body = body.push(settings_heading(app, "Interface language"));
+    let language_options = vec![
+        Choice::new(t.get("System"), ""),
+        Choice::new("English", "en"),
+        Choice::new("Русский", "ru"),
+        Choice::new("中文", "zh"),
+        Choice::new("हिन्दी", "hi"),
+    ];
+    let language_selected = language_options
+        .iter()
+        .find(|choice| choice.value == app.settings.language)
+        .cloned()
+        .or_else(|| language_options.first().cloned());
+    body = body
+        .push(label(app, "Interface language"))
+        .push(
+            select_choice(app, language_options, language_selected, |choice| {
+                let code: &'static str = match choice.value.as_str() {
+                    "en" => "en",
+                    "ru" => "ru",
+                    "zh" => "zh",
+                    "hi" => "hi",
+                    _ => "",
+                };
+                Ui::Language(code)
+            })
+            .width(Length::Fill),
+        )
+        .push(
+            text(t.get("Applied immediately, without reloading."))
+                .size(11)
+                .color(c.muted),
+        );
 
     // ── Administration (admins only) ────────────────────────
-    if admin {
+    if admin && app.admin_loaded {
         body = body
-            .push(label(app, "Administration"))
+            .push(settings_heading(app, "Administration"))
             .push(input(
                 app,
                 "Message character limit",
@@ -3667,18 +4230,25 @@ fn settings(app: &App) -> Element<'_, Ui> {
             ));
         }
     }
+    if admin && !app.admin_loaded {
+        body = body
+            .push(settings_heading(app, "Administration"))
+            .push(label(app, "Loading…"));
+    }
 
     // ── Sound and video ─────────────────────────────────────
-    body = body.push(label(app, "Sound and video")).push(action(
-        app,
-        "Devices, noise suppression, push-to-talk",
-        Ui::OpenDialog(Dialog::MediaSettings),
-        ButtonKind::Plain,
-    ));
+    body = body
+        .push(settings_heading(app, "Sound and video"))
+        .push(action(
+            app,
+            "Devices, noise suppression, push-to-talk",
+            Ui::OpenDialog(Dialog::MediaSettings),
+            ButtonKind::Plain,
+        ));
 
     // ── Connection (native convenience, compact drawer section) ──
     body = body
-        .push(label(app, "Connection"))
+        .push(settings_heading(app, "Connection"))
         .push(
             text(app.language.current_connection(
                 t.get(network_name(app.settings.network)),
@@ -3711,10 +4281,18 @@ fn settings(app: &App) -> Element<'_, Ui> {
                 .color(c.muted),
         );
 
-    container(scrollable(container(body).padding(18)).height(Length::Fill))
-        .width(440)
+    container(clean_scrollable(container(body).padding(18)).height(Length::Fill))
+        .width(400)
         .height(Length::Fill)
-        .style(surface(c, c.surface, true))
+        .style(move |_| container::Style {
+            background: Some(c.bg_dark.into()),
+            border: Border {
+                color: c.border,
+                width: 1.0,
+                radius: 0.0.into(),
+            },
+            ..Default::default()
+        })
         .into()
 }
 
@@ -3857,7 +4435,7 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
                             .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
                     );
             }
-            let mut body = column![scrollable(notes).height(Length::Shrink)].spacing(12);
+            let mut body = column![clean_scrollable(notes).height(Length::Shrink)].spacing(12);
             if is_admin {
                 body = body
                     .push(label(app, "Add patch note"))
@@ -3937,7 +4515,7 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
                 }
             }
             column![
-                scrollable(list).height(Length::Shrink),
+                clean_scrollable(list).height(Length::Shrink),
                 row![
                     action(app, "Refresh", Ui::PublicServers, ButtonKind::Plain),
                     action(app, "Close", Ui::Close, ButtonKind::Plain),
@@ -3983,7 +4561,7 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
                 content = content.push(
                     button(
                         row![
-                            icon(svg_bytes!("external"), 18, c.accent),
+                            icon(svg_bytes!("donation_arrow"), 20, c.accent),
                             column![
                                 text(t.get(method_label)).size(14),
                                 text(t.get(if template.is_empty() {
@@ -4028,7 +4606,10 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
                 action(
                     app,
                     "Prove donation",
-                    Ui::OpenDialog(Dialog::BadgeRequest("sponsor")),
+                    Ui::OpenDialog(Dialog::Prompt(PromptState {
+                        action: PromptAction::DonationProofUrl,
+                        value: String::new(),
+                    })),
                     ButtonKind::Plain,
                 ),
             ]
@@ -4189,7 +4770,7 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
                 );
             }
             column![
-                scrollable(list).height(Length::Shrink),
+                clean_scrollable(list).height(Length::Shrink),
                 action(app, "Close", Ui::Close, ButtonKind::Plain),
             ]
             .spacing(12)
@@ -4258,7 +4839,7 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
                     .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
                 container(
                     row![
-                        icon(svg_bytes!("phone"), 24, c.accent),
+                        icon(svg_bytes!("android"), 34, c.text),
                         column![
                             text(t.get("Download Android client")).size(14),
                             text(t.get("The APK installs like a normal app; updates come from inside the app"))
@@ -4392,7 +4973,7 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
                 ));
             }
             column![
-                scrollable(items).height(Length::Shrink),
+                clean_scrollable(items).height(Length::Shrink),
                 action(app, "Close", Ui::Close, ButtonKind::Plain)
             ]
             .spacing(12)
@@ -4455,6 +5036,30 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
                         String::new(),
                         String::new(),
                     ),
+                    PromptAction::DonationProofUrl => (
+                        t.get("Prove donation").into(),
+                        t.get("Where did you send the donation?").into(),
+                        String::new(),
+                        String::new(),
+                    ),
+                    PromptAction::DonationProofName(_) => (
+                        t.get("Prove donation").into(),
+                        t.get("With what name did you send it?").into(),
+                        String::new(),
+                        String::new(),
+                    ),
+                    PromptAction::BadgeArtistUrl => (
+                        t.get("Request artist badge").into(),
+                        t.get("Link to your work (SoundCloud, DeviantArt, …)").into(),
+                        "https://".into(),
+                        String::new(),
+                    ),
+                    PromptAction::BadgeArtistNote(_) => (
+                        t.get("Request artist badge").into(),
+                        t.get("Note for admins (optional)").into(),
+                        String::new(),
+                        String::new(),
+                    ),
                 };
             let field = text_input(&placeholder, &prompt.value)
                 .size(15)
@@ -4477,14 +5082,45 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
                     value: c.text,
                     selection: c.soft,
                 });
-            let mut body = column![text(title).size(19)].spacing(10);
-            body = body.push(
+            let max_length = match prompt.action {
+                PromptAction::CreateRoom => 100,
+                PromptAction::CreateServer | PromptAction::RenameServer(_) => 48,
+                PromptAction::Dm
+                | PromptAction::CallAdd
+                | PromptAction::InviteToVoice
+                | PromptAction::DeleteUser { .. }
+                | PromptAction::NewChannel { .. } => 32,
+                PromptAction::JoinInvite => 200,
+                PromptAction::MakeAdmin { .. }
+                | PromptAction::DonationProofUrl
+                | PromptAction::DonationProofName(_)
+                | PromptAction::BadgeArtistUrl
+                | PromptAction::BadgeArtistNote(_) => 64,
+            };
+            let current_len = prompt.value.chars().count();
+            let mut body = column![text(title).size(16).font(ui_font(Weight::Bold))].spacing(10);
+            let mut label_row = row![container(
                 text(field_label)
                     .size(12)
                     .color(c.muted)
-                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+            )
+            .width(Length::Fill)]
+            .width(Length::Fill);
+            label_row = label_row.push(
+                text(format!("{current_len} / {max_length}"))
+                    .size(11)
+                    .color(if current_len > max_length { rgb(DANGER_TEXT) } else { c.muted }),
             );
+            body = body.push(label_row);
             body = body.push(field);
+            if current_len > max_length {
+                body = body.push(
+                    text(format!("{current_len} / {max_length}"))
+                        .size(11)
+                        .color(rgb(DANGER_TEXT)),
+                );
+            }
             if !hint.is_empty() {
                 body = body.push(text(hint).size(11).color(c.muted));
             }
@@ -4510,72 +5146,60 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
             if let Some(item) = app.messages.iter().find(|item| item.wire.id == *id) {
                 let own = mine == Some(item.wire.sender.user_id);
                 let can_delete = own || can_moderate(app);
-                let mut menu = column![
-                    text(t.get("Message")).size(19),
-                    container(text(item.body.clone()).size(13).color(c.muted))
-                        .padding(9)
-                        .width(Length::Fill)
-                        .style(plain_container(c, c.bg)),
-                ]
-                .spacing(8);
-                menu = menu
-                    .push(
-                        action(
-                            app,
-                            "Reply",
-                            Ui::ReplyFromMessage(*id),
-                            ButtonKind::Plain,
-                        )
-                        .width(Length::Fill),
-                    )
-                    .push(
-                        action(
-                            app,
-                            "Copy message",
-                            Ui::CopyMessage(*id),
-                            ButtonKind::Plain,
-                        )
-                        .width(Length::Fill),
-                    )
-                    .push(
-                        action(
-                            app,
-                            "Add reaction",
-                            Ui::OpenDialog(Dialog::ReactionPicker(*id)),
-                            ButtonKind::Plain,
-                        )
-                        .width(Length::Fill),
-                    );
+                let mut buttons = row![].spacing(14).align_y(Alignment::Center);
+                buttons = buttons
+                    .push(action(
+                        app,
+                        "Reply",
+                        Ui::ReplyFromMessage(*id),
+                        ButtonKind::Plain,
+                    ))
+                    .push(action(
+                        app,
+                        "Copy message",
+                        Ui::CopyMessage(*id),
+                        ButtonKind::Plain,
+                    ))
+                    .push(action(
+                        app,
+                        "Add reaction",
+                        Ui::OpenDialog(Dialog::ReactionPicker(*id)),
+                        ButtonKind::Plain,
+                    ));
                 if can_delete {
-                    menu = menu.push(
-                        action(
-                            app,
-                            "Delete",
-                            Ui::Confirm(Action::DeleteMessage(*id)),
-                            ButtonKind::Danger,
-                        )
-                        .width(Length::Fill),
-                    );
+                    buttons = buttons.push(action(
+                        app,
+                        "Delete",
+                        Ui::Confirm(Action::DeleteMessage(*id)),
+                        ButtonKind::Danger,
+                    ));
                 }
                 if own {
                     if let Some(voice) = &item.voice {
-                        menu = menu.push(
-                            action(
-                                app,
-                                "Revoke voice message",
-                                Ui::Confirm(Action::DeleteVoice(voice.id)),
-                                ButtonKind::Danger,
-                            )
-                            .width(Length::Fill),
-                        );
+                        buttons = buttons.push(action(
+                            app,
+                            "Revoke voice message",
+                            Ui::Confirm(Action::DeleteVoice(voice.id)),
+                            ButtonKind::Danger,
+                        ));
                     }
                 }
-                menu = menu.push(action(app, "Cancel", Ui::Close, ButtonKind::Plain).width(Length::Fill));
-                menu.into()
+                column![
+                    text(t.get("Message")).size(16).font(ui_font(Weight::Bold)),
+                    text(item.body.clone())
+                        .size(13)
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                    container(buttons.wrap())
+                        .padding(iced::Padding::default().top(22))
+                        .width(Length::Fill)
+                        .align_x(Alignment::End),
+                ]
+                .spacing(10)
+                .into()
             } else {
                 column![
-                    text(t.get("Message is not loaded — load older messages")).size(14),
-                    action(app, "Close", Ui::Close, ButtonKind::Plain),
+                    text(t.get("Message is not loaded — load older messages")).size(13),
+                    action(app, "Close", Ui::Close, ButtonKind::Primary),
                 ]
                 .spacing(12)
                 .into()
@@ -4589,36 +5213,47 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
                 .map(|item| item.body.clone())
                 .unwrap_or_default();
             let mut picker = column![
-                text(t.get("Choose a reaction")).size(19),
-                container(text(preview).size(12).color(c.muted))
-                    .padding(8)
-                    .width(Length::Fill)
-                    .style(plain_container(c, c.bg)),
+                text(t.get("Choose a reaction")).size(16).font(ui_font(Weight::Bold)),
+                container(
+                    text(preview)
+                        .size(12)
+                        .color(c.muted)
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                )
+                .padding([9, 11])
+                .max_height(64)
+                .width(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(c.surface.into()),
+                    border: Border {
+                        color: c.border,
+                        width: 1.0,
+                        radius: c.radius(11.0).into(),
+                    },
+                    ..Default::default()
+                })
             ]
-            .spacing(10);
-            for chunk in [
-                ["👍", "👎", "❤️", "😂", "😮"],
-                ["😢", "🙏", "🔥", "👏", "🤔"],
-            ] {
-                let mut row = row![].spacing(6);
+            .spacing(12);
+            let emojis = ["👍", "👎", "❤️", "😂", "😮", "😢", "🙏", "🔥", "👏", "🤔"];
+            for chunk in emojis.chunks(4) {
+                let mut row = row![].spacing(12);
                 for emoji in chunk {
                     row = row.push(
-                        button(text(emoji).size(22))
-                            .padding([7, 11])
-                            .on_press(Ui::Run(Action::Reaction(*id, emoji.to_owned())))
-                            .style(button_style(c, ButtonKind::Plain)),
+                        button(
+                            container(text(*emoji).size(27).line_height(1.0))
+                                .width(64)
+                                .height(56)
+                                .center_x(Length::Fill)
+                                .center_y(Length::Fill),
+                        )
+                        .padding(0)
+                        .on_press(Ui::Run(Action::Reaction(*id, (*emoji).to_owned())))
+                        .style(button_style(c, ButtonKind::Plain)),
                     );
                 }
                 picker = picker.push(row);
             }
-            picker
-                .push(
-                    text(t.get("You can add several reactions in a row; press Cancel when finished."))
-                        .size(11)
-                        .color(c.muted),
-                )
-                .push(action(app, "Cancel", Ui::Close, ButtonKind::Plain))
-                .into()
+            picker.into()
         }
         Dialog::ParticipantMenu(user_id) => {
             let call = app.call.as_ref();
@@ -4646,8 +5281,8 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
                 ]
                 .width(Length::Fill),
             );
-            body = body.push(slider(0.0..=2.0, volume, move |value| {
-                Ui::MixVolumeAbs(*user_id, value)
+            body = body.push(slider(0.0..=100.0, volume * 100.0, move |value| {
+                Ui::MixVolumeAbs(*user_id, value / 100.0)
             }));
             body = body.push(
                 label_action(
@@ -4681,75 +5316,94 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
             body.into()
         }
         Dialog::MediaSettings => {
-            let mut body = column![text(t.get("Sound and video")).size(20)].spacing(10);
-            let mut mic_row = row![label(app, "Microphone")].spacing(6).align_y(Alignment::Center);
-            mic_row = mic_row.push(chip(
-                app,
-                t.get("Default").to_owned(),
-                Ui::Field(Field::Microphone, String::new()),
-                app.settings.microphone.is_empty(),
-            ));
-            for device in &app.audio_inputs {
-                mic_row = mic_row.push(chip(
-                    app,
-                    device.clone(),
-                    Ui::Field(Field::Microphone, device.clone()),
-                    app.settings.microphone == *device,
-                ));
-            }
-            body = body.push(mic_row.wrap());
-            let mut cam_row = row![label(app, "Camera")].spacing(6).align_y(Alignment::Center);
-            cam_row = cam_row.push(chip(
-                app,
-                t.get("Default").to_owned(),
-                Ui::Field(Field::Camera, String::new()),
-                app.settings.camera.is_empty(),
-            ));
-            for (value, title) in [("0", "Camera 1"), ("1", "Camera 2"), ("2", "Camera 3"), ("3", "Camera 4")] {
-                cam_row = cam_row.push(chip(
-                    app,
-                    t.get(title).to_owned(),
-                    Ui::Field(Field::Camera, value.to_owned()),
-                    app.settings.camera == value,
-                ));
-            }
-            body = body.push(cam_row.wrap());
-            let mut out_row = row![label(app, "Audio output")].spacing(6).align_y(Alignment::Center);
-            out_row = out_row.push(chip(
-                app,
-                t.get("System default").to_owned(),
-                Ui::Field(Field::AudioOutput, String::new()),
-                app.settings.output_device.is_empty(),
-            ));
-            for device in &app.audio_outputs {
-                out_row = out_row.push(chip(
-                    app,
-                    device.clone(),
-                    Ui::Field(Field::AudioOutput, device.clone()),
-                    app.settings.output_device == *device,
-                ));
-            }
-            body = body.push(out_row.wrap());
-            let mut screen_row = row![label(app, "Screen audio")].spacing(6).align_y(Alignment::Center);
-            screen_row = screen_row.push(chip(
-                app,
-                t.get("From the screen picker").to_owned(),
-                Ui::Field(Field::ScreenAudio, String::new()),
-                app.settings.screen_audio.is_empty(),
-            ));
-            for device in &app.audio_inputs {
-                screen_row = screen_row.push(chip(
-                    app,
-                    device.clone(),
-                    Ui::Field(Field::ScreenAudio, device.clone()),
-                    app.settings.screen_audio == *device,
-                ));
-            }
+            let mut body = column![text(t.get("Sound and video")).size(16).font(ui_font(Weight::Bold))]
+                .spacing(12)
+                .width(Length::Fill);
+            let mut mic_options = vec![Choice::new(t.get("Default"), "")];
+            mic_options.extend(
+                app.audio_inputs
+                    .iter()
+                    .map(|device| Choice::new(device.clone(), device.clone())),
+            );
+            let mic_selected = mic_options
+                .iter()
+                .find(|choice| choice.value == app.settings.microphone)
+                .cloned()
+                .or_else(|| mic_options.first().cloned());
             body = body
-                .push(screen_row.wrap())
+                .push(label(app, "Microphone"))
+                .push(
+                    select_choice(app, mic_options, mic_selected, |choice| {
+                        Ui::Field(Field::Microphone, choice.value)
+                    })
+                    .width(Length::Fill),
+                );
+
+            let mut camera_options = vec![Choice::new(t.get("Default"), "")];
+            for (value, title) in [
+                ("0", "Camera 1"),
+                ("1", "Camera 2"),
+                ("2", "Camera 3"),
+                ("3", "Camera 4"),
+            ] {
+                camera_options.push(Choice::new(t.get(title), value));
+            }
+            let camera_selected = camera_options
+                .iter()
+                .find(|choice| choice.value == app.settings.camera)
+                .cloned()
+                .or_else(|| camera_options.first().cloned());
+            body = body
+                .push(label(app, "Camera"))
+                .push(
+                    select_choice(app, camera_options, camera_selected, |choice| {
+                        Ui::Field(Field::Camera, choice.value)
+                    })
+                    .width(Length::Fill),
+                );
+
+            let mut output_options = vec![Choice::new(t.get("System default"), "")];
+            output_options.extend(
+                app.audio_outputs
+                    .iter()
+                    .map(|device| Choice::new(device.clone(), device.clone())),
+            );
+            let output_selected = output_options
+                .iter()
+                .find(|choice| choice.value == app.settings.output_device)
+                .cloned()
+                .or_else(|| output_options.first().cloned());
+            body = body
+                .push(label(app, "Audio output"))
+                .push(
+                    select_choice(app, output_options, output_selected, |choice| {
+                        Ui::Field(Field::AudioOutput, choice.value)
+                    })
+                    .width(Length::Fill),
+                );
+
+            let mut screen_options = vec![Choice::new(t.get("From the screen picker"), "")];
+            screen_options.extend(
+                app.audio_inputs
+                    .iter()
+                    .map(|device| Choice::new(device.clone(), device.clone())),
+            );
+            let screen_selected = screen_options
+                .iter()
+                .find(|choice| choice.value == app.settings.screen_audio)
+                .cloned()
+                .or_else(|| screen_options.first().cloned());
+            body = body
+                .push(label(app, "Screen audio"))
+                .push(
+                    select_choice(app, screen_options, screen_selected, |choice| {
+                        Ui::Field(Field::ScreenAudio, choice.value)
+                    })
+                    .width(Length::Fill),
+                )
                 .push(
                     text(t.get("Choose a system monitor or virtual input if the browser does not capture screen audio. Do not choose a microphone for system sound."))
-                        .size(10)
+                        .size(11)
                         .color(c.muted)
                         .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
                 )
@@ -4767,7 +5421,7 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
                 ))
                 .push(
                     text(t.get("Changes apply immediately; an active call reconnects its audio."))
-                        .size(10)
+                        .size(11)
                         .color(c.muted),
                 )
                 .push(action(app, "Close", Ui::Close, ButtonKind::Plain));
@@ -5094,7 +5748,7 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
             column![
                 text(format!("{}: {}", t.get("Server"), server.name)).size(19),
                 tabs.wrap(),
-                scrollable(container(pane).padding(iced::Padding::default().top(4))).height(Length::Shrink),
+                clean_scrollable(container(pane).padding(iced::Padding::default().top(4))).height(Length::Shrink),
                 action(app, "Close", Ui::Close, ButtonKind::Plain),
             ]
             .spacing(10)
@@ -5140,17 +5794,15 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
             body.into()
         }
     };
-    let wide = matches!(
-        dialog,
-        Dialog::ServerConsole(_)
-            | Dialog::RoleEditor(_)
-            | Dialog::Donation
-            | Dialog::MediaSettings
-            | Dialog::Workshop
-            | Dialog::PublicServers
-            | Dialog::ConfigurePayment
-    );
-    modal_frame(app, page, inner, wide)
+    let width = match dialog {
+        Dialog::ReactionPicker(_) => 340.0,
+        Dialog::Donation | Dialog::ConfigurePayment => 520.0,
+        Dialog::ServerConsole(_) => 720.0,
+        Dialog::Keys | Dialog::Totp { .. } | Dialog::MediaSettings => 620.0,
+        Dialog::PatchNotes => 440.0,
+        _ => 460.0,
+    };
+    modal_frame(app, page, inner, width)
 }
 
 fn modal_content<'a>(
@@ -5158,34 +5810,44 @@ fn modal_content<'a>(
     page: Element<'a, Ui>,
     inner: Element<'a, Ui>,
 ) -> Element<'a, Ui> {
-    modal_frame(app, page, inner, true)
+    modal_frame(app, page, inner, 720.0)
 }
 
 fn modal_frame<'a>(
     app: &'a App,
     page: Element<'a, Ui>,
     inner: Element<'a, Ui>,
-    wide: bool,
+    width: f32,
 ) -> Element<'a, Ui> {
     let c = Colors::from(app);
-    let outer = container(
-        container(inner)
-            .width(if wide { 560 } else { 480 })
-            .max_height(640)
-            .padding(23)
-            .style(surface(c, c.surface, true)),
-    )
-    .padding(12)
-    .center_x(Length::Fill)
-    .center_y(Length::Fill);
+    let dialog = container(clean_scrollable(inner))
+        .width(width)
+        .max_height(660)
+        .padding(20)
+        .style(move |_| container::Style {
+            background: Some(c.bg_dark.into()),
+            border: Border {
+                color: c.border,
+                width: 1.0,
+                radius: c.radius(18.0).into(),
+            },
+            ..Default::default()
+        });
+    let outer = container(dialog)
+        .padding(20)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill);
     let shade = mouse_area(
         container(Space::new(Length::Fill, Length::Fill)).style(|_| container::Style {
-            background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.58).into()),
+            background: Some(Color::from_rgba(8.0 / 255.0, 6.0 / 255.0, 6.0 / 255.0, 0.78).into()),
             ..Default::default()
         }),
     )
     .on_press(Ui::Close);
-    stack![page, shade, outer].into()
+    stack![page, shade, outer]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
 }
 
 fn permission_keys() -> [(&'static str, &'static str, &'static str); 8] {

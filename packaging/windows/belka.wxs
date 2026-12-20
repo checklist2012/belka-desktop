@@ -23,6 +23,12 @@
             <File Id="YggstackExe" Name="yggstack.exe" Source="stage/yggstack.exe" />
             <File Id="YggstackLicense" Name="yggstack.LICENSE" Source="stage/yggstack.LICENSE" />
             <File Id="ThirdPartyNotices" Name="THIRD_PARTY_NOTICES" Source="stage/THIRD_PARTY_NOTICES" />
+            <File Id="FontLicenseNotoCore" Name="fonts-noto-core.copyright"
+              Source="stage/font-licenses/fonts-noto-core.copyright" />
+            <File Id="FontLicenseNotoCjk" Name="fonts-noto-cjk.copyright"
+              Source="stage/font-licenses/fonts-noto-cjk.copyright" />
+            <File Id="FontLicenseNotoEmoji" Name="fonts-noto-color-emoji.copyright"
+              Source="stage/font-licenses/fonts-noto-color-emoji.copyright" />
             <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
             <RegistryValue Root="HKCU" Key="Software\Belka\Desktop" Name="Installed"
               Type="integer" Value="1" KeyPath="yes" />

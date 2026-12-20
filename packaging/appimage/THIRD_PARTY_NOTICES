@@ -10,3 +10,10 @@ https://github.com/yggdrasil-network/yggstack/archive/dd5b2b2356da8dd8330ccdf6e9
 
 The executable is built with CGO_ENABLED=0 using the module's Go dependency
 versions and checksums from go.mod and go.sum.
+
+
+The desktop executable embeds Noto Sans, Noto Sans CJK, Noto Sans Devanagari and
+Noto Color Emoji fonts. They are licensed under the SIL Open Font License 1.1;
+the full copyright and license texts are installed under
+usr/share/doc/belka-desktop/fonts in the AppImage and included in the
+font-licenses directory of the Windows and macOS bundles.

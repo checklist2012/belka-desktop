@@ -262,6 +262,10 @@ pub enum PromptAction {
     NewChannel { server: i64 },
     CallAdd,
     InviteToVoice,
+    DonationProofUrl,
+    DonationProofName(String),
+    BadgeArtistUrl,
+    BadgeArtistNote(String),
 }
 
 #[derive(Clone)]
@@ -1019,10 +1023,6 @@ impl App {
 
     pub fn mine(&self) -> Option<i64> {
         self.online.as_ref().map(|online| online.session.id)
-    }
-
-    pub fn fingerprint(&self) -> Option<String> {
-        belka_crypto::fingerprint(&self.online.as_ref()?.session.public_key).ok()
     }
 
     pub fn subscription(&self) -> Subscription<Ui> {
@@ -2478,6 +2478,43 @@ impl App {
                 self.invite = value.clone();
                 self.action(Action::InviteToVoice(value))
             }
+            PromptAction::DonationProofUrl => {
+                if value.is_empty() {
+                    return Task::none();
+                }
+                self.dialogs.pop();
+                self.dialogs.push(Dialog::Prompt(PromptState {
+                    action: PromptAction::DonationProofName(value),
+                    value: String::new(),
+                }));
+                Task::none()
+            }
+            PromptAction::DonationProofName(url) => {
+                if value.is_empty() {
+                    return Task::none();
+                }
+                self.dialogs.pop();
+                self.badge_url = url;
+                self.badge_note = value;
+                self.action(Action::RequestBadge("sponsor"))
+            }
+            PromptAction::BadgeArtistUrl => {
+                if value.is_empty() {
+                    return Task::none();
+                }
+                self.dialogs.pop();
+                self.dialogs.push(Dialog::Prompt(PromptState {
+                    action: PromptAction::BadgeArtistNote(value),
+                    value: String::new(),
+                }));
+                Task::none()
+            }
+            PromptAction::BadgeArtistNote(url) => {
+                self.dialogs.pop();
+                self.badge_url = url;
+                self.badge_note = value;
+                self.action(Action::RequestBadge("artist"))
+            }
         }
     }
 
@@ -3626,7 +3663,6 @@ impl App {
                     | Dialog::BadgeRequests
                     | Dialog::Donation
                     | Dialog::ConfigurePayment
-                    | Dialog::ReactionPicker(_)
                     | Dialog::ServerConsole(_)
             )
         );

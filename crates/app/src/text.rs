@@ -1463,6 +1463,16 @@ impl Language {
                 "用于通话的 WebRTC（实验性）",
                 "कॉल के लिए WebRTC (प्रयोगात्मक)",
             ),
+            "Link to your work (SoundCloud, DeviantArt, …)" => (
+                "Ссылка на вашу работу (SoundCloud, DeviantArt, …)",
+                "作品链接（SoundCloud、DeviantArt 等）",
+                "अपने काम का लिंक (SoundCloud, DeviantArt, …)",
+            ),
+            "Note for admins (optional)" => (
+                "Заметка для админов (необязательно)",
+                "给管理员的备注（可选）",
+                "प्रशासकों के लिए नोट (वैकल्पिक)",
+            ),
             _ => return label,
         };
         match self {
@@ -1470,15 +1480,6 @@ impl Language {
             Self::Russian => ru,
             Self::Chinese => zh,
             Self::Hindi => hi,
-        }
-    }
-
-    pub fn login_heading(self, network: &str) -> String {
-        match self {
-            Self::English => format!("Login · {network}"),
-            Self::Russian => format!("Вход · {network}"),
-            Self::Chinese => format!("登录 · {network}"),
-            Self::Hindi => format!("लॉग इन · {network}"),
         }
     }
 
@@ -1629,10 +1630,6 @@ mod tests {
             assert_ne!(
                 language.server_selection_status("Clearnet", true),
                 Language::English.server_selection_status("Clearnet", true)
-            );
-            assert_ne!(
-                language.login_heading("Yggdrasil"),
-                Language::English.login_heading("Yggdrasil")
             );
             assert_ne!(
                 language.switch_to("Yggdrasil"),

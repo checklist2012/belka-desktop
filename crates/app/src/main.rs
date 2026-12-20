@@ -27,20 +27,25 @@ fn main() -> iced::Result {
         .style(view::application_style)
         .subscription(state::App::subscription)
         .theme(|_| iced::Theme::Dark)
+        .default_font(view::ui_font(iced::font::Weight::Normal))
         .window(iced::window::Settings {
             size: Size::new(1200.0, 780.0),
+            min_size: Some(Size::new(880.0, 600.0)),
             icon: iced::window::icon::from_file_data(include_bytes!("../../../assets/logo.png"), None).ok(),
             ..Default::default()
         });
-    let font_dir = std::env::var_os("BELKA_FONT_DIR").map(std::path::PathBuf::from);
+    // Fonts are always embedded so Linux, Windows and macOS render the same
+    // website-matched UI family regardless of system fonts or environment.
     let app = [
-        "NotoSansCJK-Regular.ttc",
-        "NotoSansDevanagari-Regular.ttf",
-        "NotoColorEmoji.ttf",
+        include_bytes!("../../../assets/fonts/NotoSans-Regular.ttf").as_slice(),
+        include_bytes!("../../../assets/fonts/NotoSans-Bold.ttf").as_slice(),
+        include_bytes!("../../../assets/fonts/NotoSansDevanagari-Regular.ttf").as_slice(),
+        include_bytes!("../../../assets/fonts/NotoSansDevanagari-Bold.ttf").as_slice(),
+        include_bytes!("../../../assets/fonts/NotoSansCJK-Regular.ttc").as_slice(),
+        include_bytes!("../../../assets/fonts/NotoColorEmoji.ttf").as_slice(),
     ]
     .into_iter()
-    .filter_map(|name| std::fs::read(font_dir.as_ref()?.join(name)).ok())
-    .fold(app, |app, bytes| app.font(bytes));
+    .fold(app, |app, bytes| app.font(bytes.to_vec()));
     app.run_with(|| {
         let (app, startup) = state::App::new();
         if std::env::var_os("BELKA_SMOKE_TEST").is_some() {
