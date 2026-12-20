@@ -62,13 +62,35 @@ is unavailable, or the identity cannot be validated, sign in with your password
 and TOTP if required. Signing out disables automatic restoration for that
 instance.
 
+## Interface
+
+The desktop shell follows the website client: the left rail contains Home,
+servers, create server, Donation, Workshop and Join by invitation; the Home
+sidebar has website-style group/DM prompts, conversations, friends, requests,
+invitations and friend search; the server sidebar shows channels and opens a
+tabbed **Server console** (Overview, Members, Roles, Channels). Usernames and
+avatars open an anchored profile popover. Right-clicking a message, a
+conversation, a call participant or a public server opens the matching action
+flow. Message replies, the ten-emoji reaction picker, live reaction chips and
+copy/delete/revoke actions match the web client.
+
+The settings button opens the website-style right-side drawer: Profile,
+Privacy, Notifications, Voice messages, Theme, Nickname, Badge, Language,
+Administration (instance admins), Sound and video, and a compact Connection
+section. Donation, Workshop and public servers open from the rail/sidebar.
+Presence dots use one effective-presence rule, so offline friends are never
+shown as online from their stored preference alone. All new strings are
+localized in Russian, English, Chinese and Hindi.
+
 ## Messaging and calls
 
 Voice-message recording is available in direct messages. The existing Belka 2.56 endpoint stores the voice file without end-to-end encryption; the chat marker is encrypted. The client shows this distinction before recording and acknowledges listening after playback completes.
 
 Settings can enable or disable two-factor authentication. The setup dialog shows the key for a time-based authenticator. Changing this setting revokes old sessions; sign in again using a fresh code if required.
 
-The server uses `/ws` for events and signaling, and a separate `/voice-media/{room}` WebSocket for primary media relay. On WebRTC-enabled instances, the desktop can also receive Opus audio over WebRTC, with signaling in `voice_signal` and relay fallback. Microphone audio, camera and screen video are sent over the relay. The operating system handles capture permissions.
+The server uses `/ws` for events and signaling, and a separate `/voice-media/{room}` WebSocket for media relay. When `/rtc-config` reports `mediaTransport: "webrtc"`, the desktop negotiates **bidirectional WebRTC audio** through `voice_signal`: it sends microphone Opus audio and receives remote audio with `caps: { send: true, recv: true }`, offer watchdog, ICE restart and deterministic offerer selection. The WebSocket relay stays available for camera and screen video, Android bridge compatibility (`bridgeWebRtcToWs`) and fallback; duplicate relay audio is muted only once WebRTC audio is actually arriving. The call panel shows **WebRTC audio**, **WebSocket relay**, or **WebRTC audio + WebSocket relay**.
+
+Calls show website-style incoming/outgoing overlays with 30-second timeouts, call and voice status in the header, a floating **Return to call** button and group-call preview/join. The call toolbar has mic, deafen, optional push-to-talk, camera, screen share, **Sound and video**, hangup and add-friend actions. **Sound and video** selects microphone, camera, audio output and monitor/screen-audio devices, toggles a native noise gate, and enables push-to-talk (hold Space outside text fields, or use the toolbar button). Per-person volume/local mute and moderator mute are in the participant right-click dialog. The operating system handles capture permissions.
 
 For Yggdrasil, Belka checks for an existing system route or local SOCKS5
 listener (`BELKA_SYSTEM_SOCKS`, `YGGDRASIL_SOCKS`, or `127.0.0.1:1080`) before
