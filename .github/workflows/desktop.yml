@@ -105,7 +105,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libasound2-dev libwayland-dev libxkbcommon-dev libdbus-1-dev libopus-dev \
             libpipewire-0.3-dev libxcb-randr0-dev libclang-dev libgbm-dev libegl-dev nasm \
-            libxkbcommon-x11-0 libxcb-xkb1 libgbm1 libvulkan1 libwayland-egl1 \
+            libxkbcommon-x11-0 libxcb-xkb1 libxcb-shape0 libgbm1 libvulkan1 libwayland-egl1 \
             libxcursor1 libxinerama1 libxi6 libxrender1 libxfixes3 libxcomposite1 libxtst6 libxrandr2 \
             fonts-noto-cjk fonts-noto-core fonts-noto-color-emoji \
             imagemagick xvfb xauth libegl1 libgl1 libgl1-mesa-dri mesa-vulkan-drivers \
