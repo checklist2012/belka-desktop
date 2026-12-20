@@ -92,8 +92,8 @@ async fn accounts_messages_and_voice_relay() {
             Zeroizing::default(),
         )
     };
-    let (alice, alice_crypto, saved) = make("alice").await.unwrap();
-    let (bob, bob_crypto, _) = make("bob").await.unwrap();
+    let (alice, alice_crypto, mut saved) = make("alice").await.unwrap();
+    let (bob, bob_crypto, mut bob_saved) = make("bob").await.unwrap();
     let (_, resumed) = anonymous
         .clone()
         .resume(&saved, "alice", Zeroizing::new(PASSWORD.into()))
@@ -101,6 +101,15 @@ async fn accounts_messages_and_voice_relay() {
         .unwrap();
     assert_eq!(resumed.id, alice_crypto.id);
     assert_eq!(resumed.public_key, alice_crypto.public_key);
+    saved.enable_device_restore(&alice_crypto).unwrap();
+    let encoded = Zeroizing::new(serde_json::to_vec(&saved).unwrap());
+    let saved = serde_json::from_slice(&encoded).unwrap();
+    let (_, device) = anonymous.clone().resume_device(&saved).await.unwrap();
+    assert_eq!(device.id, alice_crypto.id);
+    assert_eq!(device.public_key, alice_crypto.public_key);
+    let wrong_origin = Api::new("http://127.0.0.1:1", Network::Clear, "", &[]).unwrap();
+    assert!(matches!(wrong_origin.resume_device(&saved).await, Err(belka_api::Error::Unauthorized)));
+    bob_saved.enable_device_restore(&bob_crypto).unwrap();
     assert!(alice.get::<Profile>("/me").await.unwrap().is_admin);
     assert!(!bob.get::<Profile>("/me").await.unwrap().is_admin);
 
@@ -387,4 +396,5 @@ async fn accounts_messages_and_voice_relay() {
     // client keeps the rotated session instead of reusing the revoked token.
     let rotated = bob.get::<Profile>("/me").await.expect("rotated cookie session");
     assert!(rotated.totp_enabled);
+    assert!(matches!(anonymous.resume_device(&bob_saved).await, Err(belka_api::Error::Unauthorized)));
 }

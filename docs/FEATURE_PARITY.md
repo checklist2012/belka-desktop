@@ -24,6 +24,12 @@ documented platform or library limitation; **No** — not implemented.
 | Yggdrasil SOCKS routes, peer rotation, failover | Limited | Yes | Yes |
 | Existing system Yggdrasil node autodetection | n/a | Yes | Yes |
 | Bundled yggstack node | n/a | Yes | Yes |
+| First-run network chooser and cancellable connection check before login | n/a | Yes | Yes |
+| Grouped instance picker, local overrides and cached discovery | Limited | Yes | Yes |
+| Last reachable instance remembered independently for each network | n/a | Yes | Yes |
+| Explicit, per-instance private CA with hostname verification | Browser TLS | Limited | Yes |
+| Idle Yggdrasil watchdog and same-network node reuse | n/a | Yes | Yes |
+| Connection settings with an active/pending-call switch guard | n/a | Limited | Yes |
 
 ## Calls and media
 
@@ -85,9 +91,11 @@ documented platform or library limitation; **No** — not implemented.
 | Self account deletion with password and TOTP | Yes | Yes | Yes |
 | Manual key-pin reset | Yes | Yes | Yes |
 | OS keyring sessions and secrets | Browser storage | Keystore | Yes |
+| Optional passwordless restore after server and identity validation | Yes | Yes | Yes (requires an available, unlocked OS credential store) |
 | Native rendering without WebView | n/a | Yes | Yes |
 | Linux AppImage with yggstack | n/a | APK | Yes |
 | Windows and macOS native release artifacts | n/a | No | Yes (portable ZIP + MSI, ad-hoc signed `.app` bundles; no Developer ID/Authenticode signing yet) |
+| Windows executable/MSI icon and macOS Finder/Dock icon | n/a | n/a | Yes (v2.39 artwork) |
 
 ## Known limitations and future milestones
 
@@ -95,6 +103,11 @@ documented platform or library limitation; **No** — not implemented.
   release signing is not included yet.
 - macOS packaging produces ad-hoc signed `.app` ZIPs; Developer ID signing and
   notarization are not included yet.
+- During a call, automatic rerouting is limited to the same network and HTTPS
+  origin on a working transport. The client does not infer a shared server
+  identity from addresses in the discovered instance list.
+- A private CA is scoped to its exact HTTPS origin. Connectivity to a
+  deployment using a private CA requires the CA certificate from its operator.
 - Screen audio capture uses a system monitor/loopback input device exposed by
   the OS audio stack (for example a PipeWire/ALSA monitor source). Systems that
   do not expose one will share screen video without screen audio, and the

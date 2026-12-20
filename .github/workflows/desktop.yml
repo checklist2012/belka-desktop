@@ -12,6 +12,8 @@ permissions:
 
 env:
   CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+  YGGSTACK_REV: dd5b2b2356da8dd8330ccdf6e9f6a83eef24ff63
+  BELKA_VERSION: '0.4.0'
 
 jobs:
   check:
@@ -108,7 +110,7 @@ jobs:
             fonts-noto-cjk fonts-noto-core fonts-noto-color-emoji \
             imagemagick xvfb xauth libegl1 libgl1 libgl1-mesa-dri mesa-vulkan-drivers \
             squashfs-tools
-          go install github.com/yggdrasil-network/yggstack/cmd/yggstack@dd5b2b2356da8dd8330ccdf6e9f6a83eef24ff63
+          go install "github.com/yggdrasil-network/yggstack/cmd/yggstack@$YGGSTACK_REV"
           cargo build --locked --release -p belka-desktop
       - name: Package Linux AppImage
         env:
@@ -124,8 +126,13 @@ jobs:
             sha256sum -c
           chmod +x "$APPIMAGETOOL"
           sh packaging/appimage/build.sh
-          curl --retry 3 -fsSL https://codeload.github.com/yggdrasil-network/yggstack/tar.gz/dd5b2b2356da8dd8330ccdf6e9f6a83eef24ff63 \
+          curl --retry 3 -fsSL "https://codeload.github.com/yggdrasil-network/yggstack/tar.gz/$YGGSTACK_REV" \
             -o dist/yggstack-source-dd5b2b2.tar.gz
+      - name: Verify the AppImage discovers its bundled node
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          BELKA_CHECK_YGGSTACK: '1'
+        run: timeout 60s ./dist/Belka-x86_64.AppImage
       - uses: actions/upload-artifact@v4
         with:
           name: Belka-Linux-x86_64
@@ -183,6 +190,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: native-${{ matrix.target }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.3'
+          cache: false
+      - name: Build bundled yggstack
+        env:
+          CGO_ENABLED: '0'
+          GOBIN: ${{ runner.temp }}
+        shell: bash
+        run: go install "github.com/yggdrasil-network/yggstack/cmd/yggstack@$YGGSTACK_REV"
       - if: runner.os == 'Windows'
         run: choco install nasm -y --no-progress
       - run: cargo build --locked --release -p belka-desktop --target ${{ matrix.target }}
@@ -192,6 +209,8 @@ jobs:
         run: |
           mkdir -p stage dist-native
           cp "target/${{ matrix.target }}/release/belka-desktop.exe" stage/
+          cp "$RUNNER_TEMP/yggstack.exe" stage/
+          cp packaging/appimage/{yggstack.LICENSE,THIRD_PARTY_NOTICES} stage/
           cp README.md LICENSE docs/FEATURE_PARITY.md RELEASE_NOTES.md stage/
           powershell.exe -NoProfile -Command "Compress-Archive -Path 'stage\\*' -DestinationPath 'dist-native\\Belka-Windows-x86_64.zip' -Force"
           choco install wixtoolset -y --no-progress
@@ -200,18 +219,43 @@ jobs:
             wix_bin=$(ls -d '/c/Program Files/WiX Toolset v3.'*/bin 2>/dev/null | head -1)
           fi
           test -n "$wix_bin"
-          "$wix_bin/candle.exe" packaging/windows/belka.wxs -out dist-native/belka.wixobj
+          "$wix_bin/candle.exe" -dBelkaVersion="$BELKA_VERSION" packaging/windows/belka.wxs -out dist-native/belka.wixobj
           "$wix_bin/light.exe" dist-native/belka.wixobj -out dist-native/Belka-Windows-x86_64.msi
           rm -f dist-native/belka.wixobj
+      - name: Verify Windows ZIP and MSI discover their bundled node
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          BELKA_CHECK_YGGSTACK: '1'
+        run: |
+          Expand-Archive dist-native/Belka-Windows-x86_64.zip verify-zip
+          $zip = Start-Process verify-zip/belka-desktop.exe -Wait -PassThru
+          if ($zip.ExitCode -ne 0) { throw "Portable ZIP could not launch bundled yggstack" }
+          $msi = (Resolve-Path dist-native/Belka-Windows-x86_64.msi).Path
+          $install = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "MSI installation failed: $($install.ExitCode)" }
+          try {
+            $app = Start-Process "$env:LOCALAPPDATA\Belka Desktop\belka-desktop.exe" -Wait -PassThru
+            if ($app.ExitCode -ne 0) { throw "Installed application could not launch bundled yggstack" }
+          } finally {
+            Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn /norestart" -Wait
+          }
       - name: Package macOS app bundle
         if: runner.os == 'macOS'
         shell: bash
         run: |
           mkdir -p "stage/Belka.app/Contents/MacOS" "stage/Belka.app/Contents/Resources" dist-native
           cp "target/${{ matrix.target }}/release/belka-desktop" "stage/Belka.app/Contents/MacOS/belka-desktop"
-          chmod 755 "stage/Belka.app/Contents/MacOS/belka-desktop"
-          cp assets/logo.png "stage/Belka.app/Contents/Resources/belka-logo.png"
-          cat > "stage/Belka.app/Contents/Info.plist" <<'PLIST'
+          install -m 755 "$RUNNER_TEMP/yggstack" "stage/Belka.app/Contents/MacOS/yggstack"
+          cp packaging/appimage/{yggstack.LICENSE,THIRD_PARTY_NOTICES} "stage/Belka.app/Contents/Resources/"
+          mkdir -p "$RUNNER_TEMP/Belka.iconset"
+          for size in 16 32 128 256 512; do
+            sips -z "$size" "$size" assets/logo.png --out "$RUNNER_TEMP/Belka.iconset/icon_${size}x${size}.png"
+            double=$((size * 2))
+            sips -z "$double" "$double" assets/logo.png --out "$RUNNER_TEMP/Belka.iconset/icon_${size}x${size}@2x.png"
+          done
+          iconutil -c icns "$RUNNER_TEMP/Belka.iconset" -o "stage/Belka.app/Contents/Resources/Belka.icns"
+          cat > "stage/Belka.app/Contents/Info.plist" <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
@@ -220,9 +264,10 @@ jobs:
             <key>CFBundleDisplayName</key><string>Belka</string>
             <key>CFBundleIdentifier</key><string>space.djparkour.belka.desktop</string>
             <key>CFBundleExecutable</key><string>belka-desktop</string>
+            <key>CFBundleIconFile</key><string>Belka.icns</string>
             <key>CFBundlePackageType</key><string>APPL</string>
-            <key>CFBundleShortVersionString</key><string>0.3.0</string>
-            <key>CFBundleVersion</key><string>0.3.0</string>
+            <key>CFBundleShortVersionString</key><string>$BELKA_VERSION</string>
+            <key>CFBundleVersion</key><string>$BELKA_VERSION</string>
             <key>LSMinimumSystemVersion</key><string>11.0</string>
             <key>NSHighResolutionCapable</key><true/>
           </dict>
@@ -231,6 +276,9 @@ jobs:
           cp README.md LICENSE docs/FEATURE_PARITY.md RELEASE_NOTES.md stage/
           codesign --force --deep --sign - stage/Belka.app
           ditto -c -k --sequesterRsrc --keepParent stage/Belka.app "dist-native/Belka-${{ matrix.name }}.zip"
+          ditto -x -k "dist-native/Belka-${{ matrix.name }}.zip" verify-zip
+          codesign --verify --deep --strict verify-zip/Belka.app
+          BELKA_CHECK_YGGSTACK=1 verify-zip/Belka.app/Contents/MacOS/belka-desktop
       - uses: actions/upload-artifact@v4
         with:
           name: Belka-${{ matrix.name }}
@@ -239,7 +287,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [interoperability, appimage, native]
+    needs: [check, interoperability, appimage, native]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

@@ -9,7 +9,7 @@ use belka_api::{post_empty, Api, Link, Update};
 use belka_crypto::{Pins, Session};
 use belka_media::{video, Controls, Notice, Relay};
 use belka_protocol::{
-    CallEvent, Channel, Command, Conversation, Event, Friend, Instance, Instances, Invitation,
+    CallEvent, Channel, Command, Conversation, Event, Friend, Instance, Invitation,
     Member, Message, Network, Presence, Profile, Reply, ReplyMessage, RtcConfig, Server,
     UpdateCheck, VoiceMessage, VoiceRoster,
 };
@@ -19,8 +19,10 @@ use tokio::sync::{mpsc, oneshot, watch};
 use zeroize::Zeroizing;
 
 use crate::{
+    connection::{self, Discovery, Prepared},
     store::{self, InstancePins, Settings, Store},
     text::Language,
+    ygg,
 };
 
 const RING: &[u8] = include_bytes!("../../../assets/ring.ogg");
@@ -30,8 +32,15 @@ pub struct Online {
     api: Api,
     session: Arc<Session>,
     pins: Arc<dyn Pins>,
-    _node: Option<tokio::process::Child>,
     saved: bool,
+}
+
+pub enum Startup {
+    Choose,
+    Preparing(&'static str, usize, Instant),
+    Restoring,
+    Ready,
+    Failed(&'static str),
 }
 
 #[derive(Clone)]
@@ -351,10 +360,25 @@ pub enum Ui {
     Panel(Panel),
     Network(Network),
     Instance(Network, String),
+    RouteLoaded(u64, Settings),
+    Connect,
+    ConfirmSwitch,
+    CancelConnection,
+    RetryConnection,
+    ConnectionProgress(u64, &'static str, usize),
+    Prepared(u64, Settings, Result<Prepared, &'static str>),
+    Restored(u64, Option<Arc<Online>>),
+    SignedOut(u64),
+    Watchdog(u64, u64, bool),
+    Recovered(u64, u64, Option<Prepared>),
+    ConnectionLogs,
+    CustomName(String),
+    SaveCustom,
+    RemoveCustom,
     Discover,
-    Discovered(Arc<Vec<Instances>>),
+    Discovered(u64, Network, String, Arc<Discovery>),
     ChooseCa,
-    ChosenCa(Option<PathBuf>),
+    ChosenCa(u64, Network, String, Option<PathBuf>),
     ClearCa,
     Theme(u8),
     Square(bool),
@@ -389,7 +413,7 @@ pub enum Ui {
     MuteTime(u64, u64),
     Read(u64),
     Ws(u64, u64, Arc<Update>),
-    Alternate(u64, u64, Option<Arc<Online>>),
+    Alternate(u64, u64, Option<Prepared>),
     Run(Action),
     Finished(u64, Result<Option<(i64, String)>, String>),
     Search,
@@ -490,6 +514,7 @@ pub struct Lists {
 
 #[derive(Clone)]
 pub enum Dialog {
+    SwitchInstance,
     Attach,
     RecordVoice,
     InviteGroup(i64),
@@ -525,6 +550,12 @@ pub struct App {
     pub connected: bool,
     pub online: Option<Arc<Online>>,
     pub instances: Vec<(Network, Instance)>,
+    pub startup: Startup,
+    pub picker: Option<Settings>,
+    pub target: Option<Settings>,
+    pub custom_name: String,
+    pub discovering: bool,
+    pub picker_route_pending: bool,
     pub conversations: Vec<Conversation>,
     pub lists: Arc<Lists>,
     pub channels: Vec<Channel>,
@@ -579,6 +610,14 @@ pub struct App {
     pub role_name: String,
     pub role_color: String,
     store: Option<Arc<Store>>,
+    prepared: Option<Prepared>,
+    connection_task: Option<iced::task::Handle>,
+    recovery_task: Option<iced::task::Handle>,
+    discovery_generation: u64,
+    picker_revision: u64,
+    watchdog_due: Instant,
+    watchdog_failures: u8,
+    watchdog_pending: bool,
     generation: u64,
     socket_generation: u64,
     alternate_pending: bool,
@@ -621,27 +660,32 @@ async fn resume_saved(
     password: &Zeroizing<String>,
 ) -> Option<(Api, Arc<Session>)> {
     let (origin, user) = (api.origin().to_owned(), username.to_owned());
-    let saved = tokio::task::spawn_blocking(move || store::stored_session(network, &origin, &user))
+    let mut saved = tokio::task::spawn_blocking(move || store::stored_session(network, &origin, &user))
         .await
         .ok()??;
-    api.clone()
+    let restored = api.clone()
         .resume(&saved, username, password.clone())
         .await
-        .ok()
+        .ok()?;
+    if saved.enable_device_restore(&restored.1).is_ok() {
+        let origin = api.origin().to_owned();
+        let _ = tokio::task::spawn_blocking(move || store::store_device_session(network, &origin, &saved)).await;
+    }
+    Some(restored)
 }
 
 async fn forget_saved(network: Network, online: Arc<Online>) {
-    if online.saved {
-        let _ = tokio::task::spawn_blocking(move || {
+    let _ = tokio::task::spawn_blocking(move || {
+        store::forget_device_session(network, online.api.origin(), Some(&online.api));
+        if online.saved {
             store::forget_session(
                 network,
                 online.api.origin(),
                 &online.session.username,
                 Some(&online.api),
             );
-        })
-        .await;
-    }
+        }
+    }).await;
 }
 
 fn receiver_stream<T: Send + 'static>(
@@ -656,15 +700,6 @@ fn error(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-fn safe_link(text: &str) -> bool {
-    url::Url::parse(text).is_ok_and(|url| {
-        url.scheme() == "https"
-            && url.has_host()
-            && url.username().is_empty()
-            && url.password().is_none()
-    })
-}
-
 pub fn external_link(text: &str) -> bool {
     url::Url::parse(text).is_ok_and(|url| {
         matches!(url.scheme(), "https" | "http")
@@ -676,13 +711,20 @@ pub fn external_link(text: &str) -> bool {
 
 impl App {
     pub fn new() -> (Self, Task<Ui>) {
-        let store = Store::open().ok().map(Arc::new);
+        Self::with_store(Store::open().ok().map(Arc::new))
+    }
+
+    fn with_store(store: Option<Arc<Store>>) -> (Self, Task<Ui>) {
         let mut settings = store
             .as_ref()
             .and_then(|s| s.settings())
             .unwrap_or_default();
-        if let Some(store) = &store {
-            store.route(&mut settings);
+        let returning = settings.network_chosen || settings.remember
+            || settings.endpoint.trim_end_matches('/') != belka_protocol::CLEARNET;
+        if returning {
+            if let Some(endpoint) = settings.last_good(settings.network) {
+                settings.endpoint = endpoint.to_owned();
+            }
         }
         let language = Language::from_code(&settings.language);
         let mut app = Self {
@@ -699,6 +741,12 @@ impl App {
             connected: false,
             online: None,
             instances: vec![],
+            startup: Startup::Choose,
+            picker: None,
+            target: None,
+            custom_name: String::new(),
+            discovering: false,
+            picker_route_pending: false,
             conversations: vec![],
             lists: Arc::default(),
             channels: vec![],
@@ -753,6 +801,14 @@ impl App {
             role_color: String::new(),
             mute_until: None,
             store,
+            prepared: None,
+            connection_task: None,
+            recovery_task: None,
+            discovery_generation: 0,
+            picker_revision: 0,
+            watchdog_due: Instant::now(),
+            watchdog_failures: 0,
+            watchdog_pending: false,
             generation: 0,
             socket_generation: 0,
             alternate_pending: false,
@@ -783,17 +839,17 @@ impl App {
             rtc: None,
             rtc_audio: None,
         };
-        let initial: Instances =
-            serde_json::from_str(include_str!("../../../assets/instances.json"))
-                .unwrap_or_default();
-        app.merge_instances(&initial);
-        if let Some(local) = store::directory()
-            .and_then(|p| std::fs::read(p.join("instances.json")).ok())
-            .and_then(|bytes| serde_json::from_slice::<Instances>(&bytes).ok())
-        {
-            app.merge_instances(&local);
-        }
-        (app, Task::none())
+        let initial_origin = Api::parse_origin(&app.settings.endpoint, app.settings.network).ok();
+        app.instances = connection::instances(
+            app.store.as_deref(), app.settings.network,
+            initial_origin.as_ref().map_or(&app.settings.endpoint, url::Url::as_str), &[],
+        );
+        let startup = if returning {
+            app.prepare(app.settings.clone(), true)
+        } else {
+            Task::none()
+        };
+        (app, startup)
     }
 
     pub fn mine(&self) -> Option<i64> {
@@ -834,15 +890,27 @@ impl App {
     pub fn update(&mut self, message: Ui) -> Task<Ui> {
         match message {
             Ui::Field(field, value) => match field {
-                Field::Endpoint if self.online.is_none() => {
-                    self.save();
-                    self.settings.endpoint = value;
-                    if let Some(store) = &self.store {
-                        store.route(&mut self.settings);
+                Field::Endpoint => {
+                    if let Some(picker) = &mut self.picker {
+                        if Api::parse_origin(&value, picker.network).ok()
+                            != Api::parse_origin(&picker.endpoint, picker.network).ok()
+                        {
+                            picker.ca.clear();
+                            picker.ca_sha256 = None;
+                            picker.proxy.clear();
+                            self.picker_revision = self.picker_revision.wrapping_add(1);
+                            self.picker_route_pending = false;
+                        }
+                        picker.endpoint = value;
                     }
                 }
-                Field::Endpoint => {}
-                Field::Proxy => self.settings.proxy = value,
+                Field::Proxy => {
+                    if let Some(picker) = &mut self.picker {
+                        picker.proxy = value;
+                        self.picker_revision = self.picker_revision.wrapping_add(1);
+                        self.picker_route_pending = false;
+                    }
+                }
                 Field::Username => self.username = value,
                 Field::Password => self.password = Zeroizing::new(value),
                 Field::Totp => self.totp = Zeroizing::new(value),
@@ -879,23 +947,31 @@ impl App {
                 Field::RoleColor => self.role_color = value,
             },
             Ui::Authenticate(register) => return self.authenticate(register),
-            Ui::Remember(enabled) => {
+            Ui::Remember(enabled) if !self.busy => {
                 self.settings.remember = enabled;
                 self.save();
-                if !enabled && !self.username.trim().is_empty() {
+                if !enabled {
+                    if let Some(store) = &self.store {
+                        store.allow_restoration(self.settings.network, &self.settings.endpoint, false);
+                    }
                     let (origin, network, user) = (
                         self.settings.endpoint.clone(),
                         self.settings.network,
                         self.username.trim().to_owned(),
                     );
+                    self.busy = true;
+                    let gen = self.generation;
                     return Task::perform(
                         async move {
                             let _ = tokio::task::spawn_blocking(move || {
-                                store::forget_session(network, &origin, &user, None)
+                                store::forget_device_session(network, &origin, None);
+                                if !user.is_empty() {
+                                    store::forget_session(network, &origin, &user, None);
+                                }
                             })
                             .await;
                         },
-                        |_| Ui::Noop,
+                        move |_| Ui::SignedOut(gen),
                     );
                 }
             }
@@ -905,65 +981,143 @@ impl App {
             Ui::Logout => {
                 let old = self.online.clone();
                 let network = self.settings.network;
+                self.disallow_restoration();
                 self.reset();
                 if let Some(online) = old {
+                    self.busy = true;
+                    let gen = self.generation;
                     return Task::perform(
                         async move {
-                            let _ = post_empty(&online.api, "/logout").await;
-                            forget_saved(network, online).await;
+                            forget_saved(network, online.clone()).await;
+                            let _ = tokio::time::timeout(
+                                Duration::from_secs(4), post_empty(&online.api, "/logout"),
+                            ).await;
                         },
-                        |_| Ui::Noop,
+                        move |_| Ui::SignedOut(gen),
                     );
                 }
             }
+            Ui::SignedOut(gen) if gen == self.generation => self.busy = false,
             Ui::Panel(panel) => {
                 self.status.clear();
-                self.panel = panel;
                 if panel == Panel::Instances {
-                    return self.update(Ui::Discover);
+                    return self.open_picker();
                 }
+                self.picker = None;
+                self.panel = panel;
                 if panel == Panel::Settings {
                     self.audio_outputs = belka_media::output_devices();
                 }
             }
-            Ui::Network(network) if self.online.is_none() && !self.busy => {
-                self.save();
-                self.settings.network = network;
-                if let Some(store) = &self.store {
-                    store.route(&mut self.settings);
+            Ui::Network(network) => {
+                let mut target = self.settings.clone();
+                target.network = network;
+                target.endpoint = target.last_good(network)
+                    .unwrap_or_else(|| connection::default_endpoint(network)).to_owned();
+                if self.picker.is_some() {
+                    return self.pick_instance(network, target.endpoint);
+                } else if matches!(self.startup, Startup::Choose) && self.online.is_none() {
+                    return self.prepare(target, true);
                 }
             }
-            Ui::Instance(network, url) if self.online.is_none() && !self.busy => {
-                self.save();
-                self.settings.endpoint = url;
-                self.settings.network = network;
-                if let Some(store) = &self.store {
-                    store.route(&mut self.settings);
-                }
-                self.save();
+            Ui::Instance(network, url) if self.picker.is_some() => return self.pick_instance(network, url),
+            Ui::RouteLoaded(revision, route) if revision == self.picker_revision && self.picker.is_some() => {
+                self.picker_route_pending = false;
+                self.picker = Some(route);
             }
-            Ui::Discover => {
-                let api =
-                    self.online.as_ref().map(|o| o.api.clone()).or_else(|| {
-                        Api::new(belka_protocol::CLEARNET, Network::Clear, "", &[]).ok()
-                    });
-                if let Some(api) = api {
+            Ui::Connect if !self.picker_route_pending => {
+                if self.switch_blocked() {
+                    self.status = self.language.get("Finish the call before switching instances").into();
+                } else if self.online.is_some() && self.picker.is_some() {
+                    self.dialog = Some(Dialog::SwitchInstance);
+                } else if let Some(target) = self.picker.clone() {
+                    return self.apply_route(target);
+                }
+            }
+            Ui::ConfirmSwitch if matches!(self.dialog, Some(Dialog::SwitchInstance)) => {
+                self.dialog = None;
+                if self.switch_blocked() {
+                    self.status = self.language.get("Finish the call before switching instances").into();
+                } else if let Some(target) = self.picker.clone() {
+                    return self.apply_route(target);
+                }
+            }
+            Ui::CancelConnection if self.online.is_none() => {
+                self.connection_task.take();
+                self.generation = self.generation.wrapping_add(1);
+                self.startup = Startup::Choose;
+                self.busy = false;
+                self.target = None;
+                self.status.clear();
+            }
+            Ui::RetryConnection if matches!(self.startup, Startup::Failed(_)) => {
+                if let Some(target) = self.target.clone() {
+                    return self.prepare(target, false);
+                }
+            }
+            Ui::ConnectionProgress(gen, message, attempt) if gen == self.generation => {
+                if let Startup::Preparing(_, _, start) = self.startup {
+                    self.startup = Startup::Preparing(message, attempt, start);
+                }
+            }
+            Ui::Prepared(gen, target, result) if gen == self.generation => {
+                self.connection_task.take();
+                return self.finish_preparation(target, result);
+            }
+            Ui::Restored(gen, result) if gen == self.generation => {
+                self.connection_task.take();
+                self.startup = Startup::Ready;
+                self.busy = false;
+                if let Some(online) = result {
+                    self.settings.remember = true;
+                    self.username = online.session.username.clone();
+                    return self.authenticated(Ok(online));
+                }
+            }
+            Ui::Watchdog(gen, socket, healthy) if gen == self.generation && socket == self.socket_generation => {
+                self.watchdog_pending = false;
+                self.watchdog_failures = if healthy || self.switch_blocked() { 0 } else { self.watchdog_failures.saturating_add(1) };
+                if self.watchdog_failures >= 3 {
+                    return self.recover_node();
+                }
+            }
+            Ui::Recovered(gen, socket, candidate) if gen == self.generation && socket == self.socket_generation => {
+                self.recovery_task.take();
+                self.watchdog_failures = 0;
+                if let Some(candidate) = candidate.filter(|_| !self.switch_blocked()) {
+                    return self.use_transport(candidate);
+                }
+            }
+            Ui::ConnectionLogs => {
+                if crate::ygg::log_path().is_none_or(|path| !path.is_file() || open::that_detached(path).is_err()) {
+                    self.status = self.language.get("No Yggdrasil log is available").into();
+                }
+            }
+            Ui::CustomName(name) => self.custom_name = name,
+            Ui::SaveCustom => self.update_custom(true),
+            Ui::RemoveCustom => self.update_custom(false),
+            Ui::Discover if !self.discovering => {
+                let source = self.prepared.as_ref().map(|p| (p.api.network(), p.api.clone())).or_else(|| {
+                    Api::new(belka_protocol::CLEARNET, Network::Clear, "", &[]).ok().map(|api| (Network::Clear, api))
+                });
+                if let Some((network, api)) = source {
+                    self.discovering = true;
+                    let revision = self.discovery_generation;
+                    let origin = api.origin().to_owned();
                     return Task::perform(
-                        async move { Arc::new(belka_api::discover(&api).await) },
-                        Ui::Discovered,
+                        async move { Arc::new(belka_api::discover_sources(&api).await) },
+                        move |lists| Ui::Discovered(revision, network, origin.clone(), lists),
                     );
                 }
             }
-            Ui::Discovered(lists) => {
-                if let Some(local) = store::directory()
-                    .and_then(|p| std::fs::read(p.join("instances.json")).ok())
-                    .and_then(|bytes| serde_json::from_slice::<Instances>(&bytes).ok())
-                {
-                    self.merge_instances(&local);
-                }
-                lists.iter().for_each(|list| self.merge_instances(list));
+            Ui::Discovered(revision, network, origin, lists) if revision == self.discovery_generation => {
+                self.discovering = false;
+                self.instances = connection::instances(self.store.as_deref(), network, &origin, &lists);
             }
-            Ui::ChooseCa => {
+            Ui::ChooseCa if self.picker.is_some() => {
+                let picker = self.picker.as_ref().unwrap();
+                let (revision, network, endpoint) =
+                    (self.picker_revision, picker.network, picker.endpoint.clone());
                 return Task::perform(
                     async {
                         rfd::AsyncFileDialog::new()
@@ -972,16 +1126,26 @@ impl App {
                             .await
                             .map(|file| file.path().to_owned())
                     },
-                    Ui::ChosenCa,
+                    move |path| Ui::ChosenCa(revision, network, endpoint.clone(), path),
                 )
             }
-            Ui::ChosenCa(Some(path)) => {
-                self.settings.ca = path;
-                self.save();
+            Ui::ChosenCa(revision, network, endpoint, Some(path)) if revision == self.picker_revision => {
+                if let Some(picker) = &mut self.picker {
+                    if picker.network == network && picker.endpoint == endpoint {
+                        picker.ca = path;
+                        picker.ca_sha256 = None;
+                        self.picker_revision = self.picker_revision.wrapping_add(1);
+                        self.picker_route_pending = false;
+                    }
+                }
             }
             Ui::ClearCa => {
-                self.settings.ca.clear();
-                self.save();
+                self.picker_revision = self.picker_revision.wrapping_add(1);
+                self.picker_route_pending = false;
+                if let Some(picker) = &mut self.picker {
+                    picker.ca.clear();
+                    picker.ca_sha256 = None;
+                }
             }
             Ui::Theme(theme) => {
                 self.settings.theme = theme;
@@ -1139,12 +1303,11 @@ impl App {
                 if gen == self.generation && socket == self.socket_generation =>
             {
                 self.alternate_pending = false;
-                if let Some(online) = candidate.filter(|_| !self.connected) {
+                if let Some(prepared) = candidate.filter(|_| !self.connected) {
                     if self.call.is_some() {
                         self.swap_guard = Some(Instant::now());
                     }
-                    self.online = Some(online.clone());
-                    return self.start_control(online.api.clone());
+                    return self.use_transport(prepared);
                 }
             }
             Ui::Run(action) => return self.action(action),
@@ -1153,9 +1316,14 @@ impl App {
                     self.account_deleting = false;
                     match result {
                         Ok(_) => {
+                            let previous = self.online.clone();
+                            let network = self.settings.network;
+                            self.disallow_restoration();
                             self.reset();
                             self.status = self.language.get("Account deleted").into();
-                            return Task::none();
+                            return previous.map_or_else(Task::none, |online| {
+                                Task::perform(forget_saved(network, online), |_| Ui::Noop)
+                            });
                         }
                         Err(e) => {
                             self.status = e;
@@ -1235,6 +1403,13 @@ impl App {
                 }
                 let dismissed = self.dialog.take().is_some() || self.show_profile.take().is_some();
                 self.profile_requested = None;
+                if !dismissed && self.picker.is_some() {
+                    self.picker = None;
+                    return Task::none();
+                }
+                if !dismissed && matches!(self.startup, Startup::Preparing(..) | Startup::Restoring) {
+                    return self.update(Ui::CancelConnection);
+                }
                 if !dismissed && self.panel == Panel::Settings {
                     self.panel = Panel::Chat;
                 }
@@ -1394,6 +1569,7 @@ impl App {
                     Ok(None) => {
                         let previous = self.online.clone();
                         let network = self.settings.network;
+                        self.disallow_restoration();
                         self.reset();
                         self.status = self.language.get("Two-factor settings updated. Log in again with a fresh code if needed.").into();
                         if let Some(online) = previous {
@@ -1804,34 +1980,237 @@ impl App {
         }
     }
 
-    fn merge_instances(&mut self, list: &Instances) {
-        for (network, entries) in [(Network::Clear, &list.clearnet), (Network::Ygg, &list.ygg)] {
-            for entry in entries {
-                if !self
-                    .instances
-                    .iter()
-                    .any(|(n, e)| *n == network && e.url == entry.url)
-                    && safe_link(&entry.url)
-                {
-                    self.instances.push((network, entry.clone()));
+    pub fn switch_blocked(&self) -> bool {
+        self.call.is_some() || !self.lists.calls.is_empty()
+    }
+
+    fn disallow_restoration(&self) {
+        if let Some(store) = &self.store {
+            store.allow_restoration(self.settings.network, &self.settings.endpoint, false);
+        }
+    }
+
+    pub fn instance_name(&self, network: Network, endpoint: &str) -> Option<&str> {
+        let endpoint = Api::parse_origin(endpoint, network).ok()?;
+        self.instances.iter().find(|(net, item)| *net == network && item.url == endpoint.as_str())
+            .map(|(_, item)| item.name.as_str())
+    }
+
+    fn open_picker(&mut self) -> Task<Ui> {
+        if self.busy || matches!(self.startup, Startup::Preparing(..) | Startup::Restoring) {
+            return Task::none();
+        }
+        self.picker_revision = self.picker_revision.wrapping_add(1);
+        self.picker_route_pending = false;
+        self.custom_name.clear();
+        self.picker = Some(self.target.clone().unwrap_or_else(|| self.settings.clone()));
+        self.update(Ui::Discover)
+    }
+
+    fn pick_instance(&mut self, network: Network, endpoint: String) -> Task<Ui> {
+        let Some(picker) = &mut self.picker else { return Task::none() };
+        if picker.network == network
+            && Api::parse_origin(&picker.endpoint, network).ok() == Api::parse_origin(&endpoint, network).ok()
+        {
+            return Task::none();
+        }
+        self.picker_revision = self.picker_revision.wrapping_add(1);
+        picker.network = network;
+        picker.endpoint = endpoint;
+        picker.ca.clear();
+        picker.ca_sha256 = None;
+        picker.proxy.clear();
+        self.custom_name.clear();
+        let Some(store) = self.store.clone() else { return Task::none() };
+        let revision = self.picker_revision;
+        self.picker_route_pending = true;
+        let mut route = picker.clone();
+        Task::perform(async move {
+            let empty = route.clone();
+            tokio::time::timeout(Duration::from_secs(3), tokio::task::spawn_blocking(move || {
+                store.route(&mut route);
+                route
+            })).await.ok().and_then(Result::ok).unwrap_or(empty)
+        }, move |route| Ui::RouteLoaded(revision, route))
+    }
+
+    fn update_custom(&mut self, save: bool) {
+        let (Some(picker), Some(store)) = (&self.picker, &self.store) else { return };
+        let Ok(url) = Api::parse_origin(&picker.endpoint, picker.network) else {
+            self.status = self.language.get(ygg::setup_error(belka_api::Error::Endpoint)).into();
+            return;
+        };
+        let mut custom = store.instance_list("custom");
+        let entries = match picker.network {
+            Network::Clear => &mut custom.clearnet,
+            Network::Ygg => &mut custom.ygg,
+        };
+        if save && self.custom_name.trim().is_empty() {
+            self.status = self.language.get("Enter an instance name").into();
+            return;
+        }
+        entries.retain(|item| item.url != url.as_str());
+        if save {
+            entries.insert(0, Instance { name: self.custom_name.trim().chars().take(100).collect(), url: url.to_string() });
+            entries.truncate(200);
+        }
+        store.save_instance_list("custom", &custom);
+        let (network, origin) = self.prepared.as_ref().map_or(
+            (Network::Clear, "https://belka.djparkour.space/"),
+            |p| (p.api.network(), p.api.origin()),
+        );
+        self.instances = connection::instances(self.store.as_deref(), network, origin, &[]);
+    }
+
+    fn apply_route(&mut self, mut target: Settings) -> Task<Ui> {
+        let Ok(url) = Api::parse_origin(&target.endpoint, target.network) else {
+            self.status = self.language.get(ygg::setup_error(belka_api::Error::Endpoint)).into();
+            return Task::none();
+        };
+        target.endpoint = url.to_string();
+        if target.network == Network::Clear {
+            target.proxy.clear();
+        }
+        target.remember = target.network == self.settings.network
+            && Api::parse_origin(&self.settings.endpoint, self.settings.network).is_ok_and(|origin| origin == url)
+            && self.settings.remember;
+        self.prepare(target, false)
+    }
+
+    fn prepare(&mut self, target: Settings, automatic: bool) -> Task<Ui> {
+        self.reset();
+        self.username.clear();
+        self.picker = None;
+        self.discovery_generation = self.discovery_generation.wrapping_add(1);
+        self.discovering = false;
+        if target.network != Network::Ygg {
+            self.prepared = None;
+        }
+        self.target = Some(target.clone());
+        self.startup = Startup::Preparing("Checking the instance…", 0, Instant::now());
+        let gen = self.generation;
+        let (tx, rx) = mpsc::channel(24);
+        let store = self.store.clone();
+        let node = self.prepared.as_ref().and_then(|p| p.node.clone());
+        let failed_target = target.clone();
+        let task = Task::perform(async move {
+            let mut target = target;
+            if let Some(store) = store.clone() {
+                if let Ok(loaded) = tokio::task::spawn_blocking(move || {
+                    if automatic && (target.network_chosen || target.remember
+                        || target.endpoint.trim_end_matches('/') != connection::default_endpoint(target.network))
+                    {
+                        store.route(&mut target);
+                    }
+                    target
+                }).await {
+                    target = loaded;
+                } else {
+                    // This is a task failure rather than a network error.
+                    return None;
                 }
             }
+            let progress = |message, attempt| {
+                let _ = tx.try_send((message, attempt));
+            };
+            let result = connection::prepare(&target, node.clone(), progress).await;
+            let default = connection::default_endpoint(target.network);
+            if automatic && result.as_ref().is_err_and(|e| *e == "The instance did not respond" || *e == "Could not reach the instance through Yggdrasil")
+                && target.endpoint.trim_end_matches('/') != default
+            {
+                target.endpoint = default.to_owned();
+                target.remember = false;
+                target.proxy.clear();
+                target.ca.clear();
+                target.ca_sha256 = None;
+                if let Some(store) = store.clone() {
+                    target = tokio::task::spawn_blocking(move || {
+                        store.route(&mut target);
+                        target
+                    }).await.ok()?;
+                }
+                let result = connection::prepare(&target, node, progress).await;
+                return Some((target, result));
+            }
+            Some((target, result))
+        }, move |result| match result {
+            Some((target, result)) => Ui::Prepared(gen, target, result),
+            None => Ui::Prepared(gen, failed_target.clone(), Err("Could not load connection settings")),
+        });
+        let progress = Task::run(receiver_stream(rx), move |(message, attempt)| Ui::ConnectionProgress(gen, message, attempt));
+        let (task, handle) = Task::batch([task, progress]).abortable();
+        self.connection_task = Some(handle.abort_on_drop());
+        task
+    }
+
+    fn finish_preparation(&mut self, target: Settings, result: Result<Prepared, &'static str>) -> Task<Ui> {
+        let prepared = match result {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                self.target = Some(target);
+                self.startup = Startup::Failed(error);
+                return Task::none();
+            }
+        };
+        self.target = None;
+        self.settings.network = target.network;
+        self.settings.endpoint = prepared.api.origin().to_owned();
+        self.settings.ca = target.ca;
+        self.settings.ca_sha256 = connection::certificate_fingerprint(&prepared.ca);
+        self.settings.proxy = target.proxy;
+        self.settings.remember = target.remember;
+        self.settings.record_good();
+        if let Some(store) = &self.store {
+            store.save_route(&self.settings);
         }
+        self.save();
+        self.instances = connection::instances(
+            self.store.as_deref(), self.settings.network, prepared.api.origin(), &[],
+        );
+        let api = prepared.api.clone();
+        self.prepared = Some(prepared);
+        self.startup = Startup::Restoring;
+        self.watchdog_due = Instant::now() + Duration::from_secs(30);
+        let gen = self.generation;
+        let network = self.settings.network;
+        let store = self.store.clone();
+        let restore = Task::perform(async move {
+            let store = store?;
+            let origin = api.origin().to_owned();
+            if !store.restoration_allowed(network, &origin) {
+                return None;
+            }
+            let saved = tokio::time::timeout(Duration::from_secs(5), tokio::task::spawn_blocking(move || {
+                store::device_session(network, &origin)
+            })).await.ok()?.ok()??;
+            let pins = Arc::new(InstancePins::new(store, network, api.origin()));
+            let (api, session) = tokio::time::timeout(Duration::from_secs(5), api.resume_device(&saved))
+                .await.ok()?.ok()?;
+            Some(Arc::new(Online { api, session, pins, saved: true }))
+        }, move |online| Ui::Restored(gen, online));
+        let (task, handle) = restore.abortable();
+        self.connection_task = Some(handle.abort_on_drop());
+        task
     }
 
     fn authenticate(&mut self, register: bool) -> Task<Ui> {
         if self.busy
             || self.online.is_some()
+            || self.picker.is_some()
+            || !matches!(self.startup, Startup::Ready)
             || self.username.trim().is_empty()
             || self.password.is_empty()
         {
             return Task::none();
         }
+        let Some(prepared) = &self.prepared else { return Task::none() };
+        let api = prepared.api.anonymous();
         let Some(store) = self.store.clone() else {
             self.status = self.language.get("Could not open the identity pin database").into();
             return Task::none();
         };
         self.busy = true;
+        self.watchdog_pending = false;
         self.status.clear();
         self.generation = self.generation.wrapping_add(1);
         self.save();
@@ -1842,38 +2221,13 @@ impl App {
         let totp = std::mem::take(&mut self.totp);
         Task::perform(
             async move {
-                let ca = if settings.ca.as_os_str().is_empty() {
-                    Vec::new()
-                } else {
-                    tokio::fs::read(&settings.ca).await.map_err(|_| {
-                        AuthFailure::Other("Could not read the selected certificate".into())
-                    })?
-                };
-                let (api, node) = match settings.network {
-                    Network::Clear => (
-                        Api::new(&settings.endpoint, Network::Clear, "", &ca)
-                            .map_err(|e| AuthFailure::Other(e.to_string()))?,
-                        None,
-                    ),
-                    Network::Ygg => crate::ygg::connect(&settings.endpoint, &settings.proxy, &ca)
-                        .await
-                        .map_err(AuthFailure::Other)?,
-                };
                 let pins = Arc::new(InstancePins::new(store, settings.network, api.origin()));
                 if settings.remember && !register && totp.is_empty() {
-                    if let Some((api, session)) =
-                        resume_saved(&api, settings.network, &name, &password).await
-                    {
-                        return Ok(Arc::new(Online {
-                            api,
-                            session,
-                            pins,
-                            _node: node,
-                            saved: true,
-                        }));
+                    if let Some((api, session)) = resume_saved(&api, settings.network, &name, &password).await {
+                        return Ok(Arc::new(Online { api, session, pins, saved: true }));
                     }
                 }
-                let (api, session, record) = api
+                let (api, session, mut record) = api
                     .authenticate(name, password.clone(), register, totp)
                     .await
                     .map_err(|e| {
@@ -1883,10 +2237,10 @@ impl App {
                             AuthFailure::Other(e.to_string())
                         }
                     })?;
-                let saved = if settings.remember {
-                    let (origin, user) = (api.origin().to_owned(), session.username.clone());
+                let saved = if settings.remember && record.enable_device_restore(&session).is_ok() {
+                    let origin = api.origin().to_owned();
                     tokio::task::spawn_blocking(move || {
-                        store::store_session(settings.network, &origin, &user, &record).is_some()
+                        store::store_device_session(settings.network, &origin, &record).is_some()
                     })
                     .await
                     .unwrap_or(false)
@@ -1897,7 +2251,6 @@ impl App {
                     api,
                     session,
                     pins,
-                    _node: node,
                     saved,
                 }))
             },
@@ -1922,6 +2275,9 @@ impl App {
         };
         self.needs_totp = false;
         self.settings.endpoint = online.api.origin().to_owned();
+        if let Some(store) = &self.store {
+            store.allow_restoration(self.settings.network, online.api.origin(), online.saved);
+        }
         self.save();
         self.panel = Panel::Chat;
         if self.settings.remember && !online.saved {
@@ -1944,6 +2300,9 @@ impl App {
 
     fn start_control(&mut self, api: Api) -> Task<Ui> {
         let gen = self.generation;
+        self.recovery_task.take();
+        self.watchdog_pending = false;
+        self.watchdog_due = Instant::now() + Duration::from_secs(30);
         self.socket_generation = self.socket_generation.wrapping_add(1);
         let socket = self.socket_generation;
         let (commands, rx) = mpsc::unbounded_channel();
@@ -1956,6 +2315,12 @@ impl App {
     }
 
     fn reset(&mut self) {
+        self.connection_task.take();
+        self.recovery_task.take();
+        self.watchdog_pending = false;
+        self.watchdog_failures = 0;
+        self.picker = None;
+        self.target = None;
         self.generation = self.generation.wrapping_add(1);
         self.ctl = None;
         self.alternate_pending = false;
@@ -2857,6 +3222,7 @@ impl App {
             | Update::Event(Event::SessionsChanged(_) | Event::SessionRevoked(_)) => {
                 let previous = self.online.clone();
                 let network = self.settings.network;
+                self.disallow_restoration();
                 self.reset();
                 self.status = self.language.get("Session expired. Log in again.").into();
                 if let Some(online) = previous {
@@ -2918,7 +3284,10 @@ impl App {
             Update::Event(Event::MessageMuted(_)) => return self.mute_time(),
             Update::Event(Event::AccountDeleted(event)) => {
                 if self.mine() == Some(event.user_id) {
+                    let previous = self.online.clone();
+                    let network = self.settings.network;
                     let self_deleted = self.account_deleting;
+                    self.disallow_restoration();
                     self.reset();
                     self.status = self
                         .language
@@ -2928,7 +3297,9 @@ impl App {
                             "Account deleted by an administrator"
                         })
                         .into();
-                    return Task::none();
+                    return previous.map_or_else(Task::none, |online| {
+                        Task::perform(forget_saved(network, online), |_| Ui::Noop)
+                    });
                 }
                 let active_gone = self
                     .room()
@@ -3446,11 +3817,11 @@ impl App {
     }
 
     fn alternate_route(&mut self) -> Task<Ui> {
-        let Some(online) = &self.online else {
+        let Some(prepared) = self.prepared.clone() else {
             return Task::none();
         };
         if self.settings.network != Network::Ygg
-            || !self.settings.proxy.contains(',')
+            || self.online.is_none()
             || self.alternate_pending
             || self
                 .last_alternate
@@ -3464,33 +3835,70 @@ impl App {
             self.swap_guard = Some(Instant::now());
         }
         let (gen, socket) = (self.generation, self.socket_generation);
-        let settings = self.settings.clone();
-        let online = online.clone();
+        let proxy = self.settings.proxy.clone();
         Task::perform(
             async move {
-                let ca = if settings.ca.as_os_str().is_empty() {
-                    Vec::new()
-                } else {
-                    tokio::fs::read(&settings.ca).await.ok()?
-                };
                 let transport = crate::ygg::alternate(
-                    online.api.origin(),
-                    &settings.proxy,
-                    &ca,
-                    Some(&online.api),
+                    prepared.api.origin(),
+                    &proxy,
+                    &prepared.ca,
+                    &prepared.api,
                 )
                 .await?;
-                let api = online.api.move_session_to(transport).ok()?;
-                Some(Arc::new(Online {
-                    api,
-                    session: online.session.clone(),
-                    pins: online.pins.clone(),
-                    _node: None,
-                    saved: online.saved,
-                }))
+                Some(Prepared { api: transport.anonymous(), ..prepared })
             },
             move |candidate| Ui::Alternate(gen, socket, candidate),
         )
+    }
+
+    fn use_transport(&mut self, prepared: Prepared) -> Task<Ui> {
+        if let Some(online) = &self.online {
+            let Ok(api) = online.api.move_session_to(prepared.api.anonymous()) else {
+                return Task::none();
+            };
+            self.prepared = Some(prepared);
+            self.online = Some(Arc::new(Online {
+                api: api.clone(),
+                session: online.session.clone(),
+                pins: online.pins.clone(),
+                saved: online.saved,
+            }));
+            return self.start_control(api);
+        }
+        self.prepared = Some(prepared);
+        Task::none()
+    }
+
+    fn watch_node(&mut self) -> Task<Ui> {
+        if self.switch_blocked() {
+            self.recovery_task.take();
+            self.watchdog_failures = 0;
+            return Task::none();
+        }
+        let Some(prepared) = &self.prepared else { return Task::none() };
+        if prepared.node.is_none() || self.watchdog_pending || self.recovery_task.is_some()
+            || !matches!(self.startup, Startup::Ready) || self.busy
+            || self.watchdog_due > Instant::now()
+        {
+            return Task::none();
+        }
+        self.watchdog_due = Instant::now() + Duration::from_secs(30);
+        self.watchdog_pending = true;
+        let api = prepared.api.anonymous();
+        let (gen, socket) = (self.generation, self.socket_generation);
+        Task::perform(async move { ygg::probe(&api).await.is_ok() },
+            move |ok| Ui::Watchdog(gen, socket, ok))
+    }
+
+    fn recover_node(&mut self) -> Task<Ui> {
+        let Some(prepared) = self.prepared.clone() else { return Task::none() };
+        let (gen, socket) = (self.generation, self.socket_generation);
+        let (task, handle) = Task::perform(async move {
+            let (api, node) = ygg::embedded(prepared.api.origin(), &prepared.ca, |_, _| {}).await.ok()?;
+            Some(Prepared { api: api.anonymous(), node, ca: prepared.ca })
+        }, move |candidate| Ui::Recovered(gen, socket, candidate)).abortable();
+        self.recovery_task = Some(handle.abort_on_drop());
+        task
     }
 
     fn notify(&mut self, message: &Message, _open: bool) {
@@ -4042,7 +4450,7 @@ impl App {
             .lock()
             .map(|mut queue| queue.drain(..).collect())
             .unwrap_or_default();
-        let mut task = Task::none();
+        let mut task = self.watch_node();
         for id in clicks {
             let label = self
                 .conversations
@@ -4153,6 +4561,40 @@ impl App {
         }
         self.account_deleting = true;
         self.action(Action::DeleteAccount)
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    #[test]
+    fn canceled_preparation_cannot_commit_a_stale_route() {
+        let (mut app, _) = App::with_store(None);
+        assert!(matches!(app.startup, Startup::Choose));
+        let _task = app.update(Ui::Network(Network::Ygg));
+        let generation = app.generation;
+        let target = app.target.clone().unwrap();
+        assert!(matches!(app.startup, Startup::Preparing(..)));
+        let _ = app.update(Ui::CancelConnection);
+        let api = Api::new(&target.endpoint, Network::Ygg, "", &[]).unwrap();
+        let prepared = Prepared { api, ca: Arc::default(), node: None };
+        let _ = app.update(Ui::Prepared(generation, target, Ok(prepared)));
+        assert!(matches!(app.startup, Startup::Choose));
+        assert!(app.settings.last_good(Network::Ygg).is_none());
+        assert!(app.prepared.is_none());
+    }
+
+    #[test]
+    fn applying_a_route_is_blocked_by_incoming_outgoing_and_active_calls() {
+        let (mut app, _) = App::with_store(None);
+        app.picker = Some(Settings::default());
+        for phase in [CallPhase::Incoming, CallPhase::Outgoing, CallPhase::Active] {
+            app.call = Some(Call::new(7, "Test".into(), phase, None, true));
+            let _ = app.update(Ui::Connect);
+            assert!(app.call.is_some());
+            assert!(matches!(app.startup, Startup::Choose));
+        }
     }
 }
 

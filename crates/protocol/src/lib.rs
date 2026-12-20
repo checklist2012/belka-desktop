@@ -18,13 +18,13 @@ pub enum Network {
     Ygg,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Instance {
     pub name: String,
     pub url: String,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Instances {
     pub clearnet: Vec<Instance>,

@@ -4,12 +4,14 @@
     Id="*"
     Name="Belka Desktop"
     Language="1033"
-    Version="0.3.0"
+    Version="$(var.BelkaVersion)"
     Manufacturer="Belka"
     UpgradeCode="6E5B8E6F-2D0C-4B4E-9D6A-2A7D5B4C9F11">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" />
     <MajorUpgrade DowngradeErrorMessage="A newer version of Belka Desktop is already installed." />
     <MediaTemplate EmbedCab="yes" />
+    <Icon Id="BelkaIcon" SourceFile="packaging/windows/belka.ico" />
+    <Property Id="ARPPRODUCTICON" Value="BelkaIcon" />
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="LocalAppDataFolder">
         <Directory Id="INSTALLFOLDER" Name="Belka Desktop">
@@ -17,8 +19,13 @@
             <File
               Id="BelkaDesktopExe"
               Name="belka-desktop.exe"
-              Source="target/x86_64-pc-windows-msvc/release/belka-desktop.exe"
-              KeyPath="yes" />
+              Source="stage/belka-desktop.exe" />
+            <File Id="YggstackExe" Name="yggstack.exe" Source="stage/yggstack.exe" />
+            <File Id="YggstackLicense" Name="yggstack.LICENSE" Source="stage/yggstack.LICENSE" />
+            <File Id="ThirdPartyNotices" Name="THIRD_PARTY_NOTICES" Source="stage/THIRD_PARTY_NOTICES" />
+            <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+            <RegistryValue Root="HKCU" Key="Software\Belka\Desktop" Name="Installed"
+              Type="integer" Value="1" KeyPath="yes" />
           </Component>
         </Directory>
       </Directory>

@@ -1,6 +1,6 @@
 Belka Desktop is licensed under the MIT license.
 
-The Linux AppImage contains yggstack as a separate executable.
+The desktop distributions contain yggstack as a separate executable.
 yggstack is licensed under the GNU LGPL version 3 with the exception
 described in yggstack.LICENSE.
 

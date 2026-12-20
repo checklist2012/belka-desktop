@@ -29,15 +29,34 @@ pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 #[derive(Serialize, Deserialize)]
 pub struct SavedSession {
     origin: String,
+    #[serde(default)]
+    network: Option<Network>,
     username: String,
     user_id: i64,
     token: String,
     identity: WrappedIdentity,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    device_key: Vec<u8>,
+}
+
+impl SavedSession {
+    pub fn enable_device_restore(&mut self, session: &Session) -> Result<(), Error> {
+        if self.user_id != session.id
+            || self.username != session.username
+            || self.identity.crypto_public_key != session.public_key
+        {
+            return Err(Error::Unauthorized);
+        }
+        self.device_key.zeroize();
+        self.device_key = session.export_device_key()?.to_vec();
+        Ok(())
+    }
 }
 
 impl Drop for SavedSession {
     fn drop(&mut self) {
         self.token.zeroize();
+        self.device_key.zeroize();
     }
 }
 
@@ -125,6 +144,7 @@ impl Jar {
 #[derive(Clone)]
 pub struct Api {
     origin: Url,
+    network: Network,
     client: Client,
     proxy: Option<(String, u16)>,
     tls: Arc<rustls::ClientConfig>,
@@ -134,7 +154,7 @@ pub struct Api {
 }
 
 impl Api {
-    pub fn new(origin: &str, network: Network, proxy: &str, ca_pem: &[u8]) -> Result<Self, Error> {
+    pub fn parse_origin(origin: &str, network: Network) -> Result<Url, Error> {
         let origin = Url::parse(origin.trim()).map_err(|_| Error::Endpoint)?;
         let loopback = matches!(origin.host(), Some(url_host) if match url_host {
             url::Host::Ipv4(ip) => ip.is_loopback(),
@@ -152,9 +172,14 @@ impl Api {
         {
             return Err(Error::Endpoint);
         }
+        Ok(origin)
+    }
+
+    pub fn new(origin: &str, network: Network, proxy: &str, ca_pem: &[u8]) -> Result<Self, Error> {
+        let origin = Self::parse_origin(origin, network)?;
         let timeout = Duration::from_secs(if network == Network::Ygg { 30 } else { 10 });
         let mut builder = Client::builder()
-            .https_only(!loopback)
+            .https_only(origin.scheme() == "https")
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(timeout)
@@ -205,6 +230,7 @@ impl Api {
         .with_no_client_auth();
         Ok(Self {
             origin,
+            network,
             client: builder.build()?,
             proxy,
             tls: Arc::new(tls),
@@ -218,12 +244,16 @@ impl Api {
         self.origin.as_str()
     }
 
+    pub fn network(&self) -> Network {
+        self.network
+    }
+
     pub fn same_proxy_as(&self, other: &Self) -> bool {
         self.proxy == other.proxy
     }
 
     pub fn move_session_to(&self, mut transport: Self) -> Result<Self, Error> {
-        if self.origin != transport.origin {
+        if self.network != transport.network || self.origin != transport.origin {
             return Err(Error::Endpoint);
         }
         transport.token = self.token.clone();
@@ -251,6 +281,7 @@ impl Api {
 
     pub fn matches_session(&self, saved: &SavedSession) -> bool {
         self.origin.as_str() == saved.origin
+            && saved.network.is_none_or(|network| network == self.network)
             && self
                 .token
                 .as_ref()
@@ -258,29 +289,52 @@ impl Api {
     }
 
     pub async fn resume(
-        mut self,
+        self,
         saved: &SavedSession,
         username: &str,
         password: Zeroizing<String>,
     ) -> Result<(Self, Arc<Session>), Error> {
-        if self.origin.as_str() != saved.origin || username != saved.username {
+        if username != saved.username {
             return Err(Error::Unauthorized);
         }
-        self = self.with_token(Zeroizing::new(saved.token.clone()));
-        let current: Profile = self.get("/me").await?;
-        if current.id != saved.user_id
-            || current.username != saved.username
-            || current.crypto_public_key.as_deref() != Some(&saved.identity.crypto_public_key)
-        {
-            return Err(Error::Unauthorized);
-        }
+        let (api, current) = self.validate_saved(saved).await?;
         let identity = saved.identity.clone();
         let session = tokio::task::spawn_blocking(move || {
             Session::unlock(current.id, current.username, identity, &password)
         })
         .await
         .map_err(|_| Error::Worker)??;
-        Ok((self, Arc::new(session)))
+        Ok((api, Arc::new(session)))
+    }
+
+    pub async fn resume_device(self, saved: &SavedSession) -> Result<(Self, Arc<Session>), Error> {
+        let (api, current) = self.validate_saved(saved).await?;
+        let session = Session::from_device_key(
+            current.id,
+            current.username,
+            saved.identity.crypto_public_key.clone(),
+            &saved.device_key,
+        )?;
+        Ok((api, Arc::new(session)))
+    }
+
+    async fn validate_saved(self, saved: &SavedSession) -> Result<(Self, Profile), Error> {
+        if self.origin.as_str() != saved.origin || saved.network.is_some_and(|network| network != self.network) {
+            return Err(Error::Unauthorized);
+        }
+        let api = self.with_token(Zeroizing::new(saved.token.clone()));
+        let current: Profile = api.get("/me").await?;
+        if current.id != saved.user_id
+            || current.username != saved.username
+            || current.crypto_public_key.as_deref() != Some(&saved.identity.crypto_public_key)
+        {
+            return Err(Error::Unauthorized);
+        }
+        Ok((api, current))
+    }
+
+    pub fn anonymous(&self) -> Self {
+        Self { token: None, jar: Arc::new(Jar::default()), ..self.clone() }
     }
 
     fn endpoint(&self, path: &str) -> Url {
@@ -437,10 +491,12 @@ impl Api {
         } = account;
         let saved = SavedSession {
             origin: self.origin.as_str().to_owned(),
+            network: Some(self.network),
             username: username.clone(),
             user_id: id,
             token,
             identity: identity.clone(),
+            device_key: Vec::new(),
         };
         let session =
             tokio::task::spawn_blocking(move || Session::unlock(id, username, identity, &password))
@@ -723,24 +779,52 @@ pub async fn control(
     }
 }
 
+pub const INSTANCE_SOURCES: [&str; 4] = ["current", "belka-android", "belka-clearnet", "belka-yggdrasil"];
+
+pub async fn discover_sources(api: &Api) -> Vec<(&'static str, belka_protocol::Instances)> {
+    use futures_util::stream::FuturesUnordered;
+
+    let current = api.anonymous();
+    let public = Api::new("https://raw.githubusercontent.com", Network::Clear, "", &[]).ok();
+    let mut tasks: FuturesUnordered<_> = INSTANCE_SOURCES.into_iter().map(|source| {
+        let current = &current;
+        let public = public.as_ref();
+        async move {
+            let (api, path) = if source == "current" {
+                (Some(current), "/instances.json".to_owned())
+            } else {
+                (public, format!("/checklist2012/{source}/main/instances.json"))
+            };
+            (source, match api {
+                Some(api) => fetch_instance_list(api, &path).await,
+                None => None,
+            })
+        }
+    }).collect();
+    let deadline = time::Instant::now() + Duration::from_secs(4);
+    let mut results = Vec::new();
+    while let Ok(Some((source, list))) = time::timeout_at(deadline, tasks.next()).await {
+        if let Some(list) = list {
+            results.push((source, list));
+        }
+    }
+    results
+}
+
+async fn fetch_instance_list(api: &Api, path: &str) -> Option<belka_protocol::Instances> {
+    let mut response = check(api.request(Method::GET, path).send().await.ok()?).ok()?;
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if body.len() + chunk.len() > 256 * 1024 {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).ok()
+}
+
 pub async fn discover(api: &Api) -> Vec<belka_protocol::Instances> {
-    let fetch = |repo: &'static str| async move {
-        api.get_absolute::<belka_protocol::Instances>(&format!(
-            "https://raw.githubusercontent.com/checklist2012/{repo}/main/instances.json"
-        ))
-        .await
-        .ok()
-    };
-    let (android, ygg, clear, current) = tokio::join!(
-        fetch("belka-android"),
-        fetch("belka-yggdrasil"),
-        fetch("belka-clearnet"),
-        api.get::<belka_protocol::Instances>("/instances.json")
-    );
-    [android, ygg, clear, current.ok()]
-        .into_iter()
-        .flatten()
-        .collect()
+    discover_sources(api).await.into_iter().map(|(_, list)| list).collect()
 }
 
 pub async fn post_empty(api: &Api, path: &str) -> Result<(), Error> {
@@ -846,6 +930,23 @@ pub async fn upload_file(path: std::path::PathBuf) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn authenticated_routes_are_bound_to_origin_and_network() {
+        let current = Api::new("https://example.com", Network::Ygg, "127.0.0.1:1080", &[])
+            .unwrap().with_token(Zeroizing::new("fixture-token".into()));
+        for (origin, network) in [
+            ("https://example.net", Network::Ygg),
+            ("https://example.com", Network::Clear),
+        ] {
+            let other = Api::new(origin, network, "", &[]).unwrap();
+            assert!(matches!(current.move_session_to(other), Err(Error::Endpoint)));
+        }
+        let route = Api::new("https://example.com/", Network::Ygg, "127.0.0.1:1081", &[]).unwrap();
+        let moved = current.move_session_to(route).unwrap();
+        assert_eq!(moved.token.as_ref().unwrap().as_str(), "fixture-token");
+        assert!(moved.anonymous().jar.header().is_none());
+    }
 
     #[test]
     fn http_statuses_map_to_typed_errors() {

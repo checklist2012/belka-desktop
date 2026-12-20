@@ -160,6 +160,11 @@ pub fn fingerprint(public: &str) -> Result<String, Error> {
 }
 
 impl Session {
+    pub fn export_device_key(&self) -> Result<Zeroizing<Vec<u8>>, Error> {
+        let der = self.secret.to_pkcs8_der().map_err(|_| Error::Key)?;
+        Ok(Zeroizing::new(der.as_bytes().to_vec()))
+    }
+
     pub fn unlock(
         id: i64,
         username: String,
@@ -177,7 +182,16 @@ impl Session {
             &decode(&identity.private_key_wrapped)?,
             &[json!("identity"), json!(username), json!(public)],
         )?);
-        let secret = SecretKey::from_pkcs8_der(&der).map_err(|_| Error::Key)?;
+        Self::from_device_key(id, username, public, &der)
+    }
+
+    pub fn from_device_key(
+        id: i64,
+        username: String,
+        public: String,
+        der: &[u8],
+    ) -> Result<Self, Error> {
+        let secret = SecretKey::from_pkcs8_der(der).map_err(|_| Error::Key)?;
         if B64.encode(secret.public_key().to_encoded_point(false)) != public {
             return Err(Error::Key);
         }

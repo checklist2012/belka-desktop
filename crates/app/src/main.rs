@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod connection;
 mod state;
 mod store;
 mod text;
@@ -9,6 +10,13 @@ mod ygg;
 use iced::{application, Size};
 
 fn main() -> iced::Result {
+    if std::env::var_os("BELKA_CHECK_YGGSTACK").is_some() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("could not initialize the yggstack packaging check");
+        std::process::exit(if runtime.block_on(ygg::check_binary()) { 0 } else { 1 });
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -19,7 +27,11 @@ fn main() -> iced::Result {
         .style(view::application_style)
         .subscription(state::App::subscription)
         .theme(|_| iced::Theme::Dark)
-        .window_size(Size::new(1200.0, 780.0));
+        .window(iced::window::Settings {
+            size: Size::new(1200.0, 780.0),
+            icon: iced::window::icon::from_file_data(include_bytes!("../../../assets/logo.png"), None).ok(),
+            ..Default::default()
+        });
     let font_dir = std::env::var_os("BELKA_FONT_DIR").map(std::path::PathBuf::from);
     let app = [
         "NotoSansCJK-Regular.ttc",

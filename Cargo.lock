@@ -447,7 +447,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "belka-api"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "belka-crypto",
  "belka-protocol",
@@ -471,7 +471,7 @@ dependencies = [
 
 [[package]]
 name = "belka-crypto"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -489,13 +489,14 @@ dependencies = [
 
 [[package]]
 name = "belka-desktop"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "belka-api",
  "belka-crypto",
  "belka-media",
  "belka-protocol",
  "belka-webrtc",
+ "cc",
  "chrono",
  "directories",
  "futures-util",
@@ -505,6 +506,7 @@ dependencies = [
  "open",
  "rfd",
  "rusqlite",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -517,7 +519,7 @@ dependencies = [
 
 [[package]]
 name = "belka-media"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "belka-api",
  "belka-crypto",
@@ -539,7 +541,7 @@ dependencies = [
 
 [[package]]
 name = "belka-protocol"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -547,7 +549,7 @@ dependencies = [
 
 [[package]]
 name = "belka-webrtc"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "belka-protocol",
  "opus",
@@ -3227,7 +3229,6 @@ checksum = "eebcc3aff044e5944a8fbaf69eb277d11986064cba30c468730e8b9909fb551c"
 dependencies = [
  "byteorder",
  "dbus-secret-service",
- "linux-keyutils",
  "log",
  "openssl",
  "secret-service",
@@ -3404,16 +3405,6 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
-]
-
-[[package]]
-name = "linux-keyutils"
-version = "0.2.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c4d249d0a1e4ca042bc7e1689de82ce7b9756cbea5e75a079e5b3093932816d7"
-dependencies = [
- "bitflags 2.13.2",
- "libc",
 ]
 
 [[package]]

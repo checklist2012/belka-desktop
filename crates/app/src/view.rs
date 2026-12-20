@@ -10,8 +10,9 @@ use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Length, Shadow, Theme,
 };
 
-use crate::state::{
-    Action, App, Call, CallPhase, ChatMessage, Dialog, Field, Panel, TotpAction, Ui,
+use crate::{
+    connection::network_name,
+    state::{Action, App, Call, CallPhase, ChatMessage, Dialog, Field, Panel, Startup, TotpAction, Ui},
 };
 use belka_media::video::Source;
 use belka_protocol::Network;
@@ -543,10 +544,10 @@ fn badge_pills<'a>(app: &'a App, badge: Option<&str>, is_admin: bool, compact: b
 }
 
 pub fn view(app: &App) -> Element<'_, Ui> {
-    let page = if app.panel == Panel::Instances && app.online.is_none() {
-        instances(app)
+    let page = if let Some(picker) = &app.picker {
+        instances(app, picker)
     } else if app.online.is_none() {
-        login(app)
+        if matches!(app.startup, Startup::Ready) { login(app) } else { startup(app) }
     } else {
         desktop(app)
     };
@@ -577,6 +578,69 @@ pub fn view(app: &App) -> Element<'_, Ui> {
         ]
         .into()
     }
+}
+
+fn network_badge(app: &App, network: Network) -> Element<'_, Ui> {
+    let c = Colors::from(app);
+    container(text(app.language.get(network_name(network))).size(12).color(c.accent))
+        .padding([3, 8])
+        .style(plain_container(c, c.raised))
+        .into()
+}
+
+fn startup(app: &App) -> Element<'_, Ui> {
+    let c = Colors::from(app);
+    let t = app.language;
+    let mut body = column![row![
+        icon(svg_bytes!("icon-belka"), 55, c.text),
+        text("Belka").size(30)
+    ].spacing(14).align_y(Alignment::Center)].spacing(14);
+    if let Some(target) = &app.target {
+        body = body.push(network_badge(app, target.network))
+            .push(text(&target.endpoint).size(12).color(c.muted));
+    }
+    match app.startup {
+        Startup::Choose => {
+            body = body.push(text(t.get("Choose a network")).size(24))
+                .push(label(app, "Clearnet uses the regular internet. Yggdrasil uses an overlay network."))
+                .push(label(app, "Accounts and chats are separate on each instance."))
+                .push(row![
+                    action(app, "Clearnet", Ui::Network(Network::Clear), ButtonKind::Primary),
+                    action(app, "Yggdrasil", Ui::Network(Network::Ygg), ButtonKind::Plain),
+                    action(app, "Instances", Ui::Panel(Panel::Instances), ButtonKind::Plain),
+                ].spacing(8).wrap());
+        }
+        Startup::Preparing(message, attempt, start) => {
+            body = body.push(text(t.get(message)).size(20))
+                .push(text(format!("{}: {}", t.get("Elapsed time"), start.elapsed().as_secs())).size(13));
+            if attempt != 0 {
+                body = body.push(text(format!("{}: {attempt}/9", t.get("Peer group"))).size(13));
+            }
+            body = body.push(action(app, "Cancel", Ui::CancelConnection, ButtonKind::Plain));
+        }
+        Startup::Restoring => {
+            body = body.push(network_badge(app, app.settings.network))
+                .push(text(&app.settings.endpoint).size(12).color(c.muted))
+                .push(text(t.get("Restoring saved session…")).size(20))
+                .push(action(app, "Cancel", Ui::CancelConnection, ButtonKind::Plain));
+        }
+        Startup::Failed(error) => {
+            body = body.push(text(t.get("Connection failed")).size(24))
+                .push(label(app, error))
+                .push(row![
+                    action(app, "Retry", Ui::RetryConnection, ButtonKind::Primary),
+                    action(app, "Instances", Ui::Panel(Panel::Instances), ButtonKind::Plain),
+                    action(app, "Choose a network", Ui::CancelConnection, ButtonKind::Plain),
+                ].spacing(8).wrap())
+                .push(action(app, "Yggdrasil log", Ui::ConnectionLogs, ButtonKind::Plain));
+        }
+        Startup::Ready => {}
+    }
+    container(container(body).width(460).padding(30).style(surface(c, c.surface, true)))
+        .padding(12)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .into()
 }
 
 fn login(app: &App) -> Element<'_, Ui> {
@@ -625,6 +689,7 @@ fn login(app: &App) -> Element<'_, Ui> {
         .padding(10)
         .width(Length::Fill)
         .style(button_style(c, ButtonKind::Plain));
+    let instance = app.instance_name(app.settings.network, &app.settings.endpoint);
     let box_ = fields
         .push(row![login, register].spacing(10))
         .push(check(
@@ -634,6 +699,10 @@ fn login(app: &App) -> Element<'_, Ui> {
             Ui::Remember,
         ))
         .push(label(app, "Only a nickname and password are needed."))
+        .push(row![
+            network_badge(app, app.settings.network),
+            text(instance.map(|name| instance_label(app, name)).unwrap_or(&app.settings.endpoint)).size(13),
+        ].spacing(8).align_y(Alignment::Center).wrap())
         .push(
             row![
                 action(
@@ -661,7 +730,15 @@ fn login(app: &App) -> Element<'_, Ui> {
     .into()
 }
 
-fn instances(app: &App) -> Element<'_, Ui> {
+fn instance_label<'a>(app: &App, name: &'a str) -> &'a str {
+    match name {
+        "Clearnet instance" => app.language.get("Clearnet instance"),
+        "Yggdrasil instance" => app.language.get("Yggdrasil instance"),
+        _ => name,
+    }
+}
+
+fn instances<'a>(app: &'a App, target: &'a crate::store::Settings) -> Element<'a, Ui> {
     let c = Colors::from(app);
     let t = app.language;
     let mut picker = column![
@@ -671,40 +748,56 @@ fn instances(app: &App) -> Element<'_, Ui> {
                 app,
                 t.get("Clearnet").to_owned(),
                 Ui::Network(Network::Clear),
-                app.settings.network == Network::Clear
+                target.network == Network::Clear
             ),
             chip(
                 app,
                 t.get("Yggdrasil").to_owned(),
                 Ui::Network(Network::Ygg),
-                app.settings.network == Network::Ygg
+                target.network == Network::Ygg
             ),
-            action(app, "Refresh", Ui::Discover, ButtonKind::Plain),
+            button(text(t.get(if app.discovering { "Discovering instances…" } else { "Refresh" })))
+                .on_press_maybe((!app.discovering).then_some(Ui::Discover))
+                .padding([7, 11])
+                .style(button_style(c, ButtonKind::Plain)),
         ]
         .spacing(8),
     ]
     .spacing(12);
-    for (network, instance) in &app.instances {
-        if *network == app.settings.network {
-            picker = picker.push(chip(
-                app,
-                instance.url.clone(),
-                Ui::Instance(*network, instance.url.clone()),
-                app.settings.endpoint.trim_end_matches('/') == instance.url.trim_end_matches('/'),
-            ));
+    for network in [Network::Clear, Network::Ygg] {
+        picker = picker.push(network_badge(app, network));
+        for (_, instance) in app.instances.iter().filter(|(net, _)| *net == network) {
+            let selected = target.network == network
+                && target.endpoint.trim_end_matches('/') == instance.url.trim_end_matches('/');
+            picker = picker.push(button(column![
+                text(instance_label(app, &instance.name)).size(15),
+                text(&instance.url).size(11).wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+            ].spacing(3))
+                .width(Length::Fill)
+                .padding(8)
+                .style(button_style(c, if selected { ButtonKind::Selected } else { ButtonKind::Plain }))
+                .on_press(Ui::Instance(network, instance.url.clone())));
         }
     }
+    picker = picker.push(label(app, "Custom instance"));
     picker = picker.push(input(
         app,
         "Custom HTTPS address",
-        &app.settings.endpoint,
+        &target.endpoint,
         Field::Endpoint,
     ));
-    if app.settings.network == Network::Ygg {
+    picker = picker
+        .push(input(app, "Name", &app.custom_name, Field::Name).on_input(Ui::CustomName))
+        .push(row![
+            action(app, "Save custom instance", Ui::SaveCustom, ButtonKind::Plain),
+            action(app, "Remove custom instance", Ui::RemoveCustom, ButtonKind::Plain),
+        ].spacing(8).wrap())
+        .push(label(app, "Advanced connection settings"));
+    if target.network == Network::Ygg {
         picker = picker.push(input(
             app,
             "SOCKS5 addresses, comma-separated (optional)",
-            &app.settings.proxy,
+            &target.proxy,
             Field::Proxy,
         ));
     }
@@ -720,22 +813,25 @@ fn instances(app: &App) -> Element<'_, Ui> {
         ]
         .spacing(8),
     );
-    if !app.settings.ca.as_os_str().is_empty() {
+    if !target.ca.as_os_str().is_empty() {
         picker = picker.push(
-            text(app.settings.ca.to_string_lossy())
+            text(target.ca.to_string_lossy())
                 .size(12)
                 .color(c.muted),
         );
     }
-    picker = picker.push(action(
-        app,
-        "Back",
-        Ui::Panel(Panel::Chat),
-        ButtonKind::Primary,
-    ));
+    let controls = row![
+        button(text(t.get(if app.picker_route_pending { "Loading connection settings…" } else { "Connect" })))
+            .on_press_maybe((!app.picker_route_pending).then_some(Ui::Connect))
+            .padding([7, 11])
+            .style(button_style(c, ButtonKind::Primary)),
+        action(app, "Back", Ui::Close, ButtonKind::Plain),
+        action(app, "Yggdrasil log", Ui::ConnectionLogs, ButtonKind::Plain),
+    ].spacing(8).wrap();
     container(
-        container(scrollable(picker))
+        container(column![scrollable(picker).height(Length::Fill), controls].spacing(12))
             .width(630)
+            .max_height(730)
             .padding(30)
             .style(surface(c, c.surface, true)),
     )
@@ -987,7 +1083,10 @@ fn rail(app: &App) -> Element<'_, Ui> {
 fn sidebar(app: &App) -> Element<'_, Ui> {
     let c = Colors::from(app);
     let t = app.language;
-    let mut items = column![text("Belka").size(22)].spacing(12);
+    let mut items = column![
+        row![text("Belka").size(22), network_badge(app, app.settings.network)]
+            .spacing(8).align_y(Alignment::Center).wrap()
+    ].spacing(12);
     if let Some(server) = app
         .lists
         .servers
@@ -2549,6 +2648,16 @@ fn settings(app: &App) -> Element<'_, Ui> {
             action(app, "Close", Ui::Panel(Panel::Chat), ButtonKind::Plain)
         ]
         .align_y(Alignment::Center),
+        label(app, "Connection"),
+        row![network_badge(app, app.settings.network),
+            text(t.get(if app.connected { "Connected" } else { "Reconnecting…" })).size(13)
+        ].spacing(8).align_y(Alignment::Center),
+        text(&app.settings.endpoint).size(12).color(c.muted)
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+        row![
+            action(app, "Switch instance", Ui::Panel(Panel::Instances), ButtonKind::Plain),
+            action(app, "Yggdrasil log", Ui::ConnectionLogs, ButtonKind::Plain),
+        ].spacing(8).wrap(),
         label(app, "Account"),
     ]
     .spacing(14)
@@ -3333,6 +3442,14 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
             .spacing(11)
             .into()
         }
+        Dialog::SwitchInstance => column![
+            text(t.get("Switch instance?")).size(20),
+            text(t.get("Accounts and chats are separate on each instance.")).size(14),
+            row![
+                action(app, "Switch instance", Ui::ConfirmSwitch, ButtonKind::Primary),
+                action(app, "Cancel", Ui::Close, ButtonKind::Plain),
+            ].spacing(8),
+        ].spacing(12).into(),
         Dialog::Confirm(event) => {
             let (prompt, confirm): (&'static str, &'static str) = match event {
                 Action::InstallUpdate => ("Install the server update?", "Install GitHub update"),

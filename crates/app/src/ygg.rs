@@ -1,7 +1,18 @@
-use std::{process::Stdio, time::Duration};
+use std::{
+    ffi::OsString,
+    io::Write,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
+};
 
-use belka_api::Api;
+use belka_api::{Api, Error};
 use belka_protocol::Network;
+use futures_util::{stream::FuturesUnordered, StreamExt};
 use serde_json::{json, Value};
 use tokio::{
     io::AsyncWriteExt,
@@ -11,109 +22,204 @@ use tokio::{
 use zeroize::Zeroizing;
 
 const PEERS: &str = include_str!("../../../assets/ygg-peers.json");
+const UNREACHABLE: &str = "The instance did not respond";
+const TLS: &str = "TLS verification failed. Check this instance’s certificate.";
+const PROBE: Duration = Duration::from_secs(4);
+const MAX_LOG: u64 = 256 * 1024;
+static LOG: Mutex<()> = Mutex::new(());
+static NEXT_PEER_GROUP: AtomicUsize = AtomicUsize::new(0);
+
+pub struct Node {
+    proxy: String,
+    _child: Mutex<Child>,
+}
+
+pub fn log_path() -> Option<PathBuf> {
+    Some(crate::store::directory()?.join("yggstack.log"))
+}
+
+fn log(event: &str) {
+    let (Ok(_guard), Some(path)) = (LOG.lock(), log_path()) else {
+        return;
+    };
+    if std::fs::metadata(&path).is_ok_and(|entry| entry.len() >= MAX_LOG) {
+        let previous = path.with_extension("log.1");
+        let _ = std::fs::remove_file(&previous);
+        if std::fs::rename(&path, previous).is_err() {
+            return;
+        }
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "{} {event}", chrono::Utc::now().to_rfc3339());
+    }
+}
+
+pub fn setup_error(error: Error) -> &'static str {
+    match error {
+        Error::Endpoint => "Enter an HTTPS instance URL without a path, query, or credentials",
+        Error::Certificate => {
+            "The certificate file must contain at least one valid PEM trust anchor"
+        }
+        Error::Proxy => "Enter a SOCKS5 host and port",
+        _ => UNREACHABLE,
+    }
+}
+
+pub async fn probe(api: &Api) -> Result<(), &'static str> {
+    match time::timeout(PROBE, api.get::<Value>("/stats")).await {
+        Ok(Ok(value)) if value.get("users").is_some_and(Value::is_number) => Ok(()),
+        Ok(Ok(_)) => Err("The server did not return Belka statistics"),
+        Ok(Err(Error::Request(error))) => {
+            let mut source = std::error::Error::source(&error);
+            while let Some(cause) = source {
+                if matches!(
+                    cause.downcast_ref::<rustls::Error>(),
+                    Some(rustls::Error::InvalidCertificate(_))
+                ) || cause.downcast_ref::<std::io::Error>().is_some_and(|io| {
+                    matches!(
+                        io.get_ref()
+                            .and_then(|inner| inner.downcast_ref::<rustls::Error>()),
+                        Some(rustls::Error::InvalidCertificate(_))
+                    )
+                }) {
+                    return Err(TLS);
+                }
+                source = cause.source();
+            }
+            Err(UNREACHABLE)
+        }
+        _ => Err(UNREACHABLE),
+    }
+}
 
 pub async fn connect(
     endpoint: &str,
     proxy: &str,
     ca: &[u8],
-) -> Result<(Api, Option<Child>), String> {
-    let candidates: Vec<_> = proxies(proxy).collect();
-    if let Some(first) = candidates.first() {
-        let configured = Api::new(endpoint, Network::Ygg, first, ca).map_err(|e| e.to_string())?;
-        if candidates.len() == 1 {
-            return Ok((configured, None));
+    reusable: Option<Arc<Node>>,
+    progress: impl Fn(&'static str, usize),
+) -> Result<(Api, Option<Arc<Node>>), &'static str> {
+    let direct = Api::new(endpoint, Network::Ygg, "", ca).map_err(setup_error)?;
+    progress("Checking the instance…", 0);
+    if !proxy.trim().is_empty() {
+        let mut routes = Vec::new();
+        for proxy in proxies(proxy) {
+            routes.push(Api::new(endpoint, Network::Ygg, proxy, ca).map_err(setup_error)?);
         }
-        return alternate(endpoint, proxy, ca, None)
-            .await
-            .map(|api| (api, None))
-            .ok_or_else(|| "No configured SOCKS5 route reached this instance".into());
+        return race(routes).await.map(|api| (api, None));
     }
-    // 1. An existing system node may expose a TUN route (direct TLS), or a
-    // local SOCKS5 listener. Probe both before starting a bundled process.
-    let direct = Api::new(endpoint, Network::Ygg, "", ca).map_err(|e| e.to_string())?;
-    if matches!(
-        time::timeout(Duration::from_secs(5), direct.get::<Value>("/stats")).await,
-        Ok(Ok(_))
-    ) {
-        return Ok((direct, None));
-    }
-    let system_listeners = {
-        let mut listeners = Vec::new();
-        for key in ["BELKA_SYSTEM_SOCKS", "YGGDRASIL_SOCKS"] {
-            if let Ok(value) = std::env::var(key) {
-                if !value.trim().is_empty() {
-                    listeners.push(value.trim().to_owned());
-                }
-            }
-        }
-        listeners.push("127.0.0.1:1080".to_owned());
-        listeners
-    };
-    for listener in system_listeners {
-        let Ok(api) = Api::new(endpoint, Network::Ygg, &listener, ca) else {
-            continue;
-        };
-        if matches!(
-            time::timeout(Duration::from_secs(4), api.get::<Value>("/stats")).await,
-            Ok(Ok(_))
-        ) {
-            return Ok((api, None));
+    if let Some(node) = &reusable {
+        let api = Api::new(endpoint, Network::Ygg, &node.proxy, ca).map_err(setup_error)?;
+        match probe(&api).await {
+            Ok(()) => return Ok((api, reusable)),
+            Err(error) if error == TLS => return Err(error),
+            Err(_) => {}
         }
     }
-    let end = Instant::now() + Duration::from_secs(180);
-    let mut peers: Vec<String> =
+    let routes = std::iter::once(direct)
+        .chain(
+            system_proxies()
+                .iter()
+                .filter_map(|proxy| Api::new(endpoint, Network::Ygg, proxy, ca).ok()),
+        )
+        .collect();
+    match race(routes).await {
+        Ok(api) => return Ok((api, reusable)),
+        Err(error) if error == TLS => return Err(error),
+        Err(_) => {}
+    }
+    embedded(endpoint, ca, progress).await
+}
+
+pub async fn embedded(
+    endpoint: &str,
+    ca: &[u8],
+    progress: impl Fn(&'static str, usize),
+) -> Result<(Api, Option<Arc<Node>>), &'static str> {
+    let deadline = Instant::now() + Duration::from_secs(180);
+    progress("Starting Yggdrasil…", 0);
+    let peers: Vec<String> =
         serde_json::from_str(PEERS).map_err(|_| "Could not read the bundled peer list")?;
-    let key = tokio::task::spawn_blocking(load_key)
-        .await
-        .map_err(|_| "Could not load the Yggdrasil identity".to_owned())??;
+    if peers.is_empty() {
+        return Err("Could not read the bundled peer list");
+    }
     let mut config = new_config().await?;
-    if let Some(key) = &key {
+    if let Some(key) = config["PrivateKey"].as_str() {
+        let generated = Zeroizing::new(key.to_owned());
+        let failure = "Could not access the Yggdrasil identity in the system keychain";
+        let key = time::timeout(
+            Duration::from_secs(10),
+            tokio::task::spawn_blocking(move || identity(generated)),
+        )
+        .await
+        .map_err(|_| failure)?
+        .map_err(|_| failure)??;
         config["PrivateKey"] = json!(key.as_str());
-    } else if let Some(generated) = config["PrivateKey"].as_str() {
-        let generated = Zeroizing::new(generated.to_owned());
-        tokio::task::spawn_blocking(move || store_key(generated.as_str()))
-            .await
-            .map_err(|_| "Could not save the Yggdrasil identity".to_owned())??;
+    } else {
+        return Err("yggstack did not generate a usable configuration");
     }
     config["IfMTU"] = json!(65535);
     config["NodeInfoPrivacy"] = json!(true);
     config["MulticastInterfaces"] = json!([]);
     config["AdminListen"] = json!("none");
-    let mut previous = None;
-    let mut restart = Duration::from_secs(45);
-    for _ in 0..9 {
-        let (mut child, api) = spawn(endpoint, ca, &mut config, &peers).await?;
-        let next = (Instant::now() + restart).min(end);
-        while Instant::now() < next {
-            if child
-                .try_wait()
-                .map_err(|_| "Could not query yggstack")?
-                .is_some()
-            {
-                break;
+    let result = time::timeout_at(deadline, async {
+        let mut previous = None;
+        let mut interval = Duration::from_secs(45);
+        for attempt in 1..=9 {
+            progress("Waiting for Yggdrasil peers…", attempt);
+            log(&format!("starting peer group {attempt}"));
+            let offset = NEXT_PEER_GROUP.fetch_add(4, Ordering::Relaxed) % peers.len();
+            let group: Vec<_> = peers.iter().cycle().skip(offset).take(4).collect();
+            config["Peers"] = json!(group);
+            let (mut child, api, proxy) = spawn(endpoint, ca, &config).await?;
+            let retry = Instant::now() + interval;
+            while Instant::now() < retry {
+                if child
+                    .try_wait()
+                    .map_err(|_| "Could not query yggstack")?
+                    .is_some()
+                {
+                    log("yggstack exited");
+                    time::sleep(Duration::from_secs(1)).await;
+                    break;
+                }
+                // Keep the previous child until the replacement's local listener is up.
+                if previous.is_some() && tokio::net::TcpStream::connect(&proxy).await.is_ok() {
+                    previous = None;
+                }
+                match time::timeout_at(retry, probe(&api)).await {
+                    Ok(Ok(())) => {
+                        log("instance probe succeeded");
+                        return Ok((
+                            api,
+                            Some(Arc::new(Node {
+                                proxy,
+                                _child: Mutex::new(child),
+                            })),
+                        ));
+                    }
+                    Ok(Err(error)) if error == TLS => {
+                        log("TLS verification failed");
+                        return Err(error);
+                    }
+                    _ => {}
+                }
+                time::sleep(Duration::from_secs(1)).await;
             }
-            if matches!(
-                time::timeout(Duration::from_secs(4), api.get::<Value>("/stats")).await,
-                Ok(Ok(_))
-            ) {
-                return Ok((api, Some(child)));
-            }
-            time::sleep(Duration::from_secs(1)).await;
+            previous = Some(child);
+            interval = interval.mul_f32(1.5).min(Duration::from_secs(120));
         }
-        if Instant::now() >= end {
-            break;
-        }
-        previous.replace(child);
-        let count = peers.len();
-        if count > 0 {
-            peers.rotate_left(4 % count);
-        }
-        restart = restart.mul_f32(1.5).min(Duration::from_secs(120));
-    }
-    Err(
-        "Could not reach the instance through Yggdrasil. Check its address and TLS trust anchor."
-            .to_owned(),
-    )
+        Err("Could not reach the instance through Yggdrasil")
+    })
+    .await;
+    result.unwrap_or_else(|_| {
+        log("Yggdrasil convergence timed out");
+        Err("Could not reach the instance through Yggdrasil")
+    })
 }
 
 fn proxies(list: &str) -> impl Iterator<Item = &str> {
@@ -122,98 +228,143 @@ fn proxies(list: &str) -> impl Iterator<Item = &str> {
         .filter(|entry| !entry.is_empty())
 }
 
-pub async fn alternate(
-    endpoint: &str,
-    list: &str,
-    ca: &[u8],
-    current: Option<&Api>,
-) -> Option<Api> {
-    use futures_util::{stream::FuturesUnordered, StreamExt};
-    let mut checks: FuturesUnordered<_> = proxies(list)
-        .filter_map(|proxy| Api::new(endpoint, Network::Ygg, proxy, ca).ok())
-        .filter(|candidate| current.is_none_or(|current| !current.same_proxy_as(candidate)))
-        .map(|api| async move {
-            matches!(
-                time::timeout(Duration::from_secs(6), api.get::<Value>("/stats")).await,
-                Ok(Ok(_))
-            )
-            .then_some(api)
-        })
+fn system_proxies() -> Vec<String> {
+    ["BELKA_SYSTEM_SOCKS", "YGGDRASIL_SOCKS"]
+        .into_iter()
+        .filter_map(|key| std::env::var(key).ok())
+        .filter(|value| !value.trim().is_empty())
+        .chain(["127.0.0.1:1080".into()])
+        .collect()
+}
+
+async fn race(routes: Vec<Api>) -> Result<Api, &'static str> {
+    let mut checks: FuturesUnordered<_> = routes
+        .into_iter()
+        .map(|api| async move { probe(&api).await.map(|()| api) })
         .collect();
+    let mut failure = UNREACHABLE;
     while let Some(answer) = checks.next().await {
-        if answer.is_some() {
-            return answer;
+        match answer {
+            Ok(api) => return Ok(api),
+            Err(error) if failure == UNREACHABLE => failure = error,
+            Err(_) => {}
         }
     }
-    None
+    Err(failure)
 }
 
-fn load_key() -> Result<Option<Zeroizing<String>>, String> {
-    let entry = keyring::Entry::new("Belka Desktop", "yggstack-identity")
-        .map_err(|error| format!("Could not open the Yggdrasil identity in the keyring: {error}"))?;
+pub async fn alternate(endpoint: &str, list: &str, ca: &[u8], current: &Api) -> Option<Api> {
+    let routes = if list.trim().is_empty() {
+        let mut routes = system_proxies();
+        routes.push(String::new());
+        routes
+    } else {
+        proxies(list).map(str::to_owned).collect()
+    };
+    let routes = routes
+        .iter()
+        .filter_map(|proxy| Api::new(endpoint, Network::Ygg, proxy, ca).ok())
+        .filter(|candidate| !current.same_proxy_as(candidate))
+        .collect();
+    race(routes).await.ok()
+}
+
+fn identity(generated: Zeroizing<String>) -> Result<Zeroizing<String>, &'static str> {
+    static IDENTITY: Mutex<()> = Mutex::new(());
+    let failure = "Could not access the Yggdrasil identity in the system keychain";
+    let _guard = IDENTITY.lock().map_err(|_| failure)?;
+    let entry = keyring::Entry::new("Belka Desktop", "yggstack-identity").map_err(|_| failure)?;
     match entry.get_password() {
-        Ok(password) => Ok(Some(Zeroizing::new(password))),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(error) => Err(format!(
-            "Could not read the Yggdrasil identity from the keyring: {error}"
-        )),
+        Ok(key) => Ok(Zeroizing::new(key)),
+        Err(keyring::Error::NoEntry) => {
+            entry.set_password(&generated).map_err(|_| failure)?;
+            Ok(generated)
+        }
+        Err(_) => Err(failure),
     }
 }
 
-fn store_key(key: &str) -> Result<(), String> {
-    let entry = keyring::Entry::new("Belka Desktop", "yggstack-identity")
-        .map_err(|error| format!("Could not open the Yggdrasil identity in the keyring: {error}"))?;
-    entry
-        .set_password(key)
-        .map_err(|error| format!("Could not save the Yggdrasil identity in the keyring: {error}"))
+fn adjacent(path: &Path) -> PathBuf {
+    path.with_file_name(if cfg!(windows) {
+        "yggstack.exe"
+    } else {
+        "yggstack"
+    })
 }
 
-fn binary() -> std::ffi::OsString {
-    std::env::var_os("BELKA_YGGSTACK").unwrap_or_else(|| "yggstack".into())
+fn binary() -> OsString {
+    if let Some(path) = std::env::var_os("BELKA_YGGSTACK") {
+        return path;
+    }
+    std::env::current_exe()
+        .ok()
+        .map(|path| adjacent(&path))
+        .filter(|path| path.is_file())
+        .map_or_else(
+            || {
+                if cfg!(windows) {
+                    "yggstack.exe".into()
+                } else {
+                    "yggstack".into()
+                }
+            },
+            PathBuf::into_os_string,
+        )
 }
 
-async fn new_config() -> Result<Value, String> {
-    let output = Command::new(binary())
-        .args(["-genconf", "-json"])
-        .kill_on_drop(true)
-        .output()
-        .await
-        .map_err(|_| {
-            "Install yggstack, connect a system node, or enter a SOCKS5 address".to_owned()
-        })?;
-    let output = Zeroizing::new(output.stdout);
-    serde_json::from_slice(&output)
-        .map_err(|_| "yggstack did not generate a usable configuration".to_owned())
+pub async fn check_binary() -> bool {
+    std::env::current_exe().is_ok_and(|exe| binary() == adjacent(&exe))
+        && new_config()
+            .await
+            .is_ok_and(|config| config["PrivateKey"].is_string())
+}
+
+fn command() -> Command {
+    let mut command = Command::new(binary());
+    command.kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    command
+}
+
+async fn new_config() -> Result<Value, &'static str> {
+    let output = time::timeout(
+        Duration::from_secs(5),
+        command().args(["-genconf", "-json"]).output(),
+    )
+    .await
+    .map_err(|_| "yggstack did not generate a usable configuration")?
+    .map_err(|_| "Install yggstack, connect a system node, or enter a SOCKS5 address")?;
+    let body = Zeroizing::new(output.stdout);
+    if !output.status.success() {
+        return Err("yggstack did not generate a usable configuration");
+    }
+    serde_json::from_slice(&body).map_err(|_| "yggstack did not generate a usable configuration")
 }
 
 async fn spawn(
     endpoint: &str,
     ca: &[u8],
-    config: &mut Value,
-    peers: &[String],
-) -> Result<(Child, Api), String> {
-    config["Peers"] = json!(peers);
-    let address = std::net::TcpListener::bind("127.0.0.1:0")
+    config: &Value,
+) -> Result<(Child, Api, String), &'static str> {
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0")
         .and_then(|listener| listener.local_addr())
-        .map_err(|_| "Could not reserve a SOCKS5 port")?;
-    let proxy = address.to_string();
-    let api = Api::new(endpoint, Network::Ygg, &proxy, ca).map_err(|e| e.to_string())?;
-    let mut child = Command::new(binary())
+        .map_err(|_| "Could not reserve a SOCKS5 port")?
+        .to_string();
+    let api = Api::new(endpoint, Network::Ygg, &proxy, ca).map_err(setup_error)?;
+    let mut child = command()
         .args(["-useconf", "-socks", &proxy, "-loglevel", "error"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .kill_on_drop(true)
         .spawn()
         .map_err(|_| "Could not start yggstack")?;
     let mut stdin = child.stdin.take().ok_or("Could not configure yggstack")?;
-    let body = Zeroizing::new(
-        serde_json::to_vec(config).map_err(|_| "Could not encode yggstack settings")?,
-    );
+    let body =
+        Zeroizing::new(serde_json::to_vec(config).map_err(|_| "Could not configure yggstack")?);
     stdin
         .write_all(&body)
         .await
         .map_err(|_| "Could not configure yggstack")?;
-    drop(stdin);
-    Ok((child, api))
+    Ok((child, api, proxy))
 }
