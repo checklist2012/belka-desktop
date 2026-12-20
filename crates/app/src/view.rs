@@ -11,7 +11,7 @@ use iced::{
 };
 
 use crate::{
-    connection::network_name,
+    connection::{default_endpoint, network_name},
     state::{Action, App, Call, CallPhase, ChatMessage, Dialog, Field, Panel, Startup, TotpAction, Ui},
 };
 use belka_media::video::Source;
@@ -595,44 +595,56 @@ fn startup(app: &App) -> Element<'_, Ui> {
         icon(svg_bytes!("icon-belka"), 55, c.text),
         text("Belka").size(30)
     ].spacing(14).align_y(Alignment::Center)].spacing(14);
-    if let Some(target) = &app.target {
-        body = body.push(network_badge(app, target.network))
-            .push(text(&target.endpoint).size(12).color(c.muted));
-    }
     match app.startup {
         Startup::Choose => {
             body = body.push(text(t.get("Choose a network")).size(24))
-                .push(label(app, "Clearnet uses the regular internet. Yggdrasil uses an overlay network."))
-                .push(label(app, "Accounts and chats are separate on each instance."))
+                .push(
+                    text(format!(
+                        "{}\n{}\n\n{}\n{}",
+                        t.get("Clearnet — the regular internet."),
+                        t.get("Yggdrasil — a network on top of the internet: if you face censorship and allow-lists, this is your only option."),
+                        t.get("Accounts on these servers are different: logins, friends and chats don't carry over."),
+                        t.get("You can switch servers anytime: Settings → Connection."),
+                    ))
+                    .size(14)
+                    .color(c.muted)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                )
                 .push(row![
-                    action(app, "Clearnet", Ui::Network(Network::Clear), ButtonKind::Primary),
+                    action(app, "Clearnet — quick entry", Ui::Network(Network::Clear), ButtonKind::Primary),
                     action(app, "Yggdrasil", Ui::Network(Network::Ygg), ButtonKind::Plain),
-                    action(app, "Instances", Ui::Panel(Panel::Instances), ButtonKind::Plain),
                 ].spacing(8).wrap());
         }
-        Startup::Preparing(message, attempt, start) => {
-            body = body.push(text(t.get(message)).size(20))
-                .push(text(format!("{}: {}", t.get("Elapsed time"), start.elapsed().as_secs())).size(13));
-            if attempt != 0 {
-                body = body.push(text(format!("{}: {attempt}/9", t.get("Peer group"))).size(13));
-            }
-            body = body.push(action(app, "Cancel", Ui::CancelConnection, ButtonKind::Plain));
+        Startup::Preparing(message) => {
+            body = body
+                .push(text(t.get(message)).size(20))
+                .push(action(app, "Cancel", Ui::CancelConnection, ButtonKind::Plain));
         }
         Startup::Restoring => {
-            body = body.push(network_badge(app, app.settings.network))
-                .push(text(&app.settings.endpoint).size(12).color(c.muted))
+            body = body
                 .push(text(t.get("Restoring saved session…")).size(20))
                 .push(action(app, "Cancel", Ui::CancelConnection, ButtonKind::Plain));
         }
         Startup::Failed(error) => {
-            body = body.push(text(t.get("Connection failed")).size(24))
+            let ygg = app.target.as_ref().is_some_and(|target| target.network == Network::Ygg)
+                || app.settings.network == Network::Ygg;
+            let mut actions = row![
+                action(app, "Retry", Ui::RetryConnection, ButtonKind::Primary),
+                action(app, "Connection", Ui::CancelConnection, ButtonKind::Plain),
+            ]
+            .spacing(8);
+            if ygg {
+                actions = actions.push(action(
+                    app,
+                    "Choose another server",
+                    Ui::Panel(Panel::Instances),
+                    ButtonKind::Plain,
+                ));
+            }
+            body = body
+                .push(text(t.get("Server unavailable")).size(24))
                 .push(label(app, error))
-                .push(row![
-                    action(app, "Retry", Ui::RetryConnection, ButtonKind::Primary),
-                    action(app, "Instances", Ui::Panel(Panel::Instances), ButtonKind::Plain),
-                    action(app, "Choose a network", Ui::CancelConnection, ButtonKind::Plain),
-                ].spacing(8).wrap())
-                .push(action(app, "Yggdrasil log", Ui::ConnectionLogs, ButtonKind::Plain));
+                .push(actions.wrap());
         }
         Startup::Ready => {}
     }
@@ -661,10 +673,23 @@ fn login(app: &App) -> Element<'_, Ui> {
         )
         .center_x(Length::Fill)
         .padding(iced::Padding::default().bottom(17)),
+        text(app.language.login_heading(t.get(network_name(app.settings.network))))
+            .size(15),
         input(app, "Username", &app.username, Field::Username),
         password,
     ]
     .spacing(13);
+    if app.settings.endpoint.trim_end_matches('/')
+        != default_endpoint(app.settings.network).trim_end_matches('/')
+    {
+        if let Some(name) = app.instance_name(app.settings.network, &app.settings.endpoint) {
+            fields = fields.push(
+                text(instance_label(app, app.settings.network, name, &app.settings.endpoint))
+                    .size(12)
+                    .color(c.muted),
+            );
+        }
+    }
     if app.needs_totp {
         fields = fields.push(
             input(app, "Two-factor code", &app.totp, Field::Totp)
@@ -689,35 +714,14 @@ fn login(app: &App) -> Element<'_, Ui> {
         .padding(10)
         .width(Length::Fill)
         .style(button_style(c, ButtonKind::Plain));
-    let instance = app.instance_name(app.settings.network, &app.settings.endpoint);
+    let back = button(container(text(t.get("Go back to instances"))).center_x(Length::Fill))
+        .on_press(Ui::Panel(Panel::Instances))
+        .padding(10)
+        .width(Length::Fill)
+        .style(button_style(c, ButtonKind::Plain));
     let box_ = fields
         .push(row![login, register].spacing(10))
-        .push(check(
-            app,
-            "Remember this session",
-            app.settings.remember,
-            Ui::Remember,
-        ))
-        .push(label(app, "Only a nickname and password are needed."))
-        .push(row![
-            network_badge(app, app.settings.network),
-            text(instance.map(|name| instance_label(app, name)).unwrap_or(&app.settings.endpoint)).size(13),
-        ].spacing(8).align_y(Alignment::Center).wrap())
-        .push(
-            row![
-                action(
-                    app,
-                    "Instances",
-                    Ui::Panel(Panel::Instances),
-                    ButtonKind::Plain
-                ),
-                text(&app.settings.endpoint)
-                    .size(11)
-                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-        );
+        .push(back);
     container(
         container(box_)
             .width(420)
@@ -730,110 +734,107 @@ fn login(app: &App) -> Element<'_, Ui> {
     .into()
 }
 
-fn instance_label<'a>(app: &App, name: &'a str) -> &'a str {
+fn instance_label(app: &App, network: Network, name: &str, url: &str) -> String {
+    if url.trim_end_matches('/') == default_endpoint(network).trim_end_matches('/') {
+        return app.language.get("Belka (main)").to_owned();
+    }
     match name {
-        "Clearnet instance" => app.language.get("Clearnet instance"),
-        "Yggdrasil instance" => app.language.get("Yggdrasil instance"),
-        _ => name,
+        "Clearnet instance" => app.language.get("Clearnet instance").to_owned(),
+        "Yggdrasil instance" => app.language.get("Yggdrasil instance").to_owned(),
+        _ => name.to_owned(),
     }
 }
 
 fn instances<'a>(app: &'a App, target: &'a crate::store::Settings) -> Element<'a, Ui> {
     let c = Colors::from(app);
     let t = app.language;
-    let mut picker = column![
-        text(t.get("Choose an instance")).size(24),
-        row![
-            chip(
-                app,
-                t.get("Clearnet").to_owned(),
-                Ui::Network(Network::Clear),
-                target.network == Network::Clear
-            ),
-            chip(
-                app,
-                t.get("Yggdrasil").to_owned(),
-                Ui::Network(Network::Ygg),
-                target.network == Network::Ygg
-            ),
-            button(text(t.get(if app.discovering { "Discovering instances…" } else { "Refresh" })))
-                .on_press_maybe((!app.discovering).then_some(Ui::Discover))
-                .padding([7, 11])
-                .style(button_style(c, ButtonKind::Plain)),
+    let transport_url = app
+        .transport_origin()
+        .map(|origin| origin.trim_end_matches('/').to_owned());
+    let back = if app.online.is_some() {
+        Ui::Close
+    } else {
+        Ui::CancelConnection
+    };
+    let header = row![
+        column![
+            text(t.get("Server selection")).size(24),
+            text(app.language.server_selection_status(
+                t.get(network_name(target.network)),
+                app.connection_ready(),
+            ))
+            .size(13)
+            .color(c.muted),
         ]
-        .spacing(8),
+        .spacing(4),
+        horizontal_space(),
+        action(app, "Back", back, ButtonKind::Plain),
     ]
-    .spacing(12);
-    for network in [Network::Clear, Network::Ygg] {
-        picker = picker.push(network_badge(app, network));
-        for (_, instance) in app.instances.iter().filter(|(net, _)| *net == network) {
-            let selected = target.network == network
-                && target.endpoint.trim_end_matches('/') == instance.url.trim_end_matches('/');
-            picker = picker.push(button(column![
-                text(instance_label(app, &instance.name)).size(15),
-                text(&instance.url).size(11).wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-            ].spacing(3))
-                .width(Length::Fill)
-                .padding(8)
-                .style(button_style(c, if selected { ButtonKind::Selected } else { ButtonKind::Plain }))
-                .on_press(Ui::Instance(network, instance.url.clone())));
+    .align_y(Alignment::Center);
+    let mut list = column![].spacing(14);
+    let other = match target.network {
+        Network::Clear => Network::Ygg,
+        Network::Ygg => Network::Clear,
+    };
+    for network in [target.network, other] {
+        let entries: Vec<_> = app
+            .instances
+            .iter()
+            .filter(|(net, _)| *net == network)
+            .collect();
+        if entries.is_empty() {
+            continue;
         }
+        let mut section = column![text(t.get(network_name(network))).size(13).color(c.accent)]
+            .spacing(8);
+        for (_, instance) in entries {
+            let name = instance_label(app, network, &instance.name, &instance.url);
+            let connected_now = transport_url.as_deref()
+                == Some(instance.url.trim_end_matches('/'));
+            let title = if connected_now {
+                format!("{name}{}", t.get("· connected now"))
+            } else {
+                name
+            };
+            section = section.push(
+                button(
+                    column![
+                        text(title).size(15),
+                        text(&instance.url)
+                            .size(11)
+                            .color(c.muted)
+                            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                    ]
+                    .spacing(3),
+                )
+                .width(Length::Fill)
+                .padding(10)
+                .style(button_style(
+                    c,
+                    if connected_now {
+                        ButtonKind::Selected
+                    } else {
+                        ButtonKind::Plain
+                    },
+                ))
+                .on_press(Ui::Instance(network, instance.url.clone())),
+            );
+        }
+        list = list.push(section);
     }
-    picker = picker.push(label(app, "Custom instance"));
-    picker = picker.push(input(
-        app,
-        "Custom HTTPS address",
-        &target.endpoint,
-        Field::Endpoint,
-    ));
-    picker = picker
-        .push(input(app, "Name", &app.custom_name, Field::Name).on_input(Ui::CustomName))
-        .push(row![
-            action(app, "Save custom instance", Ui::SaveCustom, ButtonKind::Plain),
-            action(app, "Remove custom instance", Ui::RemoveCustom, ButtonKind::Plain),
-        ].spacing(8).wrap())
-        .push(label(app, "Advanced connection settings"));
-    if target.network == Network::Ygg {
-        picker = picker.push(input(
-            app,
-            "SOCKS5 addresses, comma-separated (optional)",
-            &target.proxy,
-            Field::Proxy,
-        ));
-    }
-    picker = picker.push(
-        row![
-            action(
-                app,
-                "Choose TLS certificate",
-                Ui::ChooseCa,
-                ButtonKind::Plain
-            ),
-            action(app, "Clear TLS certificate", Ui::ClearCa, ButtonKind::Plain),
-        ]
-        .spacing(8),
-    );
-    if !target.ca.as_os_str().is_empty() {
-        picker = picker.push(
-            text(target.ca.to_string_lossy())
-                .size(12)
-                .color(c.muted),
-        );
-    }
-    let controls = row![
-        button(text(t.get(if app.picker_route_pending { "Loading connection settings…" } else { "Connect" })))
-            .on_press_maybe((!app.picker_route_pending).then_some(Ui::Connect))
-            .padding([7, 11])
-            .style(button_style(c, ButtonKind::Primary)),
-        action(app, "Back", Ui::Close, ButtonKind::Plain),
-        action(app, "Yggdrasil log", Ui::ConnectionLogs, ButtonKind::Plain),
-    ].spacing(8).wrap();
+    let add = button(container(text(t.get("Add your server"))).center_x(Length::Fill))
+        .on_press(Ui::OpenDialog(Dialog::AddServer))
+        .padding(10)
+        .width(Length::Fill)
+        .style(button_style(c, ButtonKind::Plain));
     container(
-        container(column![scrollable(picker).height(Length::Fill), controls].spacing(12))
-            .width(630)
-            .max_height(730)
-            .padding(30)
-            .style(surface(c, c.surface, true)),
+        container(
+            column![header, scrollable(list).height(Length::Shrink), add].spacing(14),
+        )
+        .width(560)
+        .max_height(720)
+        .padding(28)
+        .style(surface(c, c.surface, true)),
     )
     .padding(16)
     .center_x(Length::Fill)
@@ -2641,6 +2642,18 @@ fn settings(app: &App) -> Element<'_, Ui> {
     let c = Colors::from(app);
     let t = app.language;
     let profile = app.lists.profile.as_ref();
+    let other = match app.settings.network {
+        Network::Clear => Network::Ygg,
+        Network::Ygg => Network::Clear,
+    };
+    let instance = app
+        .instance_name(app.settings.network, &app.settings.endpoint)
+        .map(|name| instance_label(app, app.settings.network, name, &app.settings.endpoint));
+    let explanation = if app.settings.network == Network::Ygg {
+        "You're on Yggdrasil — a network on top of the internet: it works even under censorship and allow-lists. The Clearnet account is separate; you'll need to log in or register again."
+    } else {
+        "You're on Clearnet — the regular internet. Yggdrasil is for when the regular internet is unavailable; the account there is separate."
+    };
     let mut settings = column![
         row![
             text(t.get("Settings")).size(24),
@@ -2649,15 +2662,29 @@ fn settings(app: &App) -> Element<'_, Ui> {
         ]
         .align_y(Alignment::Center),
         label(app, "Connection"),
-        row![network_badge(app, app.settings.network),
-            text(t.get(if app.connected { "Connected" } else { "Reconnecting…" })).size(13)
-        ].spacing(8).align_y(Alignment::Center),
-        text(&app.settings.endpoint).size(12).color(c.muted)
+        text(app.language.current_connection(
+            t.get(network_name(app.settings.network)),
+            instance.as_deref(),
+        ))
+        .size(17),
+        text(t.get(explanation))
+            .size(13)
+            .color(c.muted)
             .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
         row![
+            label_action(
+                app,
+                app.language.switch_to(t.get(network_name(other))),
+                Ui::SwitchNetwork,
+                ButtonKind::Plain
+            ),
             action(app, "Switch instance", Ui::Panel(Panel::Instances), ButtonKind::Plain),
-            action(app, "Yggdrasil log", Ui::ConnectionLogs, ButtonKind::Plain),
-        ].spacing(8).wrap(),
+        ]
+        .spacing(8)
+        .wrap(),
+        text(t.get("You can switch servers anytime with this button. An active call will end on switch."))
+            .size(11)
+            .color(c.muted),
         label(app, "Account"),
     ]
     .spacing(14)
@@ -3442,14 +3469,63 @@ fn modal<'a>(app: &'a App, page: Element<'a, Ui>, dialog: &'a Dialog) -> Element
             .spacing(11)
             .into()
         }
-        Dialog::SwitchInstance => column![
-            text(t.get("Switch instance?")).size(20),
-            text(t.get("Accounts and chats are separate on each instance.")).size(14),
+        Dialog::SwitchNetwork(target) => {
+            let current = t.get(network_name(app.settings.network));
+            let next = t.get(network_name(*target));
+            column![
+                text(app.language.switch_to_question(next)).size(20),
+                text(format!(
+                    "{}\n• {}\n• {}\n• {}",
+                    app.language.switch_network_intro(current, next),
+                    t.get("Accounts, friends and chats are different on each server — you'll have to log in again (register there if you don't have an account yet)."),
+                    t.get("An active call will end when you switch."),
+                    t.get("You can switch back anytime: Settings → Connection → \"Switch to …\"."),
+                ))
+                .size(13)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                row![
+                    label_action(
+                        app,
+                        app.language.switch_to(next),
+                        Ui::ConfirmSwitchNetwork(*target),
+                        ButtonKind::Primary
+                    ),
+                    action(app, "Cancel", Ui::Close, ButtonKind::Plain),
+                ]
+                .spacing(8)
+                .wrap(),
+            ]
+            .spacing(12)
+            .into()
+        }
+        Dialog::AddServer => column![
+            text(t.get("Your server")).size(20),
+            input(
+                app,
+                "Server URL (https://…)",
+                &app.server_url,
+                Field::ServerUrl,
+            ),
             row![
-                action(app, "Switch instance", Ui::ConfirmSwitch, ButtonKind::Primary),
+                action(
+                    app,
+                    "This is Clearnet",
+                    Ui::AddServer(Network::Clear),
+                    ButtonKind::Primary
+                ),
+                action(
+                    app,
+                    "This is Yggdrasil",
+                    Ui::AddServer(Network::Ygg),
+                    ButtonKind::Plain
+                ),
                 action(app, "Cancel", Ui::Close, ButtonKind::Plain),
-            ].spacing(8),
-        ].spacing(12).into(),
+            ]
+            .spacing(8)
+            .wrap(),
+        ]
+        .spacing(12)
+        .into(),
         Dialog::Confirm(event) => {
             let (prompt, confirm): (&'static str, &'static str) = match event {
                 Action::InstallUpdate => ("Install the server update?", "Install GitHub update"),

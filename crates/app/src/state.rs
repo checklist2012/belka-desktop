@@ -37,7 +37,7 @@ pub struct Online {
 
 pub enum Startup {
     Choose,
-    Preparing(&'static str, usize, Instant),
+    Preparing(&'static str),
     Restoring,
     Ready,
     Failed(&'static str),
@@ -272,8 +272,7 @@ pub struct Call {
 
 #[derive(Clone)]
 pub enum Field {
-    Endpoint,
-    Proxy,
+    ServerUrl,
     Username,
     Password,
     Totp,
@@ -354,33 +353,25 @@ pub enum TotpAction {
 pub enum Ui {
     Field(Field, String),
     Authenticate(bool),
-    Remember(bool),
     Authenticated(u64, Result<Arc<Online>, AuthFailure>),
     Logout,
     Panel(Panel),
     Network(Network),
     Instance(Network, String),
-    RouteLoaded(u64, Settings),
-    Connect,
-    ConfirmSwitch,
+    AddServer(Network),
+    SwitchNetwork,
+    ConfirmSwitchNetwork(Network),
     CancelConnection,
     RetryConnection,
-    ConnectionProgress(u64, &'static str, usize),
+    ConnectionProgress(u64, &'static str),
     ConnectionFallback(u64, Network, String),
     Prepared(u64, Settings, Result<Prepared, &'static str>),
     Restored(u64, Option<Arc<Online>>),
     SignedOut(u64),
     Watchdog(u64, u64, bool),
     Recovered(u64, u64, Option<Prepared>),
-    ConnectionLogs,
-    CustomName(String),
-    SaveCustom,
-    RemoveCustom,
     Discover,
     Discovered(u64, Network, String, Arc<Discovery>),
-    ChooseCa,
-    ChosenCa(u64, Network, String, Option<PathBuf>),
-    ClearCa,
     Theme(u8),
     Square(bool),
     Mute(bool),
@@ -515,7 +506,8 @@ pub struct Lists {
 
 #[derive(Clone)]
 pub enum Dialog {
-    SwitchInstance,
+    SwitchNetwork(Network),
+    AddServer,
     Attach,
     RecordVoice,
     InviteGroup(i64),
@@ -554,9 +546,8 @@ pub struct App {
     pub startup: Startup,
     pub picker: Option<Settings>,
     pub target: Option<Settings>,
-    pub custom_name: String,
+    pub server_url: String,
     pub discovering: bool,
-    pub picker_route_pending: bool,
     pub conversations: Vec<Conversation>,
     pub lists: Arc<Lists>,
     pub channels: Vec<Channel>,
@@ -615,7 +606,7 @@ pub struct App {
     connection_task: Option<iced::task::Handle>,
     recovery_task: Option<iced::task::Handle>,
     discovery_generation: u64,
-    picker_revision: u64,
+    open_picker_after_prepare: bool,
     watchdog_due: Instant,
     watchdog_failures: u8,
     watchdog_pending: bool,
@@ -720,13 +711,14 @@ impl App {
             .as_ref()
             .and_then(|s| s.settings())
             .unwrap_or_default();
-        let returning = settings.network_chosen || settings.remember
+        let returning = settings.network_chosen
             || settings.endpoint.trim_end_matches('/') != belka_protocol::CLEARNET;
         if returning {
             if let Some(endpoint) = settings.last_good(settings.network) {
                 settings.endpoint = endpoint.to_owned();
             }
         }
+        settings.remember = true;
         let language = Language::from_code(&settings.language);
         let mut app = Self {
             settings,
@@ -745,9 +737,8 @@ impl App {
             startup: Startup::Choose,
             picker: None,
             target: None,
-            custom_name: String::new(),
+            server_url: String::new(),
             discovering: false,
-            picker_route_pending: false,
             conversations: vec![],
             lists: Arc::default(),
             channels: vec![],
@@ -806,7 +797,7 @@ impl App {
             connection_task: None,
             recovery_task: None,
             discovery_generation: 0,
-            picker_revision: 0,
+            open_picker_after_prepare: false,
             watchdog_due: Instant::now(),
             watchdog_failures: 0,
             watchdog_pending: false,
@@ -891,27 +882,7 @@ impl App {
     pub fn update(&mut self, message: Ui) -> Task<Ui> {
         match message {
             Ui::Field(field, value) => match field {
-                Field::Endpoint => {
-                    if let Some(picker) = &mut self.picker {
-                        if Api::parse_origin(&value, picker.network).ok()
-                            != Api::parse_origin(&picker.endpoint, picker.network).ok()
-                        {
-                            picker.ca.clear();
-                            picker.ca_sha256 = None;
-                            picker.proxy.clear();
-                            self.picker_revision = self.picker_revision.wrapping_add(1);
-                            self.picker_route_pending = false;
-                        }
-                        picker.endpoint = value;
-                    }
-                }
-                Field::Proxy => {
-                    if let Some(picker) = &mut self.picker {
-                        picker.proxy = value;
-                        self.picker_revision = self.picker_revision.wrapping_add(1);
-                        self.picker_route_pending = false;
-                    }
-                }
+                Field::ServerUrl => self.server_url = value,
                 Field::Username => self.username = value,
                 Field::Password => self.password = Zeroizing::new(value),
                 Field::Totp => self.totp = Zeroizing::new(value),
@@ -948,34 +919,6 @@ impl App {
                 Field::RoleColor => self.role_color = value,
             },
             Ui::Authenticate(register) => return self.authenticate(register),
-            Ui::Remember(enabled) if !self.busy => {
-                self.settings.remember = enabled;
-                self.save();
-                if !enabled {
-                    if let Some(store) = &self.store {
-                        store.allow_restoration(self.settings.network, &self.settings.endpoint, false);
-                    }
-                    let (origin, network, user) = (
-                        self.settings.endpoint.clone(),
-                        self.settings.network,
-                        self.username.trim().to_owned(),
-                    );
-                    self.busy = true;
-                    let gen = self.generation;
-                    return Task::perform(
-                        async move {
-                            let _ = tokio::task::spawn_blocking(move || {
-                                store::forget_device_session(network, &origin, None);
-                                if !user.is_empty() {
-                                    store::forget_session(network, &origin, &user, None);
-                                }
-                            })
-                            .await;
-                        },
-                        move |_| Ui::SignedOut(gen),
-                    );
-                }
-            }
             Ui::Authenticated(gen, result) if gen == self.generation => {
                 return self.authenticated(result)
             }
@@ -1010,38 +953,85 @@ impl App {
                     self.audio_outputs = belka_media::output_devices();
                 }
             }
-            Ui::Network(network) => {
+            Ui::Network(network)
+                if matches!(self.startup, Startup::Choose) && self.online.is_none() =>
+            {
                 let mut target = self.settings.clone();
                 target.network = network;
-                target.endpoint = target.last_good(network)
-                    .unwrap_or_else(|| connection::default_endpoint(network)).to_owned();
-                if self.picker.is_some() {
-                    return self.pick_instance(network, target.endpoint);
-                } else if matches!(self.startup, Startup::Choose) && self.online.is_none() {
-                    return self.prepare(target, true);
-                }
+                target.endpoint = target
+                    .last_good(network)
+                    .unwrap_or_else(|| connection::default_endpoint(network))
+                    .to_owned();
+                target.ca.clear();
+                target.ca_sha256 = None;
+                target.proxy.clear();
+                self.open_picker_after_prepare = true;
+                return self.prepare(target, true);
             }
-            Ui::Instance(network, url) if self.picker.is_some() => return self.pick_instance(network, url),
-            Ui::RouteLoaded(revision, route) if revision == self.picker_revision && self.picker.is_some() => {
-                self.picker_route_pending = false;
-                self.picker = Some(route);
-            }
-            Ui::Connect if !self.picker_route_pending => {
+            Ui::Instance(network, url) if self.picker.is_some() => {
                 if self.switch_blocked() {
-                    self.status = self.language.get("Finish the call before switching instances").into();
-                } else if self.online.is_some() && self.picker.is_some() {
-                    self.dialog = Some(Dialog::SwitchInstance);
-                } else if let Some(target) = self.picker.clone() {
-                    return self.apply_route(target);
+                    self.status = self
+                        .language
+                        .get("End the call first, then switch networks")
+                        .into();
+                    return Task::none();
+                }
+                let current_origin =
+                    Api::parse_origin(&self.settings.endpoint, self.settings.network).ok();
+                let target_origin = Api::parse_origin(&url, network).ok();
+                if self.online.is_some()
+                    && self.settings.network == network
+                    && current_origin.is_some()
+                    && current_origin == target_origin
+                {
+                    self.picker = None;
+                    return Task::none();
+                }
+                let mut target = self.picker.clone().unwrap_or_else(|| self.settings.clone());
+                target.network = network;
+                target.endpoint = url;
+                target.ca.clear();
+                target.ca_sha256 = None;
+                target.proxy.clear();
+                return self.apply_route(target);
+            }
+            Ui::AddServer(network) if self.picker.is_some() => return self.add_server(network),
+            Ui::SwitchNetwork => {
+                let other = match self.settings.network {
+                    Network::Clear => Network::Ygg,
+                    Network::Ygg => Network::Clear,
+                };
+                if self.switch_blocked() {
+                    self.status = self
+                        .language
+                        .get("End the call first, then switch networks")
+                        .into();
+                } else {
+                    self.dialog = Some(Dialog::SwitchNetwork(other));
                 }
             }
-            Ui::ConfirmSwitch if matches!(self.dialog, Some(Dialog::SwitchInstance)) => {
+            Ui::ConfirmSwitchNetwork(network)
+                if matches!(self.dialog, Some(Dialog::SwitchNetwork(target)) if target == network) =>
+            {
                 self.dialog = None;
                 if self.switch_blocked() {
-                    self.status = self.language.get("Finish the call before switching instances").into();
-                } else if let Some(target) = self.picker.clone() {
-                    return self.apply_route(target);
+                    self.status = self
+                        .language
+                        .get("End the call first, then switch networks")
+                        .into();
+                    return Task::none();
                 }
+                let mut target = self.settings.clone();
+                target.network = network;
+                target.endpoint = target
+                    .last_good(network)
+                    .unwrap_or_else(|| connection::default_endpoint(network))
+                    .to_owned();
+                target.ca.clear();
+                target.ca_sha256 = None;
+                target.proxy.clear();
+                self.open_picker_after_prepare = true;
+                return self.prepare(target, true);
             }
             Ui::CancelConnection if self.online.is_none() => {
                 self.connection_task.take();
@@ -1049,16 +1039,21 @@ impl App {
                 self.startup = Startup::Choose;
                 self.busy = false;
                 self.target = None;
+                self.picker = None;
+                self.prepared = None;
+                self.open_picker_after_prepare = false;
+                self.server_url.clear();
                 self.status.clear();
             }
             Ui::RetryConnection if matches!(self.startup, Startup::Failed(_)) => {
+                self.open_picker_after_prepare = false;
                 if let Some(target) = self.target.clone() {
                     return self.prepare(target, false);
                 }
             }
-            Ui::ConnectionProgress(gen, message, attempt) if gen == self.generation => {
-                if let Startup::Preparing(_, _, start) = self.startup {
-                    self.startup = Startup::Preparing(message, attempt, start);
+            Ui::ConnectionProgress(gen, message) if gen == self.generation => {
+                if matches!(self.startup, Startup::Preparing(..)) {
+                    self.startup = Startup::Preparing(message);
                 }
             }
             Ui::ConnectionFallback(gen, network, endpoint)
@@ -1068,7 +1063,7 @@ impl App {
                     target.network = network;
                     target.endpoint = endpoint;
                 }
-                self.startup = Startup::Preparing("Checking the fallback instance…", 0, Instant::now());
+                self.startup = Startup::Preparing("Checking the fallback instance…");
             }
             Ui::Prepared(gen, target, result) if gen == self.generation => {
                 self.connection_task.take();
@@ -1098,14 +1093,6 @@ impl App {
                     return self.use_transport(candidate);
                 }
             }
-            Ui::ConnectionLogs => {
-                if crate::ygg::log_path().is_none_or(|path| !path.is_file() || open::that_detached(path).is_err()) {
-                    self.status = self.language.get("No Yggdrasil log is available").into();
-                }
-            }
-            Ui::CustomName(name) => self.custom_name = name,
-            Ui::SaveCustom => self.update_custom(true),
-            Ui::RemoveCustom => self.update_custom(false),
             Ui::Discover if !self.discovering => {
                 let source = self.prepared.as_ref().map(|p| (p.api.network(), p.api.clone())).or_else(|| {
                     Api::new(belka_protocol::CLEARNET, Network::Clear, "", &[]).ok().map(|api| (Network::Clear, api))
@@ -1123,39 +1110,6 @@ impl App {
             Ui::Discovered(revision, network, origin, lists) if revision == self.discovery_generation => {
                 self.discovering = false;
                 self.instances = connection::instances(self.store.as_deref(), network, &origin, &lists);
-            }
-            Ui::ChooseCa if self.picker.is_some() => {
-                let picker = self.picker.as_ref().unwrap();
-                let (revision, network, endpoint) =
-                    (self.picker_revision, picker.network, picker.endpoint.clone());
-                return Task::perform(
-                    async {
-                        rfd::AsyncFileDialog::new()
-                            .add_filter("PEM", &["pem", "crt"])
-                            .pick_file()
-                            .await
-                            .map(|file| file.path().to_owned())
-                    },
-                    move |path| Ui::ChosenCa(revision, network, endpoint.clone(), path),
-                )
-            }
-            Ui::ChosenCa(revision, network, endpoint, Some(path)) if revision == self.picker_revision => {
-                if let Some(picker) = &mut self.picker {
-                    if picker.network == network && picker.endpoint == endpoint {
-                        picker.ca = path;
-                        picker.ca_sha256 = None;
-                        self.picker_revision = self.picker_revision.wrapping_add(1);
-                        self.picker_route_pending = false;
-                    }
-                }
-            }
-            Ui::ClearCa => {
-                self.picker_revision = self.picker_revision.wrapping_add(1);
-                self.picker_route_pending = false;
-                if let Some(picker) = &mut self.picker {
-                    picker.ca.clear();
-                    picker.ca_sha256 = None;
-                }
             }
             Ui::Theme(theme) => {
                 self.settings.theme = theme;
@@ -1411,6 +1365,9 @@ impl App {
                     self.password = Zeroizing::default();
                     self.totp = Zeroizing::default();
                 }
+                if self.dialog.is_some() {
+                    self.server_url.clear();
+                }
                 let dismissed = self.dialog.take().is_some() || self.show_profile.take().is_some();
                 self.profile_requested = None;
                 if !dismissed && self.picker.is_some() {
@@ -1597,6 +1554,9 @@ impl App {
                 if matches!(&dialog, Dialog::DeleteAccount) {
                     self.delete_password = Zeroizing::default();
                     self.delete_totp = Zeroizing::default();
+                }
+                if matches!(&dialog, Dialog::AddServer) {
+                    self.server_url.clear();
                 }
                 self.dialog = Some(dialog);
                 match self.dialog.as_ref() {
@@ -2006,84 +1966,88 @@ impl App {
             .map(|(_, item)| item.name.as_str())
     }
 
+    pub fn connection_ready(&self) -> bool {
+        self.prepared.is_some()
+    }
+
+    pub fn transport_origin(&self) -> Option<&str> {
+        self.prepared.as_ref().map(|prepared| prepared.api.origin())
+    }
+
     fn open_picker(&mut self) -> Task<Ui> {
         if self.busy || matches!(self.startup, Startup::Preparing(..) | Startup::Restoring) {
             return Task::none();
         }
-        self.picker_revision = self.picker_revision.wrapping_add(1);
-        self.picker_route_pending = false;
-        self.custom_name.clear();
         self.picker = Some(self.target.clone().unwrap_or_else(|| self.settings.clone()));
         self.update(Ui::Discover)
     }
 
-    fn pick_instance(&mut self, network: Network, endpoint: String) -> Task<Ui> {
-        let Some(picker) = &mut self.picker else { return Task::none() };
-        if picker.network == network
-            && Api::parse_origin(&picker.endpoint, network).ok() == Api::parse_origin(&endpoint, network).ok()
-        {
+    fn add_server(&mut self, network: Network) -> Task<Ui> {
+        let raw = self.server_url.trim().to_owned();
+        let Ok(url) = Api::parse_origin(&raw, network) else {
+            self.status = self
+                .language
+                .get("An address like https://… is needed")
+                .into();
             return Task::none();
-        }
-        self.picker_revision = self.picker_revision.wrapping_add(1);
-        picker.network = network;
-        picker.endpoint = endpoint;
-        picker.ca.clear();
-        picker.ca_sha256 = None;
-        picker.proxy.clear();
-        self.custom_name.clear();
-        let Some(store) = self.store.clone() else { return Task::none() };
-        let revision = self.picker_revision;
-        self.picker_route_pending = true;
-        let mut route = picker.clone();
-        Task::perform(async move {
-            let empty = route.clone();
-            tokio::time::timeout(Duration::from_secs(3), tokio::task::spawn_blocking(move || {
-                store.route(&mut route);
-                route
-            })).await.ok().and_then(Result::ok).unwrap_or(empty)
-        }, move |route| Ui::RouteLoaded(revision, route))
-    }
-
-    fn update_custom(&mut self, save: bool) {
-        let (Some(picker), Some(store)) = (&self.picker, &self.store) else { return };
-        let Ok(url) = Api::parse_origin(&picker.endpoint, picker.network) else {
-            self.status = self.language.get(ygg::setup_error(belka_api::Error::Endpoint)).into();
-            return;
         };
-        let mut custom = store.instance_list("custom");
-        let entries = match picker.network {
-            Network::Clear => &mut custom.clearnet,
-            Network::Ygg => &mut custom.ygg,
-        };
-        if save && self.custom_name.trim().is_empty() {
-            self.status = self.language.get("Enter an instance name").into();
-            return;
-        }
-        entries.retain(|item| item.url != url.as_str());
-        if save {
-            entries.insert(0, Instance { name: self.custom_name.trim().chars().take(100).collect(), url: url.to_string() });
+        let name = url
+            .host_str()
+            .map(|host| host.trim_matches(['[', ']']).to_owned())
+            .filter(|host| !host.is_empty())
+            .unwrap_or_else(|| url.to_string());
+        if let Some(store) = &self.store {
+            let mut custom = store.instance_list("custom");
+            let entries = match network {
+                Network::Clear => &mut custom.clearnet,
+                Network::Ygg => &mut custom.ygg,
+            };
+            entries.retain(|item| item.url != url.as_str());
+            entries.insert(
+                0,
+                Instance {
+                    name: name.chars().take(100).collect(),
+                    url: url.to_string(),
+                },
+            );
             entries.truncate(200);
+            store.save_instance_list("custom", &custom);
         }
-        store.save_instance_list("custom", &custom);
-        let (network, origin) = self.prepared.as_ref().map_or(
-            (Network::Clear, "https://belka.djparkour.space/"),
-            |p| (p.api.network(), p.api.origin()),
+        self.dialog = None;
+        self.server_url.clear();
+        let (current_network, origin) = self.prepared.as_ref().map_or(
+            (self.settings.network, self.settings.endpoint.clone()),
+            |p| (p.api.network(), p.api.origin().to_owned()),
         );
-        self.instances = connection::instances(self.store.as_deref(), network, origin, &[]);
+        self.instances = connection::instances(
+            self.store.as_deref(),
+            current_network,
+            &origin,
+            &[],
+        );
+        let mut target = self.picker.clone().unwrap_or_else(|| self.settings.clone());
+        target.network = network;
+        target.endpoint = url.to_string();
+        target.ca.clear();
+        target.ca_sha256 = None;
+        target.proxy.clear();
+        self.apply_route(target)
     }
 
     fn apply_route(&mut self, mut target: Settings) -> Task<Ui> {
         let Ok(url) = Api::parse_origin(&target.endpoint, target.network) else {
-            self.status = self.language.get(ygg::setup_error(belka_api::Error::Endpoint)).into();
+            self.status = self
+                .language
+                .get("An address like https://… is needed")
+                .into();
             return Task::none();
         };
         target.endpoint = url.to_string();
-        if target.network == Network::Clear {
-            target.proxy.clear();
-        }
-        target.remember = target.network == self.settings.network
-            && Api::parse_origin(&self.settings.endpoint, self.settings.network).is_ok_and(|origin| origin == url)
-            && self.settings.remember;
+        target.ca.clear();
+        target.ca_sha256 = None;
+        target.proxy.clear();
+        target.remember = true;
+        self.open_picker_after_prepare = false;
         self.prepare(target, false)
     }
 
@@ -2097,10 +2061,9 @@ impl App {
             self.prepared = None;
         }
         self.target = Some(target.clone());
-        self.startup = Startup::Preparing("Checking the instance…", 0, Instant::now());
+        self.startup = Startup::Preparing("Checking the instance…");
         let gen = self.generation;
         let (tx, rx) = mpsc::channel(24);
-        let store = self.store.clone();
         let node = self.prepared.as_ref().and_then(|p| p.node.clone());
         let fallback = if automatic {
             let (network, endpoint) = match target.network {
@@ -2126,23 +2089,12 @@ impl App {
         let failed_target = target.clone();
         let task = Task::perform(async move {
             let mut target = target;
-            if let Some(store) = store.clone() {
-                if let Ok(loaded) = tokio::task::spawn_blocking(move || {
-                    if automatic && (target.network_chosen || target.remember
-                        || target.endpoint.trim_end_matches('/') != connection::default_endpoint(target.network))
-                    {
-                        store.route(&mut target);
-                    }
-                    target
-                }).await {
-                    target = loaded;
-                } else {
-                    // This is a task failure rather than a network error.
-                    return None;
-                }
-            }
-            let progress = |message, attempt| {
-                let _ = tx.try_send(Ui::ConnectionProgress(gen, message, attempt));
+            target.ca.clear();
+            target.ca_sha256 = None;
+            target.proxy.clear();
+            target.remember = true;
+            let progress = |message, _attempt| {
+                let _ = tx.try_send(Ui::ConnectionProgress(gen, message));
             };
             let result = connection::prepare(&target, node.clone(), progress).await;
             if result.as_ref().is_err_and(|e| ygg::is_unreachable(e))
@@ -2151,16 +2103,10 @@ impl App {
                     let _ = tx.try_send(Ui::ConnectionFallback(gen, network, endpoint.clone()));
                     target.network = network;
                     target.endpoint = endpoint;
-                    target.remember = false;
+                    target.remember = true;
                     target.proxy.clear();
                     target.ca.clear();
                     target.ca_sha256 = None;
-                    if let Some(store) = store {
-                        target = tokio::task::spawn_blocking(move || {
-                            store.route(&mut target);
-                            target
-                        }).await.ok()?;
-                    }
                     let result = connection::prepare(&target, node, progress).await;
                     return Some((target, result));
                 }
@@ -2177,6 +2123,7 @@ impl App {
     }
 
     fn finish_preparation(&mut self, target: Settings, result: Result<Prepared, &'static str>) -> Task<Ui> {
+        let open_picker = std::mem::take(&mut self.open_picker_after_prepare);
         let prepared = match result {
             Ok(prepared) => prepared,
             Err(error) => {
@@ -2188,20 +2135,27 @@ impl App {
         self.target = None;
         self.settings.network = target.network;
         self.settings.endpoint = prepared.api.origin().to_owned();
-        self.settings.ca = target.ca;
-        self.settings.ca_sha256 = connection::certificate_fingerprint(&prepared.ca);
-        self.settings.proxy = target.proxy;
-        self.settings.remember = target.remember;
+        self.settings.ca = PathBuf::new();
+        self.settings.ca_sha256 = None;
+        self.settings.proxy.clear();
+        self.settings.remember = true;
         self.settings.record_good();
-        if let Some(store) = &self.store {
-            store.save_route(&self.settings);
-        }
         self.save();
         self.instances = connection::instances(
             self.store.as_deref(), self.settings.network, prepared.api.origin(), &[],
         );
         let api = prepared.api.clone();
         self.prepared = Some(prepared);
+        if open_picker && self.online.is_none() {
+            self.startup = Startup::Ready;
+            self.busy = false;
+            let mut picker = self.settings.clone();
+            picker.ca.clear();
+            picker.ca_sha256 = None;
+            picker.proxy.clear();
+            self.picker = Some(picker);
+            return self.update(Ui::Discover);
+        }
         self.startup = Startup::Restoring;
         self.watchdog_due = Instant::now() + Duration::from_secs(30);
         let gen = self.generation;
@@ -4624,10 +4578,36 @@ mod startup_tests {
         app.picker = Some(Settings::default());
         for phase in [CallPhase::Incoming, CallPhase::Outgoing, CallPhase::Active] {
             app.call = Some(Call::new(7, "Test".into(), phase, None, true));
-            let _ = app.update(Ui::Connect);
+            let _ = app.update(Ui::Instance(
+                Network::Clear,
+                belka_protocol::CLEARNET.into(),
+            ));
             assert!(app.call.is_some());
+            assert!(app.picker.is_some());
             assert!(matches!(app.startup, Startup::Choose));
+            let _ = app.update(Ui::SwitchNetwork);
+            assert!(app.dialog.is_none());
         }
+    }
+
+    #[test]
+    fn first_network_choice_opens_the_server_picker_after_transport_is_ready() {
+        let (mut app, _) = App::with_store(None);
+        let _ = app.update(Ui::Network(Network::Clear));
+        let generation = app.generation;
+        let target = app.target.clone().unwrap();
+        let api = Api::new(&target.endpoint, Network::Clear, "", &[]).unwrap();
+        let prepared = Prepared {
+            api,
+            ca: Arc::default(),
+            node: None,
+        };
+        let _ = app.update(Ui::Prepared(generation, target, Ok(prepared)));
+        assert!(matches!(app.startup, Startup::Ready));
+        assert!(app.picker.is_some());
+        assert!(app.connection_ready());
+        assert!(!app.open_picker_after_prepare);
+        assert_eq!(app.settings.network, Network::Clear);
     }
 }
 

@@ -75,6 +75,98 @@ impl Language {
                 "每个实例的账号和聊天记录都是独立的。",
                 "हर इंस्टेंस के खाते और चैट अलग हैं।",
             ),
+            "Clearnet — the regular internet." => (
+                "Clearnet — обычный интернет.",
+                "Clearnet——普通互联网。",
+                "Clearnet — साधारण इंटरनेट।",
+            ),
+            "Yggdrasil — a network on top of the internet: if you face censorship and allow-lists, this is your only option." => (
+                "Yggdrasil — сеть поверх интернета: если у вас цензура и белые списки, это ваш единственный вариант.",
+                "Yggdrasil——架在互联网之上的网络：如果您遇到审查和白名单，这是唯一的选择。",
+                "Yggdrasil — इंटरनेट के ऊपर नेटवर्क: यदि आपको सेंसरशिप और श्वेत सूचियों का सामना है, तो यही आपका एकमात्र विकल्प है।",
+            ),
+            "Accounts on these servers are different: logins, friends and chats don't carry over." => (
+                "Аккаунты на этих серверах разные: вход, друзья и переписка не переносятся.",
+                "这些服务器上的账户互不相同：登录、好友和聊天记录不互通。",
+                "इन सर्वरों पर खाते अलग हैं: लॉगिन, दोस्त और चैट नहीं चलते।",
+            ),
+            "You can switch servers anytime: Settings → Connection." => (
+                "Сменить сервер можно в любой момент: Настройки → Подключение.",
+                "可随时切换服务器：设置 → 连接。",
+                "कभी भी सर्वर बदल सकते हैं: सेटिंग्स → कनेक्शन।",
+            ),
+            "Clearnet — quick entry" => (
+                "Clearnet — быстрый вход",
+                "Clearnet——快速进入",
+                "Clearnet — त्वरित प्रवेश",
+            ),
+            "Belka (main)" => ("Belka (основная)", "Belka（主站）", "Belka (मुख्य)"),
+            "Go back to instances" => (
+                "Назад к выбору инстанса",
+                "返回实例选择",
+                "इंस्टेंस चुनने पर वापस जाएँ",
+            ),
+            "Server selection" => ("Выбор сервера", "选择服务器", "सर्वर चयन"),
+            "· connected now" => ("· сейчас подключено", "· 当前已连接", "· अभी जुड़ा है"),
+            "Add your server" => (
+                "Добавить свой сервер",
+                "添加自己的服务器",
+                "अपना सर्वर जोड़ें",
+            ),
+            "Your server" => ("Свой сервер", "您的服务器", "आपका सर्वर"),
+            "Server URL (https://…)" => (
+                "URL сервера (https://…)",
+                "服务器 URL (https://…)",
+                "सर्वर URL (https://…)",
+            ),
+            "This is Clearnet" => ("Это Clearnet", "这是 Clearnet", "यह Clearnet है"),
+            "This is Yggdrasil" => ("Это Yggdrasil", "这是 Yggdrasil", "यह Yggdrasil है"),
+            "An address like https://… is needed" => (
+                "Нужен адрес вида https://…",
+                "需要形如 https://… 的地址",
+                "https://… जैसा पता चाहिए",
+            ),
+            "Server unavailable" => ("Сервер недоступен", "服务器不可用", "सर्वर अनुपलब्ध"),
+            "Choose another server" => (
+                "Выбрать другой сервер",
+                "选择其他服务器",
+                "दूसरा सर्वर चुनें",
+            ),
+            "End the call first, then switch networks" => (
+                "Сначала заверши звонок, потом меняй сеть",
+                "先结束通话，再切换网络",
+                "पहले कॉल समाप्त करें, फिर नेटवर्क बदलें",
+            ),
+            "You're on Yggdrasil — a network on top of the internet: it works even under censorship and allow-lists. The Clearnet account is separate; you'll need to log in or register again." => (
+                "Ты на Yggdrasil — сети поверх интернета: он работает даже при цензуре и белых списках. Аккаунт на Clearnet отдельный, вход или регистрация понадобятся заново.",
+                "您在 Yggdrasil——架在互联网之上的网络：即使有审查和白名单也能工作。Clearnet 账户独立，需要重新登录或注册。",
+                "आप Yggdrasil पर हैं — इंटरनेट के ऊपर नेटवर्क: सेंसरशिप और श्वेत सूचियों में भी काम करता है। Clearnet खाता अलग है; फिर लॉग इन या रजिस्टर करना होगा।",
+            ),
+            "You're on Clearnet — the regular internet. Yggdrasil is for when the regular internet is unavailable; the account there is separate." => (
+                "Ты на Clearnet — обычном интернете. Yggdrasil нужен, когда обычный интернет недоступен; аккаунт там отдельный.",
+                "您在 Clearnet——普通互联网上。普通网络不可用时需要 Yggdrasil；那边的账户是独立的。",
+                "आप Clearnet पर हैं — साधारण इंटरनेट। साधारण इंटरनेट अनुपलब्ध हो तो Yggdrasil चाहिए; वहाँ खाता अलग है।",
+            ),
+            "You can switch servers anytime with this button. An active call will end on switch." => (
+                "Сменить сервер можно в любой момент этой кнопкой. Активный звонок при переходе завершится.",
+                "可用此按钮随时切换服务器。切换时会结束当前通话。",
+                "इस बटन से कभी भी सर्वर बदल सकते हैं। स्विच पर सक्रिय कॉल समाप्त होगी।",
+            ),
+            "Accounts, friends and chats are different on each server — you'll have to log in again (register there if you don't have an account yet)." => (
+                "Аккаунт, друзья и переписка на серверах разные — входить придётся заново (если аккаунта там ещё нет, зарегистрируйся).",
+                "不同服务器的账户、好友和聊天记录互不相同——需要重新登录（如果还没有账户请注册）。",
+                "अलग-अलग सर्वरों पर खाते, दोस्त और चैट अलग हैं — फिर लॉग इन करना होगा (वहाँ खाता न हो तो रजिस्टर करें)।",
+            ),
+            "An active call will end when you switch." => (
+                "Активный звонок при переходе завершится.",
+                "切换时当前的通话将结束。",
+                "स्विच करते समय सक्रिय कॉल समाप्त हो जाएगी।",
+            ),
+            "You can switch back anytime: Settings → Connection → \"Switch to …\"." => (
+                "Вернуться обратно можно в любой момент: Настройки → Подключение → «Перейти в …».",
+                "可随时切回：设置 → 连接 →「转到……」。",
+                "कभी भी वापस जा सकते हैं: सेटिंग्स → कनेक्शन → «…पर जाएँ»।",
+            ),
             "Clearnet instance" => ("Инстанс Clearnet", "Clearnet 实例", "Clearnet इंस्टेंस"),
             "Yggdrasil instance" => ("Инстанс Yggdrasil", "Yggdrasil 实例", "Yggdrasil इंस्टेंस"),
             "Connection" => ("Подключение", "连接", "कनेक्शन"),
@@ -569,6 +661,68 @@ impl Language {
         }
     }
 
+    pub fn login_heading(self, network: &str) -> String {
+        match self {
+            Self::English => format!("Login · {network}"),
+            Self::Russian => format!("Вход · {network}"),
+            Self::Chinese => format!("登录 · {network}"),
+            Self::Hindi => format!("लॉग इन · {network}"),
+        }
+    }
+
+    pub fn server_selection_status(self, network: &str, connected: bool) -> String {
+        match (self, connected) {
+            (Self::English, true) => format!("Network: {network} · connected"),
+            (Self::English, false) => format!("Network: {network} · pick a server"),
+            (Self::Russian, true) => format!("Сеть: {network} · подключение установлено"),
+            (Self::Russian, false) => format!("Сеть: {network} · выберите сервер"),
+            (Self::Chinese, true) => format!("网络：{network} · 已连接"),
+            (Self::Chinese, false) => format!("网络：{network} · 请选择服务器"),
+            (Self::Hindi, true) => format!("नेटवर्क: {network} · कनेक्ट है"),
+            (Self::Hindi, false) => format!("नेटवर्क: {network} · सर्वर चुनें"),
+        }
+    }
+
+    pub fn current_connection(self, network: &str, instance: Option<&str>) -> String {
+        let base = match self {
+            Self::English => format!("Current: {network}"),
+            Self::Russian => format!("Сейчас: {network}"),
+            Self::Chinese => format!("当前：{network}"),
+            Self::Hindi => format!("वर्तमान: {network}"),
+        };
+        match instance {
+            Some(instance) if !instance.is_empty() => format!("{base} · {instance}"),
+            _ => base,
+        }
+    }
+
+    pub fn switch_to(self, network: &str) -> String {
+        match self {
+            Self::English => format!("Switch to {network}"),
+            Self::Russian => format!("Перейти в {network}"),
+            Self::Chinese => format!("转到 {network}"),
+            Self::Hindi => format!("{network} पर जाएँ"),
+        }
+    }
+
+    pub fn switch_to_question(self, network: &str) -> String {
+        match self {
+            Self::English => format!("Switch to {network}?"),
+            Self::Russian => format!("Перейти в {network}?"),
+            Self::Chinese => format!("转到 {network}？"),
+            Self::Hindi => format!("{network} पर जाएँ?"),
+        }
+    }
+
+    pub fn switch_network_intro(self, current: &str, target: &str) -> String {
+        match self {
+            Self::English => format!("You're on {current} now, switching to {target}.\n\n"),
+            Self::Russian => format!("Сейчас ты на {current}, перейдёшь на {target}.\n\n"),
+            Self::Chinese => format!("您现在在 {current}，将转到 {target}。\n\n"),
+            Self::Hindi => format!("आप अभी {current} पर हैं, {target} पर जाएँगे।\n\n"),
+        }
+    }
+
     pub fn reply_label(self, author: &str, text: &str) -> String {
         match self {
             Self::English => format!("Replying to {author}: {text}"),
@@ -612,6 +766,20 @@ mod tests {
             }
         }
         assert_eq!(Language::Russian.get("Invisible"), "Невидимка");
+        for language in [Language::Russian, Language::Chinese, Language::Hindi] {
+            assert_ne!(
+                language.server_selection_status("Clearnet", true),
+                Language::English.server_selection_status("Clearnet", true)
+            );
+            assert_ne!(
+                language.login_heading("Yggdrasil"),
+                Language::English.login_heading("Yggdrasil")
+            );
+            assert_ne!(
+                language.switch_to("Yggdrasil"),
+                Language::English.switch_to("Yggdrasil")
+            );
+        }
     }
 
     #[test]

@@ -27,7 +27,7 @@ documented platform or library limitation; **No** — not implemented.
 | First-run network chooser and cancellable connection check before login | n/a | Yes | Yes |
 | Grouped instance picker, local overrides and cached discovery | Limited | Yes | Yes |
 | Last reachable instance remembered independently for each network | n/a | Yes | Yes |
-| Explicit, per-instance private CA with hostname verification | Browser TLS | Limited | Yes |
+| Built-in router certificate pinned for the default Yggdrasil instance | Browser TLS | Yes (bundled certificate) | Yes (bundled certificate, exact cert + address + validity) |
 | Idle Yggdrasil watchdog and same-network node reuse | n/a | Yes | Yes |
 | Connection settings with an active/pending-call switch guard | n/a | Limited | Yes |
 
@@ -91,7 +91,7 @@ documented platform or library limitation; **No** — not implemented.
 | Self account deletion with password and TOTP | Yes | Yes | Yes |
 | Manual key-pin reset | Yes | Yes | Yes |
 | OS keyring sessions and secrets | Browser storage | Keystore | Yes |
-| Optional passwordless restore after server and identity validation | Yes | Yes | Yes (requires an available, unlocked OS credential store) |
+| Automatic passwordless restore after server and identity validation | Yes | Yes | Yes (requires an available, unlocked OS credential store) |
 | Native rendering without WebView | n/a | Yes | Yes |
 | Linux AppImage with yggstack | n/a | APK | Yes |
 | Windows and macOS native release artifacts | n/a | No | Yes (portable ZIP + MSI, ad-hoc signed `.app` bundles; no Developer ID/Authenticode signing yet) |
@@ -106,8 +106,10 @@ documented platform or library limitation; **No** — not implemented.
 - During a call, automatic rerouting is limited to the same network and HTTPS
   origin on a working transport. The client does not infer a shared server
   identity from addresses in the discovered instance list.
-- A private CA is scoped to its exact HTTPS origin. Connectivity to a
-  deployment using a private CA requires the CA certificate from its operator.
+- The built-in Yggdrasil router certificate is pinned only for the default
+  Yggdrasil address and is checked for validity. Custom self-hosted instances
+  require a certificate trusted by the public WebPKI roots; manual private-CA
+  file selection is not exposed in the simplified desktop connection UI.
 - Screen audio capture uses a system monitor/loopback input device exposed by
   the OS audio stack (for example a PipeWire/ALSA monitor source). Systems that
   do not expose one will share screen video without screen audio, and the

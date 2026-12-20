@@ -15,6 +15,11 @@ use reqwest::{
     Client, Method, StatusCode, Url,
     header::{COOKIE, HeaderMap, SET_COOKIE},
 };
+use rustls::{
+    client::WebPkiServerVerifier,
+    client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+    pki_types::{CertificateDer, ServerName, UnixTime},
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::{net::TcpStream, sync::mpsc, time};
@@ -28,6 +33,96 @@ mod socks_http;
 use socks_http::SocksHttp;
 
 pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+const ROUTER_CERT_PEM: &[u8] = include_bytes!("../../../assets/router_certificate.pem");
+const ROUTER_YGG_HOST: &str = "200:da75:eb68:e589:12a9:ce76:3092:a3c8";
+
+fn pinned_router_certificate() -> Result<CertificateDer<'static>, Error> {
+    rustls_pemfile::certs(&mut Cursor::new(ROUTER_CERT_PEM))
+        .next()
+        .transpose()
+        .map_err(|_| Error::Certificate)?
+        .ok_or(Error::Certificate)
+}
+
+/// Trusts the built-in Belka router certificate only when it is presented for
+/// the built-in Yggdrasil address, and only while the certificate is valid.
+/// Every other host or certificate still uses normal WebPKI verification.
+#[derive(Debug)]
+struct PinnedRouterVerifier {
+    inner: Arc<WebPkiServerVerifier>,
+    pinned: CertificateDer<'static>,
+}
+
+impl PinnedRouterVerifier {
+    fn new(inner: Arc<WebPkiServerVerifier>) -> Result<Self, Error> {
+        Ok(Self {
+            inner,
+            pinned: pinned_router_certificate()?,
+        })
+    }
+}
+
+impl ServerCertVerifier for PinnedRouterVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        if server_name.to_str() == ROUTER_YGG_HOST
+            && end_entity.as_ref() == self.pinned.as_ref()
+        {
+            let (_, cert) = x509_parser::parse_x509_certificate(self.pinned.as_ref())
+                .map_err(|_| {
+                    rustls::Error::InvalidCertificate(rustls::CertificateError::BadEncoding)
+                })?;
+            let seconds = now.as_secs() as i64;
+            if seconds < cert.validity().not_before.timestamp() {
+                return Err(rustls::Error::InvalidCertificate(
+                    rustls::CertificateError::NotValidYet,
+                ));
+            }
+            if seconds > cert.validity().not_after.timestamp() {
+                return Err(rustls::Error::InvalidCertificate(
+                    rustls::CertificateError::Expired,
+                ));
+            }
+            return Ok(ServerCertVerified::assertion());
+        }
+        self.inner.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            now,
+        )
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 pub struct SavedSession {
@@ -235,20 +330,28 @@ impl Api {
                 return Err(Error::Certificate);
             }
             for cert in certs {
-                builder = builder.add_root_certificate(
-                    reqwest::Certificate::from_der(cert.as_ref())
-                        .map_err(|_| Error::Certificate)?,
-                );
                 roots.add(cert).map_err(|_| Error::Certificate)?;
             }
         }
-        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(|_| Error::Certificate)?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let webpki = WebPkiServerVerifier::builder_with_provider(
+            Arc::new(roots),
+            provider.clone(),
+        )
+        .build()
+        .map_err(|_| Error::Certificate)?;
+        let verifier: Arc<dyn ServerCertVerifier> = if network == Network::Ygg {
+            Arc::new(PinnedRouterVerifier::new(webpki)?)
+        } else {
+            webpki
+        };
+        let tls = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|_| Error::Certificate)?
+            .dangerous()
+            .with_custom_certificate_verifier(verifier)
+            .with_no_client_auth();
+        builder = builder.use_preconfigured_tls(tls.clone());
         let mut socks_http = None;
         let proxy = if let Some((url, host, port)) = proxy_url {
             if matches!(origin.host(), Some(url::Host::Ipv6(_))) {
@@ -963,6 +1066,38 @@ pub async fn upload_file(path: std::path::PathBuf) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_router_certificate_pins_only_the_default_ygg_instance() {
+        let pinned = pinned_router_certificate().unwrap();
+        let (_, cert) = x509_parser::parse_x509_certificate(pinned.as_ref()).unwrap();
+        assert!(cert.subject().to_string().contains("Belka on OpenWrt"));
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let inner =
+            WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
+                .build()
+                .unwrap();
+        let verifier = PinnedRouterVerifier::new(inner).unwrap();
+        let now = UnixTime::now();
+        let name = ServerName::try_from(ROUTER_YGG_HOST).unwrap();
+        assert!(verifier
+            .verify_server_cert(&pinned, &[], &name, &[], now)
+            .is_ok());
+        let other_name = ServerName::try_from("belka.example").unwrap();
+        assert!(verifier
+            .verify_server_cert(&pinned, &[], &other_name, &[], now)
+            .is_err());
+        let rcgen::CertifiedKey { cert, .. } =
+            rcgen::generate_simple_self_signed(vec![ROUTER_YGG_HOST.into()]).unwrap();
+        assert!(verifier
+            .verify_server_cert(cert.der(), &[], &name, &[], now)
+            .is_err());
+        let expired = UnixTime::since_unix_epoch(std::time::Duration::from_secs(4_102_444_800));
+        assert!(verifier
+            .verify_server_cert(&pinned, &[], &name, &[], expired)
+            .is_err());
+    }
 
     #[test]
     fn authenticated_routes_are_bound_to_origin_and_network() {

@@ -21,39 +21,45 @@ APPIMAGE_EXTRACT_AND_RUN=1 ./Belka-x86_64.AppImage
 
 ## Connecting
 
-On first launch, choose **Clearnet** or **Yggdrasil**. Belka checks the selected
-instance before showing login. On later launches it starts with the last
-reachable instance on the selected network. If Clearnet is unreachable during
-startup, Belka tries Yggdrasil. If a Yggdrasil instance is unreachable, Belka
-can try one alternative from the cached or bundled list. Credentials stay
-scoped to each instance even during fallback. Use **Cancel** to stop
-preparing a connection or **Instances** to choose a different address.
+On first launch choose **Clearnet — quick entry** or **Yggdrasil**. After the
+transport is ready, Belka shows **Server selection** grouped by network: pick a
+server or use **Add your server**. Selecting a server connects and opens login
+or restores its saved session. On later launches Belka connects the last
+reachable network and instance automatically. If Clearnet is unreachable,
+Belka tries Yggdrasil; if a Yggdrasil instance is unreachable, it can try one
+cached alternative. Credentials stay scoped to each instance. **Cancel** stops
+preparing a connection and **Go back to instances** on login returns to the
+server list.
 
-The instance picker groups named entries by network. It requests
-`/instances.json` from the current instance (or the default Clearnet instance
-before a connection is ready) and the lists from the Belka Android, Clearnet,
-and Yggdrasil repositories in parallel. After about four seconds, cached
-entries cover sources that did not respond. An `instances.json` in the Belka
-data directory takes priority over saved custom entries and remote lists. It
-uses the same `clearnet` and `ygg` arrays of `{"name": "...", "url": "https://..."}`
-as [`assets/instances.json`](assets/instances.json).
+The built-in Yggdrasil router certificate (`assets/router_certificate.pem`,
+the same certificate bundled in the Android app) is compiled into the client.
+It is trusted only for the built-in Yggdrasil address and only while valid, so
+the default Yggdrasil instance connects without manual certificate setup. All
+other hosts and certificates use normal WebPKI verification and hostname
+checking. No manual certificate, SOCKS5 or URL setup is needed for the default
+Clearnet and Yggdrasil instances; old saved connection overrides are ignored.
 
-Use **Settings → Connection → Switch instance** to change networks, servers,
-or advanced settings. An active or pending call must end before switching.
+Server lists are requested in parallel from the current instance and the Belka
+Android, Clearnet, and Yggdrasil repositories with a four-second deadline, then
+merged and cached. An `instances.json` in the Belka data directory takes
+priority over saved custom entries and remote lists. It uses the same
+`clearnet` and `ygg` arrays of `{"name": "...", "url": "https://..."}` as
+[`assets/instances.json`](assets/instances.json).
+
+**Settings → Connection** shows the current network and instance, with
+**Switch to Clearnet/Yggdrasil** and **Switch instance** actions. An active or
+pending call blocks switching, and network switching asks for confirmation.
 Accounts, sessions, key pins and trust settings are scoped to the network and
-instance. For a private CA, choose its PEM certificate in the picker and
-connect. If the file changes later, select it again to approve the change.
-HTTPS and WSS always verify the server certificate and hostname.
+instance.
 
-**Remember this session** saves the token and local identity unlock material
-in the operating system keyring (Secret Service on Linux, Credential Manager
-on Windows, Keychain on macOS). On a later launch, Belka validates the saved
-session and the account's public key through `/me` before opening chat. If
-the session has expired, the keyring is unavailable, or the identity cannot
-be validated, sign in with your password and TOTP if required. Older saved
-sessions need the password once before they can be used for automatic restore.
-The password is never saved, and the token and private key are not written to
-the settings database. Signing out disables automatic restoration for that
+Sessions are saved automatically using the operating system keyring (Secret
+Service on Linux, Credential Manager on Windows, Keychain on macOS): the token
+and local identity unlock material are stored there, while the password is
+never saved and the token/private key are not written to the settings database.
+On a later launch Belka validates the saved session and the account's public
+key through `/me` before opening chat. If the session has expired, the keyring
+is unavailable, or the identity cannot be validated, sign in with your password
+and TOTP if required. Signing out disables automatic restoration for that
 instance.
 
 ## Messaging and calls
@@ -64,15 +70,14 @@ Settings can enable or disable two-factor authentication. The setup dialog shows
 
 The server uses `/ws` for events and signaling, and a separate `/voice-media/{room}` WebSocket for primary media relay. On WebRTC-enabled instances, the desktop can also receive Opus audio over WebRTC, with signaling in `voice_signal` and relay fallback. Microphone audio, camera and screen video are sent over the relay. The operating system handles capture permissions.
 
-You can enter any number of comma-separated SOCKS5 addresses for the same
-Yggdrasil instance. Without an explicit proxy, Belka checks for a system
-route or a local SOCKS5 listener (`BELKA_SYSTEM_SOCKS`, `YGGDRASIL_SOCKS`, or
-`127.0.0.1:1080`) before starting `yggstack`. The distributed packages ship it
-next to the client. A source build can use an adjacent executable, an explicit
-`BELKA_YGGSTACK` path, or `yggstack` on `PATH`. Embedded startup allows up to
-180 seconds per attempt to reach an instance, rotating groups of four peers.
-Belka reuses a working node when switching between Yggdrasil instances.
-**Yggdrasil log** opens the rotating `yggstack.log` in the Belka data directory.
+For Yggdrasil, Belka checks for an existing system route or local SOCKS5
+listener (`BELKA_SYSTEM_SOCKS`, `YGGDRASIL_SOCKS`, or `127.0.0.1:1080`) before
+starting the bundled `yggstack` executable shipped next to the client. A
+source build can use an adjacent executable, `BELKA_YGGSTACK`, or `yggstack`
+on `PATH`. Embedded startup has a 180-second convergence budget and rotates
+groups of four peers. Belka reuses a working node when switching between
+Yggdrasil instances and writes a rotating `yggstack.log` in the Belka data
+directory.
 
 When idle, Belka checks the embedded connection every 30 seconds and attempts
 replacement after three failed checks. During calls it can reconnect via

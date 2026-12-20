@@ -42,7 +42,7 @@ impl Default for Settings {
             mute: false,
             autoplay: true,
             language: String::new(),
-            remember: false,
+            remember: true,
             network_chosen: false,
             last_clear: None,
             last_ygg: None,
@@ -79,10 +79,6 @@ fn session_slot(network: Network, origin: &str, user: &str) -> Option<keyring::E
         Sha256::digest(user.as_bytes())
     );
     keyring::Entry::new("Belka Desktop Sessions", &slot).ok()
-}
-
-fn route_slot(instance: &str) -> Option<keyring::Entry> {
-    keyring::Entry::new("Belka Desktop Routes", instance).ok()
 }
 
 fn device_slot(network: Network, origin: &str) -> Option<keyring::Entry> {
@@ -231,51 +227,6 @@ impl Store {
         Some(())
     }
 
-    pub fn save_route(&self, settings: &Settings) -> Option<()> {
-        // Only validated, unauthenticated SOCKS addresses and a public CA reference
-        // reach this table. Older versions stored these options in the keyring.
-        let route = Route {
-            ca: settings.ca.clone(),
-            ca_sha256: settings.ca_sha256.clone(),
-            proxy: settings.proxy.clone(),
-        };
-        self.0.lock().ok()?.execute(
-            "INSERT OR REPLACE INTO connection_routes VALUES (?1, ?2)",
-            params![instance_key(settings.network, &settings.endpoint), serde_json::to_string(&route).ok()?],
-        ).ok()?;
-        Some(())
-    }
-
-    pub fn route(&self, settings: &mut Settings) {
-        settings.ca.clear();
-        settings.ca_sha256 = None;
-        settings.proxy.clear();
-        let key = instance_key(settings.network, &settings.endpoint);
-        let stored: Option<String> = self.0.lock().ok().and_then(|db| {
-            db.query_row("SELECT value FROM connection_routes WHERE instance=?1", [&key], |row| row.get(0)).ok()
-        });
-        if let Some(route) = stored.map(|data| serde_json::from_str::<Route>(&data).ok())
-            .unwrap_or_else(|| legacy_route(&key))
-        {
-            settings.ca = route.ca;
-            settings.ca_sha256 = route.ca_sha256;
-            settings.proxy = route.proxy;
-        }
-    }
-}
-
-fn legacy_route(key: &str) -> Option<Route> {
-    let _guard = VAULT.lock().ok()?;
-    let data = Zeroizing::new(route_slot(key)?.get_secret().ok()?);
-    serde_json::from_slice(&data).ok()
-}
-
-#[derive(Serialize, Deserialize)]
-struct Route {
-    ca: PathBuf,
-    #[serde(default)]
-    ca_sha256: Option<String>,
-    proxy: String,
 }
 
 fn instance_key(network: Network, origin: &str) -> String {
