@@ -14,7 +14,7 @@ env:
   CMAKE_POLICY_VERSION_MINIMUM: '3.5'
   MACOSX_DEPLOYMENT_TARGET: '11.0'
   YGGSTACK_REV: dd5b2b2356da8dd8330ccdf6e9f6a83eef24ff63
-  BELKA_VERSION: '0.5.0'
+  BELKA_VERSION: '0.6.0'
 
 jobs:
   check:
@@ -212,6 +212,8 @@ jobs:
           cp "target/${{ matrix.target }}/release/belka-desktop.exe" stage/
           cp "$RUNNER_TEMP/yggstack.exe" stage/
           cp packaging/appimage/{yggstack.LICENSE,THIRD_PARTY_NOTICES} stage/
+          mkdir -p stage/font-licenses
+          cp assets/fonts/licenses/*.copyright stage/font-licenses/
           cp README.md LICENSE docs/FEATURE_PARITY.md RELEASE_NOTES.md stage/
           powershell.exe -NoProfile -Command "Compress-Archive -Path 'stage\\*' -DestinationPath 'dist-native\\Belka-Windows-x86_64.zip' -Force"
           choco install wixtoolset -y --no-progress
@@ -249,6 +251,8 @@ jobs:
           cp "target/${{ matrix.target }}/release/belka-desktop" "stage/Belka.app/Contents/MacOS/belka-desktop"
           install -m 755 "$RUNNER_TEMP/yggstack" "stage/Belka.app/Contents/MacOS/yggstack"
           cp packaging/appimage/{yggstack.LICENSE,THIRD_PARTY_NOTICES} "stage/Belka.app/Contents/Resources/"
+          mkdir -p "stage/Belka.app/Contents/Resources/font-licenses"
+          cp assets/fonts/licenses/*.copyright "stage/Belka.app/Contents/Resources/font-licenses/"
           mkdir -p "$RUNNER_TEMP/Belka.iconset"
           for size in 16 32 128 256 512; do
             sips -z "$size" "$size" assets/logo.png --out "$RUNNER_TEMP/Belka.iconset/icon_${size}x${size}.png"

@@ -177,3 +177,46 @@ When `/rtc-config` reports `mediaTransport: "webrtc"`, the desktop client:
   the native iced renderer; the flat themed surface remains intentional.
 - The website link-upgrade/HTTPS prompts and mobile sidebar hamburger are
   browser-only controls and are intentionally not shown in the native desktop.
+
+
+## v0.6.0 website 1:1 UI/UX pass
+
+- **Overlay and modal system:** desktop layers use one full-size stack in
+  website z-order; settings drawer, profile popover, floating Return to call
+  and modal stack are visible and hit-testable. Modal frames use website
+  colors/radius/padding, per-dialog widths and hidden-scroll bodies.
+- **Typography and fonts:** Noto Sans, Noto Sans CJK, Noto Sans Devanagari and
+  Noto Color Emoji are embedded in the executable and registered unconditionally
+  at startup; `Noto Sans` is the default iced font with website-matched
+  weights/line-height and no `BELKA_FONT_DIR` dependency.
+- **Canonical icons:** all `assets/icons/*.svg` come from the website inline
+  `<symbol>` definitions or exact inline SVG paths (workshop hammer, donation
+  hand/arrow, Android icon, laugh reaction, mic-off/headphones-off indicators).
+  Text glyph controls use the website glyphs (`×`, `↪`).
+- **Scrollbars:** every scrollable pane uses a hidden zero-width scrollbar
+  direction while keeping wheel/trackpad/touch/keyboard scrolling.
+- **Profile and emoji placement:** clickable names/avatars open a 340px,
+  18px-radius anchored profile card with exact header/fields/badge row/full-width
+  actions and nested admin/self-delete prompts. Badge emojis are never rendered
+  beside message authors or other nickname rows; only the profile popover shows
+  badge pills.
+- **Website modal catalog:** message actions, 340px four-column reaction picker
+  with close-after-pick, profile prompts, two-step donation-proof and
+  artist-badge prompts, media selects, keys/TOTP/patch dialogs, donation/payment,
+  workshop, public servers, server console tabs/role editor and profile
+  submodals use the shared stack/frame.
+- **Chat/composer parity:** website header hierarchy/tool sizing, message
+  avatar/bubble/author/reply/timestamp/reaction-chip geometry, 48px composer
+  buttons with 21px SVGs, reply banner and voice recording bar outside composer,
+  muted-state visibility matrix, clickable profile links.
+- **Settings/admin parity:** 400px right drawer with website section rules,
+  select-style privacy and language controls, Sound and video select controls,
+  loading state for admin fields, website button/hint/status wording and
+  two-step badge/donation requests.
+- **Calls:** website 360px call dialog with 76px avatar and 23px title,
+  workspace-level call overlay layering, green-tinted call toolbar controls,
+  SVG mute/deafen icons, reaction rail buttons with canonical heart/laugh SVG,
+  and a 0–100 participant volume slider mapped to the 0–1 mix range.
+- **Preserved/native limits:** Watch Together and the animated wind/pointer
+  canvas background remain documented native limitations (no WebView or fake
+  controls). Screen audio still requires an OS monitor/loopback device.

@@ -69,10 +69,21 @@ servers, create server, Donation, Workshop and Join by invitation; the Home
 sidebar has website-style group/DM prompts, conversations, friends, requests,
 invitations and friend search; the server sidebar shows channels and opens a
 tabbed **Server console** (Overview, Members, Roles, Channels). Usernames and
-avatars open an anchored profile popover. Right-clicking a message, a
-conversation, a call participant or a public server opens the matching action
-flow. Message replies, the ten-emoji reaction picker, live reaction chips and
-copy/delete/revoke actions match the web client.
+avatars open an anchored profile popover and its admin/self-delete submodals.
+Right-clicking a message, a conversation, a call participant or a public server
+opens the matching action flow. Message replies, the ten-emoji reaction picker
+with the website 4-column dialog, live reaction chips and copy/delete/revoke
+actions match the web client. Badge emojis appear only inside the profile
+popover, never beside message authors or other nickname lists.
+
+The client embeds Noto Sans, Noto Sans CJK, Noto Sans Devanagari and Noto Color
+Emoji fonts for consistent website-matched typography on Linux, Windows and
+macOS; `BELKA_FONT_DIR` is no longer required. Scrollable panes hide the native
+scrollbar while keeping wheel/trackpad/touch/keyboard scrolling, matching the
+clean website/Android look. All icons are canonical assets extracted from the
+website's inline symbols and inline SVG paths. Settings, privacy, language and
+Sound and video controls use native dropdown selectors where the website uses
+`<select>`.
 
 The settings button opens the website-style right-side drawer: Profile,
 Privacy, Notifications, Voice messages, Theme, Nickname, Badge, Language,
