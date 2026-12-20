@@ -46,6 +46,8 @@ and Android client.
 - `SHA256SUMS` — checksums for the Linux release artifacts.
 - `FEATURE_PARITY.md` — truthful web/Android/Rust feature matrix and remaining
   limitations.
+- `belka-desktop-live.png` — real Xvfb capture of the Linux AppImage login
+  window produced during smoke validation.
 
 Windows and macOS artifacts do not yet carry a Developer ID / Authenticode
 certificate; the macOS bundles are ad-hoc signed, and Gatekeeper or SmartScreen
@@ -53,9 +55,23 @@ confirmation may be required until release signing credentials are configured.
 
 ## Verification
 
-GitHub Actions builds with the locked dependency graph on Linux, Windows and
-macOS, runs `cargo check --all-targets`, unit tests for crypto, protocol/API,
-media and the desktop crate, Web Crypto interoperability vectors, a live
-reference-server integration test (registration, encrypted messages, web-client
-reply, voice relay, calls and server channel invites), real screenshot
-validation, and AppImage launch smoke tests.
+This release was validated from the locked sources with local toolchains:
+
+- `cargo check --workspace --all-targets` and `cargo test` for `belka-crypto`
+  (Web Crypto vectors), `belka-api` (typed HTTP errors, cookie jar, Android wire
+  contract, control socket reconnect and a live reference-server run covering
+  registration, encrypted messages, a Web Crypto reply, relay media and calls),
+  `belka-media`, `belka-webrtc` (receive-only negotiation and Opus decode) and
+  `belka-desktop` (key-pin reset against SQLite, defaults and localization).
+- The Linux x86-64 AppImage was built in Ubuntu 24.04 with the bundled X11,
+  Wayland, EGL/GL/Vulkan loaders and yggstack, then launched under Xvfb with
+  both the tiny-skia and wgpu Vulkan renderers; a live window capture was
+  validated by `scripts/validate_screenshots.py`.
+- The macOS arm64 and x86-64 `.app` bundles were built on macOS and ad-hoc
+  signed. The Windows binary, portable ZIP and MSI were cross-built from the
+  same sources.
+
+The included GitHub Actions workflow mirrors these checks and publishes the
+same platform assets. On this release the repository account's Actions minutes
+quota was exhausted (jobs failed at startup before executing steps), so assets
+were produced locally from the same commit and verified as described above.

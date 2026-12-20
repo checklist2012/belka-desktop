@@ -17,7 +17,7 @@
             <File
               Id="BelkaDesktopExe"
               Name="belka-desktop.exe"
-              Source="target\x86_64-pc-windows-msvc\release\belka-desktop.exe"
+              Source="target/x86_64-pc-windows-msvc/release/belka-desktop.exe"
               KeyPath="yes" />
           </Component>
         </Directory>

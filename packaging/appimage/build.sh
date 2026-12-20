@@ -48,6 +48,8 @@ for lib in libasound.so.2 libxkbcommon.so.0 libxkbcommon-x11.so.0 \
     libxcb.so.1 libxcb-randr.so.0 libxcb-xkb.so.1 libxcb-shm.so.0 \
     libxcb-render.so.0 libxcb-xfixes.so.0 libxcb-shape.so.0 \
     libX11.so.6 libX11-xcb.so.1 libXau.so.6 libXdmcp.so.6 libXext.so.6 \
+    libXcursor.so.1 libXinerama.so.1 libXi.so.6 libXrandr.so.2 \
+    libXfixes.so.3 libXcomposite.so.1 libXtst.so.6 \
     libEGL.so.1 libGL.so.1 libGLX.so.0 libGLdispatch.so.0 \
     libgbm.so.1 libdrm.so.2 libvulkan.so.1; do
     source=$(ldconfig -p | awk -v name="$lib" '$1 == name && !found { print $NF; found = 1 }')
