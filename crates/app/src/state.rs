@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
-    sync::{atomic::Ordering, Arc},
+    sync::{atomic::Ordering, Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -231,6 +231,19 @@ impl ChatMessage {
             error,
         }
     }
+    fn display_text(&self, language: crate::text::Language) -> String {
+        if let Some(voice) = &self.voice {
+            let _ = voice;
+            return language.get("Voice message").to_owned();
+        }
+        if let Some(file) = &self.file {
+            return format!("📎 {}", file.name);
+        }
+        if !self.invite_codes.is_empty() {
+            return language.get("Server invitation").to_owned();
+        }
+        self.body.clone()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -348,6 +361,11 @@ pub struct Call {
     video_tx: Option<mpsc::Sender<video::Capture>>,
     recipients: Option<watch::Sender<Vec<i64>>>,
     pub attempts: u8,
+    pub media_failed: bool,
+    pub pending_captures: HashSet<video::Source>,
+    pub remote_media: HashMap<i64, (bool, bool)>,
+    pub remote_screen_watch: HashSet<i64>,
+    pub screen_status: String,
     pub started: Instant,
     pub rtc_enabled: bool,
     pub rtc_bridge: bool,
@@ -501,6 +519,8 @@ pub enum Ui {
                 Vec<ChatMessage>,
                 Vec<Member>,
                 HashMap<String, belka_protocol::InvitePreview>,
+                i64,
+                bool,
             ),
             String,
         >,
@@ -515,6 +535,7 @@ pub enum Ui {
     Run(Action),
     Finished(u64, Result<Option<(i64, String)>, String>),
     Search,
+    SearchTimer(u64),
     Found(u64, String, Result<Vec<Profile>, String>),
     Roster,
     Profile(i64, ProfileAnchor),
@@ -571,11 +592,25 @@ pub enum Ui {
     BlockDmLoaded(u64, i64, Result<Profile, String>),
     Zoom((i64, u8)),
     Capture(video::Source),
+    CaptureReady(
+        u64,
+        u64,
+        video::Source,
+        Result<
+            (
+                Arc<Mutex<Option<video::CaptureHandle>>>,
+                Arc<Mutex<Option<oneshot::Receiver<video::Source>>>>,
+            ),
+            String,
+        >,
+    ),
     CaptureEnded(u64, video::Source),
+    MonitorsLoaded(u64, Vec<(u32, String)>),
     ExpireVideo,
     Relay(u64, u64, Notice),
     Rejoin(u64, u64),
     Tick,
+    RetryMedia,
     OpenDialog(Dialog),
     DeleteAccount,
     PatchNotes,
@@ -607,6 +642,7 @@ pub enum Ui {
     StatsLoaded(Result<PublicStats, String>),
     SaveDonation(String),
     AllowNotifications,
+    NotificationsChecked(bool),
     DmPolicyChoice(String),
     TotpStatus(String),
     PatchEditOpen(i64),
@@ -640,6 +676,7 @@ pub enum Ui {
     },
     InviteFriendChoice(String),
     RoleColorCycle,
+    RoleColorPick,
     MixVolumeAbs(i64, f32),
     Noop,
 }
@@ -697,9 +734,21 @@ pub enum Dialog {
         channel: i64,
         name: String,
         voice: bool,
+        console: bool,
+    },
+    DeleteConversationConfirm {
+        conversation: i64,
+        label: String,
+        group: bool,
     },
     DeleteServerConfirm {
         server: i64,
+        name: String,
+        public: bool,
+    },
+    DeleteRoleConfirm {
+        server: i64,
+        role: i64,
         name: String,
     },
     MemberModerationConfirm {
@@ -736,6 +785,12 @@ pub struct App {
     pub totp_busy: bool,
     pub busy: bool,
     pub status: String,
+    pub status_error: bool,
+    pub toasts: Vec<(String, std::time::Instant, bool)>,
+    pub settings_status: String,
+    pub settings_status_at: Option<Instant>,
+    pub pending_profile_save: bool,
+    pub pending_admin_action: bool,
     pub connected: bool,
     pub online: Option<Arc<Online>>,
     pub instances: Vec<(Network, Instance)>,
@@ -745,6 +800,11 @@ pub struct App {
     pub server_url: String,
     pub discovering: bool,
     pub conversations: Vec<Conversation>,
+    pub conversation_activity: HashMap<i64, i64>,
+    pub search_generation: u64,
+    pub search_loading: bool,
+    pub found_query: String,
+    pub refresh_search_on_finish: bool,
     pub lists: Arc<Lists>,
     pub channels: Vec<Channel>,
     pub server: Option<i64>,
@@ -772,6 +832,7 @@ pub struct App {
     pub rtc_config: RtcConfig,
     pub mute_until: Option<Instant>,
     pub playing: Option<i64>,
+    pub voice_loading: Option<i64>,
     pub voice_played: HashSet<i64>,
     pub voice_errors: HashMap<i64, String>,
     pub recording_since: Option<Instant>,
@@ -779,6 +840,7 @@ pub struct App {
     pub call: Option<Call>,
     pub controls: Arc<Controls>,
     pub available_calls: HashMap<i64, bool>,
+    pub available_call_members: HashMap<i64, Vec<belka_protocol::VoiceUser>>,
     pub invite_previews: HashMap<String, belka_protocol::InvitePreview>,
     pub patch_notes: Vec<belka_protocol::PatchNote>,
     pub public_servers: Vec<belka_protocol::PublicServer>,
@@ -839,8 +901,12 @@ pub struct App {
     pub donation_error: String,
     pub console_loading: bool,
     pub console_error: String,
+    pub console_status: String,
+    pub pending_channel_create: bool,
+    pending_member_role: Option<i64>,
+    pending_moderation: Option<i64>,
     pub patch_notes_loaded: bool,
-    pub admin_update_notice: Option<(String, Instant)>,
+    pub admin_update_notice: Option<(Vec<String>, Instant)>,
     pub admin_update_checked: bool,
     pub admin_update_pending: bool,
     pub pending_join_server: bool,
@@ -865,6 +931,12 @@ pub struct App {
     pub uploading: bool,
     pub pending_upload_path: Option<PathBuf>,
     pub history_reset_at: Option<Instant>,
+    pub older_available: bool,
+    pub history_floor: i64,
+    pub weekly_history: bool,
+    pub anim: f32,
+    pub upload_progress: f32,
+    blocked_peers: HashSet<i64>,
     store: Option<Arc<Store>>,
     prepared: Option<Prepared>,
     connection_task: Option<iced::task::Handle>,
@@ -1029,6 +1101,12 @@ impl App {
             totp_busy: false,
             busy: false,
             status: String::new(),
+            status_error: false,
+            toasts: Vec::new(),
+            settings_status: String::new(),
+            settings_status_at: None,
+            pending_profile_save: false,
+            pending_admin_action: false,
             connected: false,
             online: None,
             instances: vec![],
@@ -1038,6 +1116,11 @@ impl App {
             server_url: String::new(),
             discovering: false,
             conversations: vec![],
+            conversation_activity: HashMap::new(),
+            search_generation: 0,
+            search_loading: false,
+            found_query: String::new(),
+            refresh_search_on_finish: false,
             lists: Arc::default(),
             channels: vec![],
             server: None,
@@ -1064,6 +1147,7 @@ impl App {
             message_limit: 500,
             rtc_config: RtcConfig::default(),
             playing: None,
+            voice_loading: None,
             voice_played: HashSet::new(),
             voice_errors: HashMap::new(),
             recording_since: None,
@@ -1071,6 +1155,7 @@ impl App {
             call: None,
             controls: Arc::default(),
             available_calls: HashMap::new(),
+            available_call_members: HashMap::new(),
             invite_previews: HashMap::new(),
             patch_notes: Vec::new(),
             public_servers: Vec::new(),
@@ -1103,13 +1188,13 @@ impl App {
             console_members: Vec::new(),
             console_loaded: None,
             admin_loaded: false,
-            adm_message_limit: String::new(),
-            adm_history_limit: String::new(),
-            adm_text_channels: String::new(),
-            adm_voice_channels: String::new(),
-            adm_voice_limit: String::new(),
-            adm_group_limit: String::new(),
-            adm_voice_msg_limit: String::new(),
+            adm_message_limit: "500".into(),
+            adm_history_limit: "100000".into(),
+            adm_text_channels: "4".into(),
+            adm_voice_channels: "2".into(),
+            adm_voice_limit: "8".into(),
+            adm_group_limit: "8".into(),
+            adm_voice_msg_limit: "10".into(),
             adm_weekly: false,
             adm_auto_update: true,
             adm_webrtc: false,
@@ -1131,6 +1216,10 @@ impl App {
             donation_error: String::new(),
             console_loading: false,
             console_error: String::new(),
+            console_status: String::new(),
+            pending_channel_create: false,
+            pending_member_role: None,
+            pending_moderation: None,
             patch_notes_loaded: false,
             admin_update_notice: None,
             admin_update_checked: false,
@@ -1157,6 +1246,12 @@ impl App {
             uploading: false,
             pending_upload_path: None,
             history_reset_at: None,
+            older_available: false,
+            history_floor: 0,
+            weekly_history: false,
+            anim: 0.0,
+            upload_progress: 0.0,
+            blocked_peers: HashSet::new(),
             mute_until: None,
             store,
             prepared: None,
@@ -1244,7 +1339,7 @@ impl App {
             }) => Some(Ui::Ptt(false)),
             _ => None,
         });
-        let tick = iced::time::every(Duration::from_secs(1)).map(|_| Ui::Tick);
+        let tick = iced::time::every(Duration::from_millis(250)).map(|_| Ui::Tick);
         if self
             .call
             .as_ref()
@@ -1271,13 +1366,20 @@ impl App {
                 Field::Search => {
                     self.search = value;
                     let query = self.search.trim().to_owned();
+                    self.search_generation = self.search_generation.wrapping_add(1);
                     if query.is_empty() {
                         self.found.clear();
+                        self.found_query.clear();
+                        self.search_loading = false;
                         return Task::none();
                     }
+                    self.found.clear();
+                    self.found_query.clear();
+                    self.search_loading = true;
+                    let generation = self.search_generation;
                     return Task::perform(
                         tokio::time::sleep(Duration::from_millis(300)),
-                        move |_| Ui::Search,
+                        move |_| Ui::SearchTimer(generation),
                     );
                 }
                 Field::Name => self.name = value.chars().take(48).collect(),
@@ -1289,17 +1391,18 @@ impl App {
                 Field::BadgeNote => self.badge_note = value,
                 Field::CallAdd => self.group_user = value,
                 Field::AudioOutput => {
+                    self.controls.set_output_device(value.clone());
                     self.settings.output_device = value;
                     self.save();
-                    self.restart_media();
                 }
                 Field::Microphone => {
+                    self.controls.set_microphone_device(value.clone());
                     self.settings.microphone = value;
                     self.save();
-                    self.restart_media();
                 }
                 Field::ScreenAudio => {
-                    self.settings.screen_audio = value;
+                    self.settings.screen_audio = value.clone();
+                    self.controls.set_screen_audio_device(value);
                     self.save();
                     self.media_status = self
                         .language
@@ -1343,12 +1446,7 @@ impl App {
                     self.role_color = value;
                 }
                 Field::RoleRank => {
-                    let value: String = value
-                        .chars()
-                        .filter(|c| c.is_ascii_digit())
-                        .take(2)
-                        .collect();
-                    self.role_rank = value;
+                    self.role_rank = value.chars().take(6).collect();
                 }
                 Field::DonationUrl => self.donation_url = value.chars().take(1000).collect(),
                 Field::RoleName => self.role_name = value.chars().take(32).collect(),
@@ -1643,6 +1741,7 @@ impl App {
             }
             Ui::Ptt(held) => {
                 let allow = self.settings.push_to_talk
+                    && self.window_focused
                     && self
                         .call
                         .as_ref()
@@ -1689,6 +1788,8 @@ impl App {
                 match result {
                     Ok(channels) => {
                         self.channels = channels;
+                        self.console_error.clear();
+                        self.console_status.clear();
                         if self.pending_auto_open_channel {
                             self.pending_auto_open_channel = false;
                             if let Some(first) = self
@@ -1712,8 +1813,14 @@ impl App {
             }
             Ui::Latest(gen, rev, result) if gen == self.generation && rev == self.list_revision => {
                 match result {
-                    Ok(items) => self.conversations = items,
-                    Err(e) => self.status = e,
+                    Ok(items) => {
+                        self.conversations = items;
+                        self.sort_conversations();
+                    }
+                    Err(e) => {
+                        self.status_error = true;
+                        self.status = e;
+                    }
                 }
             }
             Ui::Lists(gen, lists) if gen == self.generation => {
@@ -1729,6 +1836,10 @@ impl App {
                     );
                     if self.panel != Panel::Settings || !self.bio_dirty {
                         self.bio = profile.bio.clone();
+                        if self.panel == Panel::Settings {
+                            self.bio_editor =
+                                iced::widget::text_editor::Content::with_text(&self.bio);
+                        }
                     }
                     if self.panel != Panel::Settings || !self.dm_policy_dirty {
                         self.dm_policy = profile.dm_policy.clone();
@@ -1740,17 +1851,28 @@ impl App {
                 let invite = (self.call.is_none())
                     .then(|| lists.calls.first().cloned())
                     .flatten();
+                let mut active_members = HashMap::new();
                 let active_calls: Vec<(i64, bool)> = lists
                     .active_calls
                     .iter()
                     .filter_map(|row| {
+                        let id = row.get("id").and_then(Value::as_i64)?;
+                        if let Some(members) = row.get("members") {
+                            if let Ok(users) = serde_json::from_value::<
+                                Vec<belka_protocol::VoiceUser>,
+                            >(members.clone())
+                            {
+                                active_members.insert(id, users);
+                            }
+                        }
                         Some((
-                            row.get("id").and_then(Value::as_i64)?,
+                            id,
                             row.get("group").and_then(Value::as_bool).unwrap_or(false),
                         ))
                     })
                     .collect();
                 self.available_calls = active_calls.into_iter().collect();
+                self.available_call_members = active_members;
                 self.lists = lists;
                 let admin_task = self.maybe_check_admin_updates();
                 if let Some(invite) = invite {
@@ -1770,15 +1892,36 @@ impl App {
             {
                 self.loading = false;
                 match result {
-                    Ok((messages, members, previews)) => {
+                    Ok((messages, members, previews, floor, weekly)) => {
                         if !older {
+                            let previous_first = self.messages.first().map(|m| m.wire.id);
+                            if floor > self.history_floor {
+                                if previous_first.is_some_and(|first| first < floor) {
+                                    self.history_reset_at = Some(Instant::now());
+                                }
+                                self.history_floor = floor;
+                            }
+                            self.weekly_history = weekly;
                             self.members = members;
+                            self.older_available = weekly && messages.len() == 100;
+                        } else {
+                            self.older_available = messages.len() == 100;
                         }
                         for (code, preview) in previews {
                             self.invite_previews.insert(code, preview);
                         }
+                        let floor = self.history_floor;
                         for item in messages {
+                            if item.wire.id < floor {
+                                continue;
+                            }
                             self.insert_message(item);
+                        }
+                        if !older {
+                            if let Some(last) = self.messages.last() {
+                                self.conversation_activity.insert(id, last.wire.created_at);
+                                self.sort_conversations();
+                            }
                         }
                         return if older {
                             Task::none()
@@ -1786,7 +1929,7 @@ impl App {
                             scrollable::snap_to(message_scroll(), scrollable::RelativeOffset::END)
                         };
                     }
-                    Err(e) => self.status = e,
+                    Err(e) => self.message_status = e,
                 }
             }
             Ui::More => {
@@ -1794,13 +1937,18 @@ impl App {
                     return self.load_chat(id, true);
                 }
             }
-            Ui::Send => return self.send(),
+            Ui::Send => {
+                self.message_status.clear();
+                return self.send();
+            }
             Ui::SentDraft(gen, id, draft, reply, result) if gen == self.generation => {
                 self.sending = false;
                 if let Err(e) = result {
+                    self.message_status = e.clone();
                     self.status = e;
                     return self.mute_time();
                 }
+                self.message_status.clear();
                 if self.room() == Some(id) {
                     if self.draft == draft && self.reply.as_ref().map(|r| r.id) == reply {
                         self.draft.clear();
@@ -1915,34 +2063,60 @@ impl App {
                         }
                     }
                 }
-                if result.is_err() {
+                let finished_err = result.as_ref().err().cloned();
+                let was_admin_action = self.pending_admin_action;
+                let was_badge_review = self.badge_review_pending.is_some();
+                if let Some(e) = finished_err.clone() {
                     self.pending_success = None;
                     self.reaction_pending = None;
+                    self.pending_profile_save = false;
+                    self.pending_admin_action = false;
+                    self.status_error = true;
                     if self.cleanup_pending {
                         self.cleanup_pending = false;
                     }
-                    if let Err(e) = &result {
-                        match self.dialogs.last() {
-                            Some(Dialog::ServerConsole(_)) => {
-                                self.console_loading = false;
-                                self.console_error = e.clone();
-                            }
-                            Some(Dialog::PatchNotes) => self.patch_error = e.clone(),
-                            Some(Dialog::BadgeRequests) => self.badge_error = e.clone(),
-                            Some(Dialog::PublicServers) => self.public_error = e.clone(),
-                            Some(Dialog::Donation) | Some(Dialog::ConfigurePayment) => {
-                                self.donation_error = e.clone();
-                            }
-                            _ => {}
+                    self.console_status.clear();
+                    match self.dialogs.last() {
+                        Some(Dialog::ServerConsole(_)) => {
+                            self.console_loading = false;
+                            self.console_error = e.clone();
                         }
+                        Some(Dialog::PatchNotes) => {
+                            self.patch_error = e.clone();
+                        }
+                        Some(Dialog::BadgeRequests) => {
+                            self.badge_error = e.clone();
+                        }
+                        Some(Dialog::PublicServers) => {
+                            self.public_error = e.clone();
+                        }
+                        Some(Dialog::Donation) | Some(Dialog::ConfigurePayment) => {
+                            self.donation_error = e.clone();
+                        }
+                        _ => {}
                     }
-                    if self.pending_profile_delete.take().is_some() {
-                        // Preserve the open profile when deletion failed.
+                    if self.pending_profile_save {
+                        self.settings_status = e.clone();
+                        self.settings_status_at = Some(Instant::now());
                     }
+                    if was_admin_action {
+                        self.admin_status = e;
+                    }
+                    // keep global status for toast unless inline targeted
                 } else if let Some(key) = self.pending_success.take() {
+                    self.status_error = false;
                     self.status = self.language.get(key).into();
                     if key == "Limits saved" {
                         self.admin_status = self.status.clone();
+                    }
+                    if key == "Saved" {
+                        self.bio_dirty = false;
+                        self.dm_policy_dirty = false;
+                        self.settings_status = self.language.get("Saved").into();
+                        self.settings_status_at = Some(Instant::now());
+                    }
+                    if self.pending_admin_action {
+                        self.admin_status = self.language.get(key).into();
                     }
                     if key == "Patch note saved" {
                         self.patch_edit_id = None;
@@ -1950,6 +2124,29 @@ impl App {
                         self.patch_editor = iced::widget::text_editor::Content::new();
                         self.patch_error.clear();
                     }
+                }
+                if self.pending_profile_save && finished_err.is_none() {
+                    self.pending_profile_save = false;
+                }
+                if self.pending_admin_action && finished_err.is_none() {
+                    self.pending_admin_action = false;
+                }
+                self.pending_member_role = None;
+                self.pending_moderation = None;
+                if finished_err.is_some() {
+                    self.pending_channel_create = false;
+                }
+                if self.pending_channel_create {
+                    if finished_err.is_none() {
+                        self.channel_name.clear();
+                        self.channel_kind = "text".into();
+                    }
+                    self.pending_channel_create = false;
+                }
+                if finished_err.is_none()
+                    && matches!(self.dialogs.last(), Some(Dialog::ServerConsole(_)))
+                {
+                    self.console_status = self.status.clone();
                 }
                 if action_ok {
                     if let Some(id) = self.pending_profile_delete.take() {
@@ -1982,6 +2179,12 @@ impl App {
                             self.pending_join_server = false;
                             self.dialogs.clear();
                         }
+                        if self.refresh_search_on_finish {
+                            self.refresh_search_on_finish = false;
+                            if !self.search.trim().is_empty() {
+                                tasks.push(self.search());
+                            }
+                        }
                         if let Some(id) = self.server {
                             tasks.push(self.load_channels(id));
                             tasks.push(self.load_roles(id));
@@ -1999,6 +2202,14 @@ impl App {
                         }
                         if let Some(message_id) = self.reaction_pending.take() {
                             tasks.push(self.load_reactions(message_id));
+                        }
+                        if was_badge_review {
+                            if let Some(id) = self.mine() {
+                                tasks.push(self.load_profile(id));
+                            }
+                            if let Some(profile) = self.lists.profile.as_ref() {
+                                let _ = profile;
+                            }
                         }
                         match self.dialogs.last() {
                             Some(Dialog::PatchNotes) => tasks.push(self.load_patch_notes()),
@@ -2027,12 +2238,24 @@ impl App {
                 }
             }
             Ui::Search => return self.search(),
+            Ui::SearchTimer(generation) if generation == self.search_generation => {
+                return self.search()
+            }
             Ui::Found(gen, query, result)
                 if gen == self.generation && self.search.trim() == query =>
             {
+                self.search_loading = false;
                 match result {
-                    Ok(found) => self.found = found,
-                    Err(e) => self.status = e,
+                    Ok(found) => {
+                        if gen == self.generation && self.search.trim() == query {
+                            self.found = found;
+                            self.found_query = query;
+                        }
+                    }
+                    Err(e) => {
+                        self.status_error = true;
+                        self.status = e;
+                    }
                 }
             }
             Ui::Roster => self.show_roster = !self.show_roster,
@@ -2045,7 +2268,34 @@ impl App {
                 self.cursor_y = y;
             }
             Ui::AllowNotifications => {
-                self.status = self.language.get("Notifications enabled").into();
+                return Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(|| {
+                            notify_rust::Notification::new()
+                                .appname("Belka")
+                                .summary("Belka")
+                                .body("Notifications enabled")
+                                .show()
+                                .is_ok()
+                        })
+                        .await
+                        .unwrap_or(false)
+                    },
+                    Ui::NotificationsChecked,
+                );
+            }
+            Ui::NotificationsChecked(ok) => {
+                self.settings.mute = !ok;
+                self.save();
+                self.status_error = !ok;
+                self.status = self
+                    .language
+                    .get(if ok {
+                        "Notifications enabled"
+                    } else {
+                        "Notifications denied"
+                    })
+                    .into();
             }
             Ui::DmPolicyChoice(policy) => {
                 self.dm_policy = if policy == "friends" {
@@ -2174,6 +2424,7 @@ impl App {
                 if focused {
                     return self.mark_read();
                 }
+                self.controls.ptt_held.store(false, Ordering::Relaxed);
             }
             Ui::Reply(reply) => self.reply = Some(reply),
             Ui::Unreply => self.reply = None,
@@ -2222,6 +2473,7 @@ impl App {
             }
             Ui::Uploaded(gen, id, result) if gen == self.generation && self.room() == Some(id) => {
                 self.uploading = false;
+                self.upload_progress = 0.0;
                 match result {
                     Ok(Some(text)) => {
                         self.message_status.clear();
@@ -2238,7 +2490,11 @@ impl App {
                 }
             }
             Ui::Link(url) if external_link(&url) => {
-                self.dialogs.push(Dialog::Confirm(Action::OpenLink(url)));
+                let opened = open::that_detached(&url).is_ok();
+                if !opened {
+                    self.status_error = true;
+                    self.status = self.language.get("Could not open link").into();
+                }
             }
             Ui::PlayVoice(id) => return self.voice_clip(id),
             Ui::RecordVoice | Ui::StartRecording if self.can_record_voice() => {
@@ -2266,10 +2522,12 @@ impl App {
             Ui::VoiceClip(gen, sequence, id, result)
                 if gen == self.generation
                     && sequence == self.playback_sequence
-                    && self.playing == Some(id) =>
+                    && self.voice_loading == Some(id) =>
             {
+                self.voice_loading = None;
                 match result {
                     Ok(bytes) => {
+                        self.playing = Some(id);
                         self.voice_errors.remove(&id);
                         let (stop, rx) = oneshot::channel();
                         self.stop_sound = Some(stop);
@@ -2308,7 +2566,7 @@ impl App {
                 self.stop_sound = None;
                 if finished {
                     self.voice_played.insert(id);
-                    if self.settings.autoplay {
+                    if self.settings.autoplay && self.voice_owner(id) != self.mine() {
                         if let Some(next) = self.next_unplayed_voice(id) {
                             return self.voice_clip(next);
                         }
@@ -2340,7 +2598,7 @@ impl App {
                         ));
                     }
                     if !parts.is_empty() {
-                        self.admin_update_notice = Some((parts.join("\n"), Instant::now()));
+                        self.admin_update_notice = Some((parts, Instant::now()));
                     }
                 }
             }
@@ -2424,6 +2682,8 @@ impl App {
                         Dialog::Confirm(_)
                             | Dialog::DeleteChannelConfirm { .. }
                             | Dialog::DeleteServerConfirm { .. }
+                            | Dialog::DeleteRoleConfirm { .. }
+                            | Dialog::DeleteConversationConfirm { .. }
                             | Dialog::MemberModerationConfirm { .. }
                     )
                 ) {
@@ -2610,12 +2870,21 @@ impl App {
                 if let Some(Dialog::ServerConsole(current)) = self.dialogs.last_mut() {
                     *current = tab;
                 }
-                self.console_loading = true;
+                self.console_loading = false;
                 self.console_error.clear();
+                self.console_status.clear();
                 match tab {
-                    ConsoleTab::Overview => {}
+                    ConsoleTab::Overview => {
+                        if let Some(server) = self
+                            .server
+                            .and_then(|id| self.lists.servers.iter().find(|server| server.id == id))
+                        {
+                            self.name = server.name.clone();
+                        }
+                    }
                     ConsoleTab::Members => {
                         if let Some(id) = self.server {
+                            self.console_loading = true;
                             return Task::batch([
                                 self.load_console_members(id),
                                 self.load_roles(id),
@@ -2624,6 +2893,7 @@ impl App {
                     }
                     ConsoleTab::Roles => {
                         if let Some(id) = self.server {
+                            self.console_loading = true;
                             return Task::batch([
                                 self.load_roles(id),
                                 self.load_console_members(id),
@@ -2632,6 +2902,7 @@ impl App {
                     }
                     ConsoleTab::Channels => {
                         if let Some(id) = self.server {
+                            self.console_loading = true;
                             return self.load_channels(id);
                         }
                     }
@@ -2640,6 +2911,11 @@ impl App {
             Ui::ChannelKind(kind) => self.channel_kind = kind.to_owned(),
             Ui::InviteFriendChoice(username) => {
                 self.invite_friend_username = username;
+            }
+            Ui::RoleColorPick => {
+                return iced::widget::text_input::focus(iced::widget::text_input::Id::new(
+                    "role-color",
+                ));
             }
             Ui::RoleColorCycle => {
                 const PRESETS: [&str; 7] = [
@@ -2670,6 +2946,7 @@ impl App {
                         channel,
                         name,
                         voice,
+                        console: false,
                     });
                 }
             }
@@ -2682,7 +2959,7 @@ impl App {
             Ui::PromptSubmit => return self.prompt_submit(),
             Ui::CopyMessage(id) => {
                 if let Some(item) = self.messages.iter().find(|item| item.wire.id == id) {
-                    let body = item.body.clone();
+                    let body = item.display_text(self.language);
                     if matches!(self.dialogs.last(), Some(Dialog::MessageActions(_))) {
                         self.dialogs.pop();
                     }
@@ -2695,7 +2972,7 @@ impl App {
                     self.reply = Some(Reply {
                         id: item.wire.id,
                         author: item.wire.sender.username.clone(),
-                        text: item.body.chars().take(240).collect(),
+                        text: item.display_text(self.language).chars().take(240).collect(),
                     });
                     if matches!(self.dialogs.last(), Some(Dialog::MessageActions(_))) {
                         self.dialogs.pop();
@@ -2827,6 +3104,8 @@ impl App {
                     Ok(members) => {
                         self.console_members = members;
                         self.console_loaded = Some(id);
+                        self.console_error.clear();
+                        self.console_status.clear();
                     }
                     Err(e) => {
                         if matches!(self.dialogs.last(), Some(Dialog::ServerConsole(_))) {
@@ -2866,15 +3145,72 @@ impl App {
             Ui::BlockDmLoaded(gen, peer, result) if gen == self.generation => match result {
                 Ok(profile) => {
                     if profile.blocked_by_me {
-                        return self.action(Action::BlockUser(peer, false));
+                        self.blocked_peers.insert(peer);
+                        self.dialogs
+                            .push(Dialog::Confirm(Action::BlockUser(peer, false)));
+                    } else {
+                        self.blocked_peers.remove(&peer);
+                        self.dialogs
+                            .push(Dialog::Confirm(Action::BlockUser(peer, true)));
                     }
-                    self.dialogs
-                        .push(Dialog::Confirm(Action::BlockUser(peer, true)));
                 }
-                Err(e) => self.status = e,
+                Err(e) => {
+                    self.status_error = true;
+                    self.status = e;
+                }
             },
             Ui::Capture(source) => return self.capture(source),
+            Ui::CaptureReady(gen, sequence, source, result) if gen == self.generation => {
+                let error_text = result
+                    .as_ref()
+                    .err()
+                    .map(|error| self.capture_error_text(source, error));
+                let mut ended = None;
+                let mut finish = false;
+                if let Some(call) = &mut self.call {
+                    if call.pending_captures.contains(&source) {
+                        call.pending_captures.remove(&source);
+                        match result {
+                            Ok((handle, receiver)) => {
+                                let handle = handle.lock().ok().and_then(|mut slot| slot.take());
+                                ended = receiver.lock().ok().and_then(|mut slot| slot.take());
+                                if let Some(handle) = handle {
+                                    let old = call.captures.insert(source, (sequence, handle));
+                                    drop(old);
+                                    if source == video::Source::Screen {
+                                        self.controls.screen_audio.store(true, Ordering::Relaxed);
+                                        call.screen_status.clear();
+                                    }
+                                    finish = true;
+                                }
+                            }
+                            Err(_) => {
+                                let text = error_text.unwrap_or_default();
+                                if source == video::Source::Screen {
+                                    call.screen_status = text;
+                                } else {
+                                    self.message_status = text;
+                                }
+                            }
+                        }
+                    }
+                }
+                if finish {
+                    self.broadcast_media_state();
+                    if let Some(ended) = ended {
+                        return Task::perform(ended, move |value| {
+                            value.map_or(Ui::Noop, |source| Ui::CaptureEnded(sequence, source))
+                        });
+                    }
+                }
+            }
+            Ui::MonitorsLoaded(gen, monitors) if gen == self.generation => {
+                if matches!(self.dialogs.last(), Some(Dialog::ScreenPicker)) {
+                    self.screen_monitors = monitors;
+                }
+            }
             Ui::CaptureEnded(sequence, source) => {
+                let own = self.mine();
                 let mut ended = false;
                 if let Some(call) = &mut self.call {
                     if call
@@ -2883,15 +3219,39 @@ impl App {
                         .is_some_and(|(current, _)| *current == sequence)
                     {
                         call.captures.remove(&source);
+                        call.pending_captures.remove(&source);
                         ended = true;
+                    }
+                    if ended {
+                        if let Some(user) = own {
+                            let key = (user, source.wire_kind());
+                            call.video.remove(&key);
+                            call.zoom.remove(&key);
+                        }
+                        if source == video::Source::Screen
+                            && !call.captures.contains_key(&video::Source::Screen)
+                        {
+                            self.controls.screen_audio.store(false, Ordering::Relaxed);
+                        }
                     }
                 }
                 if ended {
-                    self.status = match source {
-                        video::Source::Camera => "Camera capture ended or permission was denied",
-                        video::Source::Screen => "Screen sharing ended or permission was denied",
+                    let text = match source {
+                        video::Source::Camera => self
+                            .language
+                            .get("Camera capture ended or permission was denied"),
+                        video::Source::Screen => self
+                            .language
+                            .get("Screen sharing ended or permission was denied"),
                     }
-                    .into();
+                    .to_owned();
+                    if source == video::Source::Screen {
+                        if let Some(call) = &mut self.call {
+                            call.screen_status = text;
+                        }
+                    } else {
+                        self.message_status = text;
+                    }
                     self.broadcast_media_state();
                 }
             }
@@ -2929,6 +3289,23 @@ impl App {
             {
                 if let Some(call) = &self.call {
                     self.join(call.room);
+                }
+            }
+            Ui::RetryMedia => {
+                let room = self.call.as_mut().and_then(|call| {
+                    if call.phase == CallPhase::Active {
+                        call.media_failed = false;
+                        call.attempts = 0;
+                        call.ready = false;
+                        Some(call.room)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(room) = room {
+                    if self.connected {
+                        self.join(room);
+                    }
                 }
             }
             Ui::Tick => return self.tick(),
@@ -3008,7 +3385,11 @@ impl App {
             {
                 self.console_loading = false;
                 match result {
-                    Ok(roles) => self.roles = roles,
+                    Ok(roles) => {
+                        self.roles = roles;
+                        self.console_error.clear();
+                        self.console_status.clear();
+                    }
                     Err(e) => {
                         if matches!(self.dialogs.last(), Some(Dialog::ServerConsole(_))) {
                             self.console_error = e;
@@ -3032,6 +3413,7 @@ impl App {
     }
 
     fn open_dialog(&mut self, mut dialog: Dialog) -> Task<Ui> {
+        self.controls.ptt_held.store(false, Ordering::Relaxed);
         match &mut dialog {
             Dialog::DeleteAccount => {
                 self.delete_password = Zeroizing::default();
@@ -3048,7 +3430,18 @@ impl App {
                 _ => {}
             },
             Dialog::ScreenPicker => {
-                self.screen_monitors = belka_media::video::list_monitors();
+                self.screen_monitors.clear();
+                let gen = self.generation;
+                let _ = &mut dialog;
+                self.dialogs.push(dialog);
+                return Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(belka_media::video::list_monitors)
+                            .await
+                            .unwrap_or_default()
+                    },
+                    move |monitors| Ui::MonitorsLoaded(gen, monitors),
+                );
             }
             Dialog::MediaSettings => {
                 self.audio_outputs = belka_media::output_devices();
@@ -3126,6 +3519,11 @@ impl App {
                 self.dialogs.pop();
             }
             Some(Dialog::RoleEditor(_)) => {}
+            Some(Dialog::Prompt(_)) => {
+                return iced::widget::text_input::focus(iced::widget::text_input::Id::new(
+                    "prompt-input",
+                ));
+            }
             _ => {}
         }
         Task::none()
@@ -3282,10 +3680,10 @@ impl App {
                 self.action(Action::RequestBadge("artist"))
             }
             PromptAction::SelfDeletePassword => {
-                if value.is_empty() {
+                if prompt.value.is_empty() {
                     return Task::none();
                 }
-                self.delete_password = Zeroizing::new(value);
+                self.delete_password = Zeroizing::new(prompt.value.clone());
                 self.delete_totp = Zeroizing::default();
                 self.dialogs.pop();
                 self.dialogs.push(Dialog::Confirm(Action::DeleteAccount));
@@ -3415,6 +3813,33 @@ impl App {
 
     pub fn room(&self) -> Option<i64> {
         self.active.as_ref().map(|a| a.0)
+    }
+
+    pub fn session_username(&self) -> Option<String> {
+        self.online
+            .as_ref()
+            .map(|online| online.session.username.clone())
+            .filter(|name| !name.is_empty())
+    }
+
+    pub fn member_role_pending(&self) -> Option<i64> {
+        self.pending_member_role
+    }
+
+    pub fn moderation_pending(&self) -> Option<i64> {
+        self.pending_moderation
+    }
+
+    pub fn is_sending(&self) -> bool {
+        self.sending
+    }
+
+    pub fn reaction_pending_id(&self) -> Option<i64> {
+        self.reaction_pending
+    }
+
+    pub fn peer_blocked(&self, user_id: i64) -> bool {
+        self.blocked_peers.contains(&user_id)
     }
 
     pub fn can_record_voice(&self) -> bool {
@@ -3585,6 +4010,14 @@ impl App {
             },
             move |result| Ui::AdminUpdateBanner(gen, result),
         )
+    }
+
+    pub fn sort_conversations(&mut self) {
+        self.conversations.sort_by(|a, b| {
+            let ka = *self.conversation_activity.get(&a.id).unwrap_or(&0) as i64;
+            let kb = *self.conversation_activity.get(&b.id).unwrap_or(&0) as i64;
+            kb.max(b.updated_at).cmp(&ka.max(a.updated_at))
+        });
     }
 
     fn save(&self) {
@@ -3942,7 +4375,9 @@ impl App {
             Err(AuthFailure::Totp(password)) => {
                 self.needs_totp = true;
                 self.password = password;
-                return Task::none();
+                return iced::widget::text_input::focus(iced::widget::text_input::Id::new(
+                    "login-totp",
+                ));
             }
             Err(AuthFailure::Other(message)) => {
                 self.status = message;
@@ -4012,6 +4447,11 @@ impl App {
         self.clear_chat();
         self.panel = Panel::Chat;
         self.conversations.clear();
+        self.conversation_activity.clear();
+        self.search_generation = self.search_generation.wrapping_add(1);
+        self.search_loading = false;
+        self.found_query.clear();
+        self.refresh_search_on_finish = false;
         self.server = None;
         self.channels.clear();
         self.lists = Arc::default();
@@ -4076,6 +4516,18 @@ impl App {
         self.message_limit = 500;
         self.rtc_config = RtcConfig::default();
         self.status.clear();
+        self.status_error = false;
+        self.toasts.clear();
+        self.settings_status.clear();
+        self.settings_status_at = None;
+        self.pending_profile_save = false;
+        self.pending_admin_action = false;
+        self.console_loading = false;
+        self.console_error.clear();
+        self.console_status.clear();
+        self.pending_channel_create = false;
+        self.pending_member_role = None;
+        self.pending_moderation = None;
         self.status_seen.clear();
         self.check = None;
         self.mute_until = None;
@@ -4089,6 +4541,7 @@ impl App {
         self.last_notice = None;
         self.last_read_mark = None;
         self.available_calls.clear();
+        self.available_call_members.clear();
         self.invite_previews.clear();
         self.patch_notes.clear();
         self.public_servers.clear();
@@ -4207,6 +4660,7 @@ impl App {
         self.stop_recording = None;
         self.recording_since = None;
         self.playing = None;
+        self.voice_loading = None;
         self.voice_played.clear();
         self.voice_errors.clear();
         self.loading = false;
@@ -4214,7 +4668,12 @@ impl App {
         self.media_status.clear();
         self.screen_monitors.clear();
         self.uploading = false;
+        self.upload_progress = 0.0;
         self.pending_upload_path = None;
+        self.older_available = false;
+        self.history_floor = 0;
+        self.weekly_history = false;
+        self.voice_loading = None;
     }
 
     fn select(&mut self, id: i64, label: String) -> Task<Ui> {
@@ -4248,7 +4707,7 @@ impl App {
         Task::perform(
             async move {
                 let (messages, members) =
-                    tokio::join!(online.api.get::<Vec<Message>>(&path), async {
+                    tokio::join!(online.api.get_with_headers::<Vec<Message>>(&path), async {
                         if older {
                             Ok(Vec::new())
                         } else if let Some(server) = server_id {
@@ -4260,8 +4719,17 @@ impl App {
                                 .await
                         }
                     });
+                let (messages, headers) = messages.map_err(error)?;
+                let floor = headers
+                    .get("x-belka-history-floor")
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.parse::<i64>().ok())
+                    .unwrap_or(0);
+                let weekly = headers
+                    .get("x-belka-weekly-history")
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(|value| value == "1");
                 let messages: Vec<ChatMessage> = messages
-                    .map_err(error)?
                     .into_iter()
                     .map(|m| ChatMessage::new(m, &online))
                     .collect();
@@ -4280,7 +4748,13 @@ impl App {
                         }
                     }
                 }
-                Ok((messages, members.unwrap_or_default(), previews))
+                Ok((
+                    messages,
+                    members.unwrap_or_default(),
+                    previews,
+                    floor,
+                    weekly,
+                ))
             },
             move |result| Ui::Loaded(gen, rev, id, older, result),
         )
@@ -4411,8 +4885,10 @@ impl App {
         let query = self.search.trim().to_owned();
         if query.is_empty() {
             self.found.clear();
+            self.search_loading = false;
             return Task::none();
         }
+        self.search_loading = true;
         let path = format!(
             "/users?{}",
             url::form_urlencoded::Serializer::new(String::new())
@@ -4508,7 +4984,11 @@ impl App {
             }
         }
         if let Action::DeleteServer(server) = &action {
-            self.dialogs.clear();
+            if matches!(self.dialogs.last(), Some(Dialog::PublicServers)) {
+                // Public-server deletion removes a row and keeps the modal open.
+            } else {
+                self.dialogs.clear();
+            }
             let server = *server;
             if self.server == Some(server) {
                 self.server = None;
@@ -4535,10 +5015,25 @@ impl App {
             self.presence_previous = Some(previous.clone());
             self.pending_presence = Some((*status, previous));
         }
-        if matches!(&action, Action::UpdateBio(_) | Action::UpdateDmPolicy(_)) {
-            self.bio_dirty = false;
-            self.dm_policy_dirty = false;
+        if matches!(self.dialogs.last(), Some(Dialog::ServerConsole(_))) {
+            self.console_status.clear();
         }
+        self.pending_profile_save =
+            matches!(&action, Action::UpdateBio(_) | Action::UpdateDmPolicy(_));
+        self.pending_channel_create = matches!(&action, Action::CreateChannel(_, _));
+        self.pending_member_role = match &action {
+            Action::AssignRole(_, user, _) => Some(*user),
+            _ => None,
+        };
+        self.pending_moderation = match &action {
+            Action::KickMember(_, user, _) => Some(*user),
+            _ => None,
+        };
+        self.refresh_search_on_finish = matches!(&action, Action::AddFriend(_));
+        self.pending_admin_action = matches!(
+            &action,
+            Action::SaveAdmin(_) | Action::AdminCleanup | Action::InstallUpdate
+        );
         self.profile_action_pending = matches!(
             &action,
             Action::GrantBadge(_, _)
@@ -5011,8 +5506,13 @@ impl App {
                 let keys = members
                     .iter()
                     .map(|m| {
+                        let name = if m.avatar_emoji.is_empty() {
+                            m.username.clone()
+                        } else {
+                            format!("{} {}", m.avatar_emoji, m.username)
+                        };
                         Ok((
-                            m.username.clone(),
+                            name,
                             belka_crypto::fingerprint(&m.crypto_public_key).map_err(error)?,
                         ))
                     })
@@ -5031,6 +5531,7 @@ impl App {
             return Task::none();
         };
         self.uploading = true;
+        self.upload_progress = 0.0;
         self.message_status = self.language.get("Uploading…").to_owned();
         let gen = self.generation;
         Task::perform(
@@ -5073,7 +5574,7 @@ impl App {
     fn voice_clip(&mut self, id: i64) -> Task<Ui> {
         self.stop_sound = None;
         self.playback_sequence = self.playback_sequence.wrapping_add(1);
-        if self.playing.take() == Some(id) {
+        if self.playing.take() == Some(id) || self.voice_loading.take() == Some(id) {
             return Task::none();
         }
         let Some(online) = &self.online else {
@@ -5081,7 +5582,8 @@ impl App {
         };
         let api = online.api.clone();
         let (gen, sequence) = (self.generation, self.playback_sequence);
-        self.playing = Some(id);
+        self.playing = None;
+        self.voice_loading = Some(id);
         self.voice_errors.remove(&id);
         Task::perform(
             async move {
@@ -5142,6 +5644,9 @@ impl App {
             Update::Event(Event::Message(message)) => {
                 let other = self.mine() != Some(message.sender.user_id);
                 let open = self.room() == Some(message.conversation_id);
+                self.conversation_activity
+                    .insert(message.conversation_id, message.created_at);
+                self.sort_conversations();
                 let mut tasks = vec![];
                 if open {
                     if let Some(item) = self
@@ -5571,7 +6076,43 @@ impl App {
                 {
                     return Task::none();
                 }
-                if signal.signal.get("rtc").is_some() {
+                let kind = signal
+                    .signal
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if kind == "media" {
+                    let camera = signal
+                        .signal
+                        .get("camera")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let screen = signal
+                        .signal
+                        .get("screen")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if let Some(call) = &mut self.call {
+                        if call.room == signal.conversation_id {
+                            call.remote_media.insert(signal.from_user, (camera, screen));
+                        }
+                    }
+                } else if kind == "screen_watch" {
+                    let enabled = signal
+                        .signal
+                        .get("enabled")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    if let Some(call) = &mut self.call {
+                        if call.room == signal.conversation_id {
+                            if enabled {
+                                call.remote_screen_watch.insert(signal.from_user);
+                            } else {
+                                call.remote_screen_watch.remove(&signal.from_user);
+                            }
+                        }
+                    }
+                } else if signal.signal.get("rtc").is_some() {
                     if let Some(rtc) = &self.rtc {
                         let _ = rtc.send(belka_webrtc::Input::Signal(signal.clone()));
                     }
@@ -5633,6 +6174,8 @@ impl App {
                         call.speaking.remove(&event.user_id);
                         call.media_state_sent.remove(&event.user_id);
                         call.screen_watch_sent.remove(&event.user_id);
+                        call.remote_media.remove(&event.user_id);
+                        call.remote_screen_watch.remove(&event.user_id);
                         call.zoom.retain(|(user, _)| *user != event.user_id);
                         call.video.retain(|(user, _), _| *user != event.user_id);
                         rtc_roster = Some(call.rtc_users.clone());
@@ -6088,6 +6631,7 @@ impl App {
         self.stop_rtc();
         self.controls.admin_muted.store(false, Ordering::Relaxed);
         self.controls.ptt_held.store(false, Ordering::Relaxed);
+        self.controls.screen_audio.store(false, Ordering::Relaxed);
         self.call = None;
         self.stop_ring = None;
         self.stop_media = None;
@@ -6160,6 +6704,12 @@ impl App {
 
     fn relay(&mut self, roster: &VoiceRoster) -> Task<Ui> {
         let own = self.mine().unwrap_or(0);
+        self.controls
+            .set_screen_audio_device(self.settings.screen_audio.clone());
+        self.controls
+            .set_microphone_device(self.settings.microphone.clone());
+        self.controls
+            .set_output_device(self.settings.output_device.clone());
         self.audio_outputs = belka_media::output_devices();
         self.audio_inputs = belka_media::input_devices();
         let (Some(call), Some(online), Some(control)) = (&mut self.call, &self.online, &self.ctl)
@@ -6279,42 +6829,69 @@ impl App {
         source: video::Source,
         camera_index: u32,
         monitor_id: u32,
-        replace: bool,
+        _replace: bool,
     ) -> Task<Ui> {
         let Some(tx) = self.call.as_ref().and_then(|call| call.video_tx.clone()) else {
-            self.status = self.language.get("Video is not ready yet").into();
+            let text = self.language.get("Video is not ready yet").to_owned();
+            if let Some(call) = &mut self.call {
+                if source == video::Source::Screen {
+                    call.screen_status = text;
+                } else {
+                    self.message_status = text;
+                }
+            } else {
+                self.status = text;
+            }
             return Task::none();
         };
+        if let Some(call) = &mut self.call {
+            if call.pending_captures.contains(&source) {
+                return Task::none();
+            }
+            call.pending_captures.insert(source);
+            if source == video::Source::Screen {
+                call.screen_status.clear();
+            }
+        }
         self.capture_generation = self.capture_generation.wrapping_add(1);
         let sequence = self.capture_generation;
         let (end, rx) = oneshot::channel();
-        match video::start_monitor(source, camera_index, monitor_id, tx, move |source| {
-            let _ = end.send(source);
-        }) {
-            Ok(handle) => {
-                if let Some(call) = &mut self.call {
-                    let old = call.captures.insert(source, (sequence, handle));
-                    drop(old);
-                }
-                self.broadcast_media_state();
-                Task::perform(rx, move |value| {
-                    value.map_or(Ui::Noop, |source| Ui::CaptureEnded(sequence, source))
+        let gen = self.generation;
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    video::start_monitor(source, camera_index, monitor_id, tx, move |source| {
+                        let _ = end.send(source);
+                    })
+                    .map_err(|error| error.to_string())
+                    .map(|handle| {
+                        (
+                            Arc::new(Mutex::new(Some(handle))),
+                            Arc::new(Mutex::new(Some(rx))),
+                        )
+                    })
                 })
-            }
-            Err(error) => {
-                self.status = self.capture_error_text(source, &error.to_string());
-                Task::none()
-            }
-        }
+                .await
+                .unwrap_or_else(|error| Err(error.to_string()))
+            },
+            move |result| Ui::CaptureReady(gen, sequence, source, result),
+        )
     }
 
     fn capture(&mut self, source: video::Source) -> Task<Ui> {
         let own = self.mine();
         if let Some(call) = &mut self.call {
-            if call.captures.contains_key(&source) {
+            if call.captures.contains_key(&source) || call.pending_captures.contains(&source) {
                 call.captures.remove(&source);
+                call.pending_captures.remove(&source);
                 if let Some(user) = own {
-                    call.video.remove(&(user, source.wire_kind()));
+                    let key = (user, source.wire_kind());
+                    call.video.remove(&key);
+                    call.zoom.remove(&key);
+                }
+                if source == video::Source::Screen {
+                    self.controls.screen_audio.store(false, Ordering::Relaxed);
+                    call.screen_status.clear();
                 }
                 self.broadcast_media_state();
                 return Task::none();
@@ -6455,6 +7032,7 @@ impl App {
             Notice::Started { microphone, output } => {
                 call.ready = true;
                 call.attempts = 0;
+                call.media_failed = false;
                 if !output {
                     self.status = self.language.get("No audio output is available").into();
                 } else if !microphone {
@@ -6496,10 +7074,12 @@ impl App {
                 if let Notice::Failed(message) = notice {
                     self.status = message;
                 }
-                self.stop_rtc();
                 if attempts > 10 {
+                    call.media_failed = true;
+                    self.stop_rtc();
                     return Task::none();
                 }
+                self.stop_rtc();
                 let delay = Duration::from_millis((1200 * u64::from(attempts)).min(8000));
                 let (gen, media) = (self.generation, self.media_generation);
                 return Task::perform(tokio::time::sleep(delay), move |_| Ui::Rejoin(gen, media));
@@ -6554,12 +7134,60 @@ impl App {
                 self.set_call_notice("Missed call");
             }
         }
+        self.anim = (self.anim + 0.25) % 1000.0;
+        if !self.window_focused {
+            self.controls.ptt_held.store(false, Ordering::Relaxed);
+        }
+        let own_for_camera = self.mine().unwrap_or(0);
+        if let Some(call) = &mut self.call {
+            let own = own_for_camera;
+            let own_camera = call.captures.contains_key(&video::Source::Camera)
+                || call.video.contains_key(&(own, 1));
+            let remote_camera = call.remote_media.values().any(|(camera, _)| *camera)
+                || call
+                    .video
+                    .keys()
+                    .any(|(user, kind)| *kind == 1 && *user != own);
+            if !own_camera && !remote_camera {
+                call.show_camera_grid = false;
+                if call.camera_focus.is_some() {
+                    call.camera_focus = None;
+                }
+            }
+        }
+        if self
+            .recording_since
+            .is_some_and(|started| started.elapsed() >= Duration::from_secs(30))
+        {
+            self.recording_since = None;
+        }
+        if self.uploading {
+            self.upload_progress = (self.upload_progress + 0.07).min(0.95);
+        }
         if self.status != self.status_seen {
+            let now = Instant::now();
             self.status_seen = self.status.clone();
-            self.status_at = Instant::now();
+            self.status_at = now;
+            if !self.status.is_empty() {
+                self.toasts
+                    .push((self.status.clone(), now, self.status_error));
+                if self.toasts.len() > 6 {
+                    let drain = self.toasts.len() - 6;
+                    self.toasts.drain(..drain);
+                }
+            }
         } else if !self.status.is_empty() && self.status_at.elapsed() >= Duration::from_secs(3) {
             self.status.clear();
             self.status_seen.clear();
+        }
+        self.toasts
+            .retain(|(_, at, _)| at.elapsed() < Duration::from_secs(3));
+        if self
+            .settings_status_at
+            .is_some_and(|at| at.elapsed() >= Duration::from_millis(1800))
+        {
+            self.settings_status.clear();
+            self.settings_status_at = None;
         }
         if self
             .highlight_since
@@ -6809,6 +7437,10 @@ fn set_role_permission(permissions: &mut ServerPermissions, key: &str) {
 }
 
 impl Call {
+    pub fn video_ready(&self) -> bool {
+        self.video_tx.is_some()
+    }
+
     fn new(
         room: i64,
         label: String,
@@ -6847,6 +7479,11 @@ impl Call {
             video_tx: None,
             recipients: None,
             attempts: 0,
+            media_failed: false,
+            pending_captures: HashSet::new(),
+            remote_media: HashMap::new(),
+            remote_screen_watch: HashSet::new(),
+            screen_status: String::new(),
             started: Instant::now(),
             rtc_enabled: false,
             rtc_bridge: false,

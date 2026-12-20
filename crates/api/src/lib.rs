@@ -72,11 +72,9 @@ impl ServerCertVerifier for PinnedRouterVerifier {
         ocsp_response: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        if server_name.to_str() == ROUTER_YGG_HOST
-            && end_entity.as_ref() == self.pinned.as_ref()
-        {
-            let (_, cert) = x509_parser::parse_x509_certificate(self.pinned.as_ref())
-                .map_err(|_| {
+        if server_name.to_str() == ROUTER_YGG_HOST && end_entity.as_ref() == self.pinned.as_ref() {
+            let (_, cert) =
+                x509_parser::parse_x509_certificate(self.pinned.as_ref()).map_err(|_| {
                     rustls::Error::InvalidCertificate(rustls::CertificateError::BadEncoding)
                 })?;
             let seconds = now.as_secs() as i64;
@@ -92,13 +90,8 @@ impl ServerCertVerifier for PinnedRouterVerifier {
             }
             return Ok(ServerCertVerified::assertion());
         }
-        self.inner.verify_server_cert(
-            end_entity,
-            intermediates,
-            server_name,
-            ocsp_response,
-            now,
-        )
+        self.inner
+            .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
     }
 
     fn verify_tls12_signature(
@@ -198,10 +191,14 @@ impl Error {
     pub fn is_tls_verification_failure(&self) -> bool {
         let mut source = std::error::Error::source(self);
         while let Some(cause) = source {
-            if matches!(cause.downcast_ref::<rustls::Error>(), Some(rustls::Error::InvalidCertificate(_))) {
+            if matches!(
+                cause.downcast_ref::<rustls::Error>(),
+                Some(rustls::Error::InvalidCertificate(_))
+            ) {
                 return true;
             }
-            source = cause.downcast_ref::<std::io::Error>()
+            source = cause
+                .downcast_ref::<std::io::Error>()
                 .and_then(std::io::Error::get_ref)
                 .map(|inner| inner as &dyn std::error::Error)
                 .or_else(|| cause.source());
@@ -334,12 +331,9 @@ impl Api {
             }
         }
         let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let webpki = WebPkiServerVerifier::builder_with_provider(
-            Arc::new(roots),
-            provider.clone(),
-        )
-        .build()
-        .map_err(|_| Error::Certificate)?;
+        let webpki = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone())
+            .build()
+            .map_err(|_| Error::Certificate)?;
         let verifier: Arc<dyn ServerCertVerifier> = if network == Network::Ygg {
             Arc::new(PinnedRouterVerifier::new(webpki)?)
         } else {
@@ -457,7 +451,9 @@ impl Api {
     }
 
     async fn validate_saved(self, saved: &SavedSession) -> Result<(Self, Profile), Error> {
-        if self.origin.as_str() != saved.origin || saved.network.is_some_and(|network| network != self.network) {
+        if self.origin.as_str() != saved.origin
+            || saved.network.is_some_and(|network| network != self.network)
+        {
             return Err(Error::Unauthorized);
         }
         let api = self.with_token(Zeroizing::new(saved.token.clone()));
@@ -472,7 +468,11 @@ impl Api {
     }
 
     pub fn anonymous(&self) -> Self {
-        Self { token: None, jar: Arc::new(Jar::default()), ..self.clone() }
+        Self {
+            token: None,
+            jar: Arc::new(Jar::default()),
+            ..self.clone()
+        }
     }
 
     fn endpoint(&self, path: &str) -> Url {
@@ -516,13 +516,23 @@ impl Api {
             .await?)
     }
 
+    pub async fn get_with_headers<T: DeserializeOwned>(
+        &self,
+        path: &str,
+    ) -> Result<(T, HeaderMap), Error> {
+        let response = self
+            .send(self.request(Method::GET, path))
+            .await
+            .map_err(Error::from)?;
+        let response = self.finish(response)?;
+        let headers = response.headers().clone();
+        Ok((response.json().await?, headers))
+    }
+
     pub async fn get_absolute<T: DeserializeOwned>(&self, url: &str) -> Result<T, Error> {
-        let response = time::timeout(
-            Duration::from_secs(8),
-            self.send(self.client.get(url)),
-        )
-        .await
-        .map_err(|_| Error::Socket)??;
+        let response = time::timeout(Duration::from_secs(8), self.send(self.client.get(url)))
+            .await
+            .map_err(|_| Error::Socket)??;
         Ok(check(response)?.json().await?)
     }
 
@@ -539,7 +549,9 @@ impl Api {
         path: &str,
         body: &T,
     ) -> Result<reqwest::Response, Error> {
-        let response = self.send(self.request(Method::POST, path).json(body)).await?;
+        let response = self
+            .send(self.request(Method::POST, path).json(body))
+            .await?;
         self.finish(response)
     }
 
@@ -548,7 +560,9 @@ impl Api {
         path: &str,
         body: &T,
     ) -> Result<(), Error> {
-        let response = self.send(self.request(Method::DELETE, path).json(body)).await?;
+        let response = self
+            .send(self.request(Method::DELETE, path).json(body))
+            .await?;
         self.finish(response)?;
         Ok(())
     }
@@ -559,7 +573,13 @@ impl Api {
         headers: HeaderMap,
         bytes: Vec<u8>,
     ) -> Result<reqwest::Response, Error> {
-        let response = self.send(self.request(Method::POST, path).headers(headers).body(bytes)).await?;
+        let response = self
+            .send(
+                self.request(Method::POST, path)
+                    .headers(headers)
+                    .body(bytes),
+            )
+            .await?;
         self.finish(response)
     }
 
@@ -717,7 +737,8 @@ impl Api {
         let sent = self
             .post_encrypted(session, pins, room, &marker, Some(id))
             .await;
-        if matches!(&sent, Err(error) if !matches!(error, Error::Request(_) | Error::Transport(_))) {
+        if matches!(&sent, Err(error) if !matches!(error, Error::Request(_) | Error::Transport(_)))
+        {
             let _ = self.delete(&format!("/voice-messages/{id}")).await;
         }
         sent
@@ -915,28 +936,42 @@ pub async fn control(
     }
 }
 
-pub const INSTANCE_SOURCES: [&str; 4] = ["current", "belka-android", "belka-clearnet", "belka-yggdrasil"];
+pub const INSTANCE_SOURCES: [&str; 4] = [
+    "current",
+    "belka-android",
+    "belka-clearnet",
+    "belka-yggdrasil",
+];
 
 pub async fn discover_sources(api: &Api) -> Vec<(&'static str, belka_protocol::Instances)> {
     use futures_util::stream::FuturesUnordered;
 
     let current = api.anonymous();
     let public = Api::new("https://raw.githubusercontent.com", Network::Clear, "", &[]).ok();
-    let mut tasks: FuturesUnordered<_> = INSTANCE_SOURCES.into_iter().map(|source| {
-        let current = &current;
-        let public = public.as_ref();
-        async move {
-            let (api, path) = if source == "current" {
-                (Some(current), "/instances.json".to_owned())
-            } else {
-                (public, format!("/checklist2012/{source}/main/instances.json"))
-            };
-            (source, match api {
-                Some(api) => fetch_instance_list(api, &path).await,
-                None => None,
-            })
-        }
-    }).collect();
+    let mut tasks: FuturesUnordered<_> = INSTANCE_SOURCES
+        .into_iter()
+        .map(|source| {
+            let current = &current;
+            let public = public.as_ref();
+            async move {
+                let (api, path) = if source == "current" {
+                    (Some(current), "/instances.json".to_owned())
+                } else {
+                    (
+                        public,
+                        format!("/checklist2012/{source}/main/instances.json"),
+                    )
+                };
+                (
+                    source,
+                    match api {
+                        Some(api) => fetch_instance_list(api, &path).await,
+                        None => None,
+                    },
+                )
+            }
+        })
+        .collect();
     let deadline = time::Instant::now() + Duration::from_secs(4);
     let mut results = Vec::new();
     while let Ok(Some((source, list))) = time::timeout_at(deadline, tasks.next()).await {
@@ -960,7 +995,11 @@ async fn fetch_instance_list(api: &Api, path: &str) -> Option<belka_protocol::In
 }
 
 pub async fn discover(api: &Api) -> Vec<belka_protocol::Instances> {
-    discover_sources(api).await.into_iter().map(|(_, list)| list).collect()
+    discover_sources(api)
+        .await
+        .into_iter()
+        .map(|(_, list)| list)
+        .collect()
 }
 
 pub async fn post_empty(api: &Api, path: &str) -> Result<(), Error> {
@@ -1062,7 +1101,6 @@ pub async fn upload_file(path: std::path::PathBuf) -> Result<String, String> {
     Ok(format!("📎 Файл: {name} ({size} B)\n{url}"))
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1073,42 +1111,54 @@ mod tests {
         let (_, cert) = x509_parser::parse_x509_certificate(pinned.as_ref()).unwrap();
         assert!(cert.subject().to_string().contains("Belka on OpenWrt"));
         let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let inner =
-            WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
-                .build()
-                .unwrap();
+        let roots =
+            rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let inner = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
+            .build()
+            .unwrap();
         let verifier = PinnedRouterVerifier::new(inner).unwrap();
         let now = UnixTime::now();
         let name = ServerName::try_from(ROUTER_YGG_HOST).unwrap();
-        assert!(verifier
-            .verify_server_cert(&pinned, &[], &name, &[], now)
-            .is_ok());
+        assert!(
+            verifier
+                .verify_server_cert(&pinned, &[], &name, &[], now)
+                .is_ok()
+        );
         let other_name = ServerName::try_from("belka.example").unwrap();
-        assert!(verifier
-            .verify_server_cert(&pinned, &[], &other_name, &[], now)
-            .is_err());
+        assert!(
+            verifier
+                .verify_server_cert(&pinned, &[], &other_name, &[], now)
+                .is_err()
+        );
         let rcgen::CertifiedKey { cert, .. } =
             rcgen::generate_simple_self_signed(vec![ROUTER_YGG_HOST.into()]).unwrap();
-        assert!(verifier
-            .verify_server_cert(cert.der(), &[], &name, &[], now)
-            .is_err());
+        assert!(
+            verifier
+                .verify_server_cert(cert.der(), &[], &name, &[], now)
+                .is_err()
+        );
         let expired = UnixTime::since_unix_epoch(std::time::Duration::from_secs(4_102_444_800));
-        assert!(verifier
-            .verify_server_cert(&pinned, &[], &name, &[], expired)
-            .is_err());
+        assert!(
+            verifier
+                .verify_server_cert(&pinned, &[], &name, &[], expired)
+                .is_err()
+        );
     }
 
     #[test]
     fn authenticated_routes_are_bound_to_origin_and_network() {
         let current = Api::new("https://example.com", Network::Ygg, "127.0.0.1:1080", &[])
-            .unwrap().with_token(Zeroizing::new("fixture-token".into()));
+            .unwrap()
+            .with_token(Zeroizing::new("fixture-token".into()));
         for (origin, network) in [
             ("https://example.net", Network::Ygg),
             ("https://example.com", Network::Clear),
         ] {
             let other = Api::new(origin, network, "", &[]).unwrap();
-            assert!(matches!(current.move_session_to(other), Err(Error::Endpoint)));
+            assert!(matches!(
+                current.move_session_to(other),
+                Err(Error::Endpoint)
+            ));
         }
         let route = Api::new("https://example.com/", Network::Ygg, "127.0.0.1:1081", &[]).unwrap();
         let moved = current.move_session_to(route).unwrap();
@@ -1119,23 +1169,47 @@ mod tests {
     #[test]
     fn http_statuses_map_to_typed_errors() {
         assert!(matches!(map_status(StatusCode::OK), Ok(())));
-        assert!(matches!(map_status(StatusCode::UNAUTHORIZED), Err(Error::Unauthorized)));
-        assert!(matches!(map_status(StatusCode::FORBIDDEN), Err(Error::Forbidden)));
-        assert!(matches!(map_status(StatusCode::CONFLICT), Err(Error::Conflict)));
-        assert!(matches!(map_status(StatusCode::TOO_MANY_REQUESTS), Err(Error::RateLimited)));
-        assert!(matches!(map_status(StatusCode::PRECONDITION_REQUIRED), Err(Error::Totp)));
-        assert!(matches!(map_status(StatusCode::BAD_GATEWAY), Err(Error::Http(StatusCode::BAD_GATEWAY))));
+        assert!(matches!(
+            map_status(StatusCode::UNAUTHORIZED),
+            Err(Error::Unauthorized)
+        ));
+        assert!(matches!(
+            map_status(StatusCode::FORBIDDEN),
+            Err(Error::Forbidden)
+        ));
+        assert!(matches!(
+            map_status(StatusCode::CONFLICT),
+            Err(Error::Conflict)
+        ));
+        assert!(matches!(
+            map_status(StatusCode::TOO_MANY_REQUESTS),
+            Err(Error::RateLimited)
+        ));
+        assert!(matches!(
+            map_status(StatusCode::PRECONDITION_REQUIRED),
+            Err(Error::Totp)
+        ));
+        assert!(matches!(
+            map_status(StatusCode::BAD_GATEWAY),
+            Err(Error::Http(StatusCode::BAD_GATEWAY))
+        ));
     }
 
     #[test]
     fn cookie_jar_stores_and_expires_session_cookies() {
         let jar = Jar::default();
         let mut headers = HeaderMap::new();
-        headers.append(SET_COOKIE, HeaderValue::from_static("belka_session=abc; Path=/; HttpOnly"));
+        headers.append(
+            SET_COOKIE,
+            HeaderValue::from_static("belka_session=abc; Path=/; HttpOnly"),
+        );
         jar.store_from(&headers);
         assert!(jar.header().is_some());
         let mut cleared = HeaderMap::new();
-        cleared.append(SET_COOKIE, HeaderValue::from_static("belka_session=; Path=/"));
+        cleared.append(
+            SET_COOKIE,
+            HeaderValue::from_static("belka_session=; Path=/"),
+        );
         jar.store_from(&cleared);
         assert!(jar.header().is_none());
     }

@@ -121,6 +121,8 @@ pub struct Peer {
     pub user_id: i64,
     pub username: String,
     pub crypto_public_key: String,
+    #[serde(default)]
+    pub avatar_emoji: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -173,6 +175,8 @@ pub struct Conversation {
     pub kind: String,
     #[serde(default)]
     pub unread: u64,
+    #[serde(default)]
+    pub updated_at: i64,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

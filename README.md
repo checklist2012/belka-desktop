@@ -46,7 +46,7 @@ priority over saved custom entries and remote lists. It uses the same
 `clearnet` and `ygg` arrays of `{"name": "...", "url": "https://..."}` as
 [`assets/instances.json`](assets/instances.json).
 
-**Settings → Connection** shows the current network and instance, with
+The connection footer in **Settings** shows the current network and instance, with
 **Switch to Clearnet/Yggdrasil** and **Switch instance** actions. An active or
 pending call blocks switching, and network switching asks for confirmation.
 Accounts, sessions, key pins and trust settings are scoped to the network and

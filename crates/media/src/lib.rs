@@ -65,9 +65,51 @@ pub struct Controls {
     pub push_to_talk: AtomicBool,
     pub ptt_held: AtomicBool,
     pub noise: Arc<AtomicBool>,
+    screen_audio_device: Mutex<String>,
+    microphone_device: Mutex<String>,
+    output_device: Mutex<String>,
 }
 
 impl Controls {
+    pub fn set_screen_audio_device(&self, device: String) {
+        if let Ok(mut current) = self.screen_audio_device.lock() {
+            *current = device;
+        }
+    }
+
+    pub fn screen_audio_device(&self) -> String {
+        self.screen_audio_device
+            .lock()
+            .map(|device| device.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn set_microphone_device(&self, device: String) {
+        if let Ok(mut current) = self.microphone_device.lock() {
+            *current = device;
+        }
+    }
+
+    pub fn microphone_device(&self) -> String {
+        self.microphone_device
+            .lock()
+            .map(|device| device.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn set_output_device(&self, device: String) {
+        if let Ok(mut current) = self.output_device.lock() {
+            *current = device;
+        }
+    }
+
+    pub fn output_device(&self) -> String {
+        self.output_device
+            .lock()
+            .map(|device| device.clone())
+            .unwrap_or_default()
+    }
+
     /// Effective microphone gate shared by the WebSocket relay and WebRTC.
     pub fn microphone_blocked(&self) -> bool {
         self.muted.load(Ordering::Relaxed)
@@ -639,7 +681,6 @@ fn audio(
     notices: mpsc::Sender<Notice>,
     preferred: String,
     microphone: String,
-    screen_audio_device: String,
     noise_suppression: bool,
     rtc_audio: Option<broadcast::Sender<Samples>>,
     started: oneshot::Sender<bool>,
@@ -647,8 +688,16 @@ fn audio(
     let host = cpal::default_host();
     let _ = noise_suppression;
     let noise = controls.noise.clone();
-    let capture = tagged_microphone(&host, tx.clone(), &microphone, noise, rtc_audio);
-    let playback = output_stream(&host, mixer, controls.clone(), &preferred);
+    let mut microphone = microphone;
+    let mut preferred = preferred;
+    let mut capture = tagged_microphone(
+        &host,
+        tx.clone(),
+        &microphone,
+        noise.clone(),
+        rtc_audio.clone(),
+    );
+    let mut playback = output_stream(&host, mixer.clone(), controls.clone(), &preferred);
     let ok = notices
         .blocking_send(Notice::Started {
             microphone: capture.is_some(),
@@ -661,10 +710,29 @@ fn audio(
     }
     let mut monitor: Option<Stream> = None;
     loop {
+        let next_microphone = controls.microphone_device();
+        if next_microphone != microphone {
+            microphone = next_microphone;
+            drop(capture);
+            capture = tagged_microphone(
+                &host,
+                tx.clone(),
+                &microphone,
+                noise.clone(),
+                rtc_audio.clone(),
+            );
+        }
+        let next_output = controls.output_device();
+        if next_output != preferred {
+            preferred = next_output;
+            drop(playback);
+            playback = output_stream(&host, mixer.clone(), controls.clone(), &preferred);
+        }
         let enabled = controls.screen_audio.load(Ordering::Relaxed);
         if enabled {
             if monitor.is_none() {
-                monitor = monitor_capture(&host, tx.clone(), &screen_audio_device);
+                let device = controls.screen_audio_device();
+                monitor = monitor_capture(&host, tx.clone(), &device);
             }
         } else if monitor.is_some() {
             monitor = None;
@@ -752,7 +820,6 @@ impl Relay {
         let audio_notices = notices.clone();
         let preferred = self.output_device.clone();
         let microphone = self.microphone.clone();
-        let screen_audio_device = self.screen_audio_device.clone();
         let noise_suppression = self.noise_suppression;
         let rtc_audio = self.rtc_audio.clone();
         tokio::task::spawn_blocking(move || {
@@ -764,7 +831,6 @@ impl Relay {
                 audio_notices,
                 preferred,
                 microphone,
-                screen_audio_device,
                 noise_suppression,
                 rtc_audio,
                 started_tx,

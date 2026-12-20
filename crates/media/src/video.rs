@@ -36,8 +36,8 @@ impl Source {
 
     fn interval(self) -> Duration {
         Duration::from_millis(match self {
-            Self::Camera => 71,
-            Self::Screen => 91,
+            Self::Camera => 33,
+            Self::Screen => 33,
         })
     }
 }
@@ -271,7 +271,6 @@ fn screen(
     monitor_id: u32,
     ready: &std::sync::mpsc::SyncSender<Result<(), String>>,
 ) -> Result<(), String> {
-    let _ = ready.send(Ok(()));
     let monitors = xcap::Monitor::all().map_err(|e| e.to_string())?;
     let monitor = monitors
         .iter()
@@ -284,7 +283,14 @@ fn screen(
         .or_else(|| monitors.first())
         .ok_or_else(|| "No display is available for capture".to_owned())?;
     let (capture, input) = monitor.video_recorder().map_err(|e| e.to_string())?;
-    if !frames.active() || capture.start().is_err() {
+    capture.start().map_err(|e| e.to_string())?;
+    if !frames.active() {
+        let _ = capture.stop();
+        let _ = ready.send(Ok(()));
+        return Ok(());
+    }
+    if ready.send(Ok(())).is_err() {
+        let _ = capture.stop();
         return Ok(());
     }
     while frames.active() {
@@ -305,13 +311,14 @@ fn screen(
 }
 
 fn compress(input: DynamicImage) -> Option<Vec<u8>> {
-    let image = input.resize(960, 540, FilterType::Triangle).into_rgb8();
+    let image = input.resize(1280, 720, FilterType::Triangle).into_rgb8();
     let mut buffer = Vec::new();
     for (width, height, quality) in [
-        (960, 540, 66),
-        (720, 405, 54),
-        (480, 270, 42),
-        (320, 180, 34),
+        (1280, 720, 64),
+        (960, 540, 54),
+        (640, 360, 44),
+        (480, 270, 36),
+        (320, 180, 28),
     ] {
         buffer.clear();
         if image.width() <= width && image.height() <= height {
@@ -360,7 +367,7 @@ mod tests {
         let encoded = compress(DynamicImage::ImageRgb8(input)).unwrap();
         assert!(encoded.len() <= CAP);
         let (width, height, pixels) = decode(&encoded).unwrap();
-        assert!(width <= 960 && height <= 540);
+        assert!(width <= 1280 && height <= 720);
         assert_eq!(pixels.len(), (width * height * 4) as usize);
     }
 

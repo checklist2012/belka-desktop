@@ -78,6 +78,7 @@ fn changed_pin_refuses_to_encrypt() {
         user_id: session.id,
         username: session.username.clone(),
         crypto_public_key: session.public_key.clone(),
+        avatar_emoji: String::new(),
     };
     assert!(matches!(
         session.encrypt(&ExistingPin, 73, "text", &[fixture.message.sender, own]),

@@ -364,12 +364,14 @@ mod tests {
             user_id: 42,
             username: "alice".into(),
             crypto_public_key: "key-one".into(),
+            avatar_emoji: String::new(),
         };
         assert!(pins.verify("me", &peer).unwrap());
         let changed = Peer {
             user_id: 42,
             username: "alice-renamed".into(),
             crypto_public_key: "key-two".into(),
+            avatar_emoji: String::new(),
         };
         assert!(!pins.verify("me", &changed).unwrap());
         pins.reset("me", &changed).unwrap();
@@ -378,6 +380,7 @@ mod tests {
             user_id: 43,
             username: "alice-renamed".into(),
             crypto_public_key: "key-three".into(),
+            avatar_emoji: String::new(),
         };
         assert!(pins.verify("me", &other).unwrap());
     }

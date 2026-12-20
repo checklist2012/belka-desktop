@@ -220,3 +220,28 @@ When `/rtc-config` reports `mediaTransport: "webrtc"`, the desktop client:
 - **Preserved/native limits:** Watch Together and the animated wind/pointer
   canvas background remain documented native limitations (no WebView or fake
   controls). Screen audio still requires an OS monitor/loopback device.
+
+## v0.7.0 remaining-200 parity pass
+
+- Implemented the concrete shell/overlay, sidebar/list, console/role/channel,
+  chat/message/reaction/voice-message, call/media/capture, settings/admin and
+  dialog/localization items from
+  `docs/SUPER_PROMPT_WEB_PARITY_REMAINING_200.md`.
+- Added a single non-nested overlay layer stack, toast queue with explicit
+  severity, viewport-clamped dialogs, prompt autofocus and compact website
+  confirmations for conversations/channels/servers/roles.
+- Reworked console state/status handling, internal list scrolling, role editor
+  form geometry and permission responsiveness; cleared channel/Overview stale
+  form state.
+- Added header-aware message history paging, animated loading overlays,
+  loading-vs-playing voice messages, pending reaction/invite join states and
+  displayed-body semantics for message actions/copy/reply.
+- Moved capture startup off the UI thread, fixed screen readiness/error paths,
+  enabled screen-share audio with dynamic loopback selection, added remote media
+  signals/visibility, trackless camera tiles, waiting labels, PTT/focus safety,
+  terminal media failure retry, live audio device reconfiguration and grouped
+  preview member snapshots.
+- Isolated settings/admin/media/console status lines, added numeric hints,
+  notification enable flow, async monitor enumeration, public-server loading/
+  delete/join semantics, plain TOTP login with focus, raw password prompt values
+  and full RU/ZH/HI coverage for new keys.

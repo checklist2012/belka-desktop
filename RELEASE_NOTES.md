@@ -1,91 +1,112 @@
-# Belka Desktop 0.6.0
+# Belka Desktop 0.7.0
 
-This release is a second, website-grounded 1:1 UI/UX parity pass for the native
-Rust/iced desktop client. It keeps the Belka 2.56 server contract, the native
-renderer (no WebView/Electron/Tauri webview/CEF), the v2.39 logo and the
-Android-style Clearnet/Yggdrasil connection flow from 0.4.2.
+Belka Desktop 0.7.0 implements the concrete website-parity audit captured in
+`docs/SUPER_PROMPT_WEB_PARITY_REMAINING_200.md`. It keeps the native Rust/iced
+renderer (no WebView/CEF/Electron/Tauri), the Belka 2.56 server contract, the
+v2.39 logo, Yggdrasil certificate pinning, keyring session restore and the
+v0.4.2 connection/server picker.
 
-## Confirmed visual and modal fixes
+## Shell, overlays, profile and lists
 
-- **Overlay stack collapse fixed.** The settings drawer, profile popover and
-  floating **Return to call** button were composed inside a nested `stack!` whose
-  first child was a zero-sized `Space`; iced sizes a Stack from its first child,
-  so those overlays could resolve to `0×0` and disappear/unhittable. Desktop
-  layers now sit on one full-size stack in deterministic website z-order:
-  workspace → floating return button → drawer/backdrop → profile → modal layer →
-  toast, with call overlays placed above the workspace and below profile/drawer/
-  modal layers.
-- **Profile popover and submodals open reliably.** Usernames/avatars open a
-  non-dimming anchored profile card; Make administrator, Delete account, badge
-  removal and self-delete prompts are stacked above the profile and return to it
-  on cancel. The card now matches website geometry (340px, 18px radius,
-  `bg-darker`, 48px avatar, title/id hierarchy, badge pills only inside the
-  profile, full-width actions, no fingerprint block).
-- **Badge emojis removed from nicknames.** Message author rows no longer render
-  compact badge emojis; rewards appear only as pills in the profile popover and
-  as badge state text in Settings.
-- **Embedded website font system.** Noto Sans (Regular/Bold), Noto Sans CJK,
-  Noto Sans Devanagari (Regular/Bold) and Noto Color Emoji are embedded in the
-  binary and registered at startup; the default iced font is `Noto Sans`, body
-  text uses website-matched line-height/weights, and CJK/Devanagari/emoji no
-  longer depend on `BELKA_FONT_DIR` or system fonts.
-- **Scrollbars hidden.** Every `scrollable` uses a single hidden-scrollbar
-  direction (transparent track, zero visible bar); wheel, trackpad, touch and
-  keyboard scrolling remain active in sidebar, rail, messages, profile, drawer,
-  modal bodies, roster, server console and lists.
-- **Canonical website SVGs.** All icon assets are extracted from the website's
-  inline `<symbol>` block, with exact inline paths for workshop hammer, donation
-  hand/arrow, Android card icon, laugh reaction, microphone-off and
-  headphones-off indicators. Custom `close.svg`/`join.svg` were replaced by the
-  website's `×` and `↪` glyphs.
+- Single full-window layer stack with viewport-clamped modal widths, prompt
+  autofocus, canonical modal title/field/action structure and consistent
+  legacy-dialog migration.
+- Toast queue with explicit error severity, independent 3s lifetimes, fade
+  alpha and error borders independent of message language; settings/admin
+  statuses no longer suppress unrelated toasts.
+- Profile card width/height clamping, single-line name ellipsis, bold admin
+  heading, fixed hint token, eyebrow weight, disabled secondary hover mix and
+  active-press behavior.
+- Bordered startup cards, 15px secondary actions, clickable checkbox labels,
+  shared mini-button styling, account identity ellipsis/tooltip, account box
+  minimum height and spacing, compact link buttons, and centered presence DND
+  dot with localized tooltips.
+- Conversation activity sorting, localized untitled fallback, named
+  group/DM delete confirmations, friend rows with independent hit targets, and
+  a read-only compact server roster with header close link and banned-member
+  filtering.
+- Debounced generation-guarded user search, loading/current-query empty state,
+  search refresh after friend requests, clear placeholders and refreshed voice
+  room headers.
 
-## Website-matched UI structure
+## Server console, roles and channels
 
-- Login uses the website 420px card, 38px padding, 18px radius, 68px brand mark,
-  30px title, equal-width Log in/Register buttons, hint, inline error and stats.
-- Chat header uses the website eyebrow/title/subtitle hierarchy, 78px-style
-  header spacing, ordered tools, green-tinted call button, 11px call/voice
-  status text and 36px invite-style tool buttons.
-- Message bubbles follow the website hierarchy: 32px avatar box, clickable-name
-  row without inline badges, reply quote outside the bubble, 11px/14px padding,
-  14px radius, 13px/1.55 body text, right-aligned 10px/75%-opacity timestamp,
-  reaction chips only when reactions exist, no empty default heart, and
-  right-click message modal with website-style horizontal action row.
-- The reaction picker uses the website 340px dialog, 4-column grid, 56px cells,
-  27px emoji and close-after-pick behavior.
-- Composer uses 48px square icon buttons with canonical 21px SVGs, website count
-  placement, reply banner outside the composer, recording bar above it with
-  pulsing dot-equivalent, and website hidden/disabled states while muted.
-- Settings is a 400px right drawer with 18px padding, `bg-dark` background,
-  uppercase section headings separated by rules, native select-style privacy
-  and language controls, administration loading state, website labels/hints and
-  a compact native Connection section.
-- Privacy, Language and Sound and video use dropdown select controls matching the
-  website fields (microphone, camera, output, screen audio). Two-step prompt
-  flows are implemented for donation proof and artist badge requests.
-- Calls use the website 360px call dialog, 76px phone avatar, 23px title,
-  128px+ action buttons and website overlay layering. Participant volume uses a
-  0–100 slider mapped to the 0–1 local mix range; mute/deafen icons use the
-  website inline SVG paths.
-- Profile submodals include prompt labels/counters, typed admin confirmations,
-  full-width profile actions and two-step badge/donation prompts.
-- Darker website modal/shade colors, 18px modal radius, 20px modal padding,
-  per-dialog widths (340 reaction, 440 patch notes, 460 standard, 520
-  donation/payment, 620 media/keys/TOTP, 720 console), bottom-right toasts and
-  website input/button/danger/hover states.
+- Console Overview no longer sticks on “Loading…” and synchronizes the server
+  name when reopening; console list rows stay visible while a single inline
+  status/error line reports loading, action results and failures.
+- Internal 46vh console list scrolling and bounded role form/permissions with a
+  58vh form scroll region and fixed title/actions.
+- Role deletion confirmation includes the role name, channel kind labels use
+  website adjectives, new-channel form state resets after success, role color
+  swatch focuses the editable hex field instead of cycling presets, rank input
+  preserves invalid text for validation, and permissions collapse to one column
+  on narrow windows.
 
-## Preserved behavior and limitations
+## Chat, messages, reactions and voice messages
 
-- Native Rust/iced rendering only; no WebView/Electron/Tauri webview/CEF.
-- v2.39 logo, bundled Yggdrasil certificate pinning, keyring session restore,
-  automatic Clearnet/Yggdrasil failover, call-safe network switching, E2E
-  encryption, bidirectional WebRTC audio (send + receive) with relay/bridge
-  coexistence, full server console permissions, and RU/EN/ZH/HI localization.
-- Watch Together is not implemented because it would require a WebView or a new
-  native media integration; no fake controls are exposed.
-- The website's animated wind/pointer canvas background is not reproduced in the
-  native renderer; the flat themed background remains.
-- Screen audio capture remains dependent on an OS monitor/loopback input device.
-- Windows packages remain unsigned portable ZIP/MSI builds; macOS bundles remain
-  ad-hoc signed without Developer ID/notarization. See `ALL_SHA256SUMS` and
-  [`FEATURE_PARITY.md`](docs/FEATURE_PARITY.md).
+- History-floor/weekly-history headers are honored: older loading is shown only
+  when available, loading indicators animate and overlay existing messages,
+  history notices appear on floor changes, and new-message error status is
+  inline in the message area.
+- Reply quotes and timestamps shrink to content; highlight flashes any author;
+  message/file/invite card layout; direct external link opening; DM Block/Unblock
+  state; reply banner and recording bar order/geometry; 46px composer input and
+  send/attach/voice disable states; upload percentage status; inline message
+  status pipeline.
+- Voice messages distinguish loading from playback, localize playback failures,
+  avoid autoplay after replaying your own clip, and show the website waveform
+  and duration states.
+- Reaction buttons disable while pending, message actions/copy/reply use
+  displayed body semantics (reply envelope stripped, voice/file/invite cards
+  labelled), and the chat scroll area keeps a thin themed scrollbar.
+
+## Calls, media and capture
+
+- Asynchronous camera/screen capture startup with pending guards, readiness
+  only after the monitor recorder actually starts, localized unexpected-end
+  errors, immediate stale-frame/zoom cleanup and inline screen-share status.
+- Screen-share audio is enabled by active screen capture, uses a live-updated
+  loopback device selection for each share, and no longer snapshots stale relay
+  settings.
+- Live microphone/output/screen-audio device reconfiguration without tearing
+  down the relay or dropping the room; camera capture raises quality/rate within
+  the bounded relay JPEG transport.
+- Remote media `media`/`screen_watch` signals update per-peer camera/screen
+  visibility and screen-watch state; camera focus shows the waiting-for-image
+  affordance; trackless camera tiles use compact avatar layout; camera stage
+  reset and auto-focus only run in direct/group active calls.
+- PTT is gated by window focus/modal state, clears on focus loss/pointer exit,
+  does not color the microphone button as muted, and toolbar mic state follows
+  persistent mute/deafen/admin-mute controls.
+- Reconnect dots animate; tile name pill reserves only icon space and nests the
+  profile link styling; own fallback tile uses session username/empty avatar;
+  participant menu uses neutral website action labels; leave-voice-channel copy,
+  zoom overlay black backdrop/tile toggle/expand glyph, terminal media failure
+  copy with explicit retry, avatar emoji in key fingerprints, and group-call
+  previews use `/calls` member snapshots with profile links, mute icons and
+  speaking borders.
+
+## Settings, admin, dialogs and localization
+
+- Bio editor resyncs when profile data arrives; dirty flags survive failed
+  saves; dedicated profile/admin/media/console status fields with 1.8s profile
+  success clearing; notification enable flow attempts a real OS notification and
+  reports granted/denied.
+- Settings status reserves 16px; admin numeric fields show constraints/step
+  hints and default values; clear-all uses danger-surface hover/spacing; admin
+  section has no loading placeholder; theme swatches use 10px top margin; the
+  connection footer sits outside the scrolling website sections; MediaSettings
+  has a dedicated status line.
+- Invite-to-group, TOTP instruction localization, plain visible login TOTP with
+  autofocus on 428, raw self-delete password prompts, key dialog avatar emoji,
+  stale-cache loading states for Public Servers/Donation/Badge Requests, pending
+  Public Server join state, public-server delete keeping the modal open,
+  12px donation footer buttons, badge review error title semantics, and missing
+  RU/ZH/HI keys for TOTP instructions, badge actions, capture states and dialogs.
+
+## Verification
+
+- `cargo check --workspace --locked --all-targets`
+- `cargo test --workspace --locked`
+- CI packaging workflow bumped to `BELKA_VERSION=0.7.0` for Linux AppImage,
+  Windows portable ZIP/MSI and macOS app bundles.
