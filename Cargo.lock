@@ -447,7 +447,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "belka-api"
-version = "1.11.0"
+version = "1.11.1"
 dependencies = [
  "belka-crypto",
  "belka-protocol",
@@ -479,7 +479,7 @@ dependencies = [
 
 [[package]]
 name = "belka-crypto"
-version = "1.11.0"
+version = "1.11.1"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -497,7 +497,7 @@ dependencies = [
 
 [[package]]
 name = "belka-desktop"
-version = "1.11.0"
+version = "1.11.1"
 dependencies = [
  "belka-api",
  "belka-crypto",
@@ -526,7 +526,7 @@ dependencies = [
 
 [[package]]
 name = "belka-media"
-version = "1.11.0"
+version = "1.11.1"
 dependencies = [
  "belka-api",
  "belka-crypto",
@@ -552,7 +552,7 @@ dependencies = [
 
 [[package]]
 name = "belka-protocol"
-version = "1.11.0"
+version = "1.11.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -560,7 +560,7 @@ dependencies = [
 
 [[package]]
 name = "belka-webrtc"
-version = "1.11.0"
+version = "1.11.1"
 dependencies = [
  "belka-protocol",
  "opus",

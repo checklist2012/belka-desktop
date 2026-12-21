@@ -1,4 +1,8 @@
-# Belka Desktop 1.11.0
+# Belka Desktop 1.11.1
+
+- Сглаженные скругления интерфейса: включён MSAA в iced/wgpu, радиусы кнопок, аватарок и карточек больше не выглядят ступенчатыми.
+
+## Belka Desktop 1.11.0
 
 Belka Desktop 1.11.0 raises camera and screen-sharing smoothness to desktop
 level (up to 30 fps with an adaptive byte budget that keeps traffic at or below

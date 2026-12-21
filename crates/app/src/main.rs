@@ -24,6 +24,9 @@ fn main() -> iced::Result {
         )
         .init();
     let app = application("Belka", state::App::update, view::view)
+        // MSAA для скруглённых форм: без него радиусы кнопок и аватарок
+        // на ПК выглядят ступенчатыми.
+        .antialiasing(true)
         .style(view::application_style)
         .subscription(state::App::subscription)
         .theme(|_| iced::Theme::Dark)
