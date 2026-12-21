@@ -9974,8 +9974,56 @@ fn modal<'a>(app: &'a App, dialog: &'a Dialog) -> (Element<'a, Ui>, f32) {
                 .push(feature("Updates install right from the app (Settings → Updates): the server serves the fresh version itself."));
             body = body.push(features);
             body = body.push(platform);
+            let desktop_download = "https://github.com/checklist2012/belka-desktop".to_owned();
+            let desktop_content = row![
+                container(icon(svg_bytes!("desktop"), 22, c.text))
+                    .width(35)
+                    .height(35)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
+                    .style(bordered_box(c, c.bg, c.bg, 12.0)),
+                column![
+                    text(t.get("Download PC client"))
+                        .size(15)
+                        .font(ui_font(Weight::Medium))
+                        .color(c.text),
+                    text(t.get("Windows, macOS and Linux — releases and source on GitHub"))
+                        .size(12)
+                        .color(c.muted)
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                ]
+                .spacing(3)
+                .width(Length::Fill),
+                text("›").size(19).color(c.muted),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .width(Length::Fill);
+            let desktop_platform = button(desktop_content)
+                .padding(iced::Padding {
+                    top: 5.0,
+                    right: 4.0,
+                    bottom: 5.0,
+                    left: 0.0,
+                })
+                .width(Length::Fill)
+                .on_press(Ui::Link(desktop_download))
+                .style(move |_, status| button::Style {
+                    background: if status == button::Status::Hovered {
+                        Some(Background::Color(c.bg_hover.into()))
+                    } else {
+                        None
+                    },
+                    text_color: c.text,
+                    border: Border {
+                        color: Color::TRANSPARENT,
+                        width: 0.0,
+                        radius: c.radius(12.0).into(),
+                    },
+                    shadow: Shadow::default(),
+                });
+            body = body.push(desktop_platform);
             body = body.push(version_line);
-            body = body.push(hint("Other platforms will appear here when their native clients are ready."));
             body = body.push(
                 container(action(app, "Close", Ui::Close, ButtonKind::Plain))
                     .width(Length::Fill)

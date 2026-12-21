@@ -947,6 +947,16 @@ impl Language {
                 "下载 Android 客户端",
                 "Android क्लाइंट डाउनलोड करें",
             ),
+            "Download PC client" => (
+                "Скачать клиент для ПК",
+                "下载 PC 客户端",
+                "PC क्लाइंट डाउनलोड करें",
+            ),
+            "Windows, macOS and Linux — releases and source on GitHub" => (
+                "Windows, macOS и Linux — релизы и исходники на GitHub",
+                "Windows、macOS 和 Linux——GitHub 上的发行版和源码",
+                "Windows, macOS और Linux — GitHub पर रिलीज़ और सोर्स",
+            ),
             "The APK installs like a normal app; updates come from inside the app" => (
                 "APK ставится как обычное приложение, обновления — из самого приложения",
                 "APK 像普通应用一样安装；更新由应用内部完成",

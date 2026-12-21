@@ -579,16 +579,7 @@ pub enum Ui {
         u64,
         i64,
         bool,
-        Result<
-            (
-                Vec<ChatMessage>,
-                Vec<Member>,
-                HashMap<String, belka_protocol::InvitePreview>,
-                i64,
-                bool,
-            ),
-            String,
-        >,
+        Result<(Vec<ChatMessage>, Vec<Member>, i64, bool), String>,
     ),
     More,
     Send,
@@ -2022,7 +2013,7 @@ impl App {
             {
                 self.loading = false;
                 match result {
-                    Ok((messages, members, previews, floor, weekly)) => {
+                    Ok((messages, members, floor, weekly)) => {
                         if !older {
                             let previous_first = self.messages.first().map(|m| m.wire.id);
                             if floor > self.history_floor {
@@ -2037,16 +2028,18 @@ impl App {
                         } else {
                             self.older_available = messages.len() == 100;
                         }
-                        for (code, preview) in previews {
-                            if self.invite_previews.len() >= 512 {
-                                self.invite_previews.clear();
-                            }
-                            self.invite_previews.insert(code, preview);
-                        }
                         let floor = self.history_floor;
+                        let mut preview_tasks = Vec::new();
                         for item in messages {
                             if item.wire.id < floor {
                                 continue;
+                            }
+                            // Превью приглашений догружаем отдельными задачами,
+                            // не задерживая показ уже полученной истории.
+                            for code in &item.invite_codes {
+                                if !self.invite_previews.contains_key(code) {
+                                    preview_tasks.push(self.load_preview(code.clone()));
+                                }
                             }
                             self.insert_message(item);
                         }
@@ -2056,11 +2049,12 @@ impl App {
                                 self.sort_conversations();
                             }
                         }
-                        return if older {
-                            Task::none()
-                        } else {
-                            scrollable::snap_to(message_scroll(), scrollable::RelativeOffset::END)
-                        };
+                        let mut tasks = Vec::new();
+                        if !older {
+                            tasks.push(scrollable::snap_to(message_scroll(), scrollable::RelativeOffset::END));
+                        }
+                        tasks.extend(preview_tasks);
+                        return Task::batch(tasks);
                     }
                     Err(e) => self.message_status = e,
                 }
@@ -4944,28 +4938,7 @@ impl App {
                     .into_iter()
                     .map(|m| ChatMessage::new(&m, &online))
                     .collect();
-                let mut previews = HashMap::new();
-                for item in &messages {
-                    for code in &item.invite_codes {
-                        if previews.contains_key(code) {
-                            continue;
-                        }
-                        if let Ok(preview) = online
-                            .api
-                            .get::<belka_protocol::InvitePreview>(&format!("/invites/{code}"))
-                            .await
-                        {
-                            previews.insert(code.clone(), preview);
-                        }
-                    }
-                }
-                Ok((
-                    messages,
-                    members.unwrap_or_default(),
-                    previews,
-                    floor,
-                    weekly,
-                ))
+                Ok((messages, members.unwrap_or_default(), floor, weekly))
             },
             move |result| Ui::Loaded(gen, rev, id, older, result),
         )
