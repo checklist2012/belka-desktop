@@ -460,6 +460,7 @@ pub enum Action {
     RemoveFriend(i64),
     RenameServer(i64, String),
     DeleteServer(i64),
+    LeaveServer(i64),
     GrantAdmin(i64, String),
     SaveAdmin(AdminSettings),
     AdminCleanup,
@@ -610,6 +611,7 @@ pub enum Ui {
     Relay(u64, u64, Notice),
     Rejoin(u64, u64),
     Tick,
+    WatchdogTick,
     RetryMedia,
     MessagesScrolled(f32),
     WindowId(Option<window::Id>),
@@ -661,7 +663,6 @@ pub enum Ui {
     InvitePreviewForJoin(u64, String, Result<belka_protocol::InvitePreview, String>),
     CameraDevices(u64, Vec<(String, String)>),
     Resized(f32, f32),
-    CursorMoved(f32, f32),
     OpenProfileLink(String),
     NoiseSuppression(bool),
     PushToTalk(bool),
@@ -752,6 +753,10 @@ pub enum Dialog {
         name: String,
         public: bool,
     },
+    LeaveServer {
+        server: i64,
+        name: String,
+    },
     DeleteRoleConfirm {
         server: i64,
         role: i64,
@@ -779,6 +784,46 @@ pub enum Dialog {
 }
 
 static NOTIFICATION_CLICKS: std::sync::Mutex<Vec<i64>> = std::sync::Mutex::new(Vec::new());
+// Latest pointer position, updated without publishing a Ui message. Tracking
+// mouse movement through the runtime event stream used to schedule a full
+// update/view rebuild for every cursor pixel.
+static CURSOR_POS: Mutex<(f32, f32)> = Mutex::new((360.0, 160.0));
+
+fn cursor_position() -> (f32, f32) {
+    CURSOR_POS
+        .lock()
+        .map(|guard| *guard)
+        .unwrap_or((360.0, 160.0))
+}
+
+fn runtime_event(event: iced::Event, handled: event::Status, _window: window::Id) -> Option<Ui> {
+    match event {
+        iced::Event::Window(window::Event::Focused) => Some(Ui::Focus(true)),
+        iced::Event::Window(window::Event::Unfocused) => Some(Ui::Focus(false)),
+        iced::Event::Window(window::Event::Resized(size)) => {
+            Some(Ui::Resized(size.width, size.height))
+        }
+        iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+            if let Ok(mut cursor) = CURSOR_POS.lock() {
+                *cursor = (position.x, position.y);
+            }
+            None
+        }
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(keyboard::key::Named::Escape),
+            ..
+        }) if handled == event::Status::Ignored => Some(Ui::Close),
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(keyboard::key::Named::Space),
+            ..
+        }) if handled == event::Status::Ignored => Some(Ui::Ptt(true)),
+        iced::Event::Keyboard(keyboard::Event::KeyReleased {
+            key: keyboard::Key::Named(keyboard::key::Named::Space),
+            ..
+        }) => Some(Ui::Ptt(false)),
+        _ => None,
+    }
+}
 
 pub struct App {
     pub settings: Settings,
@@ -917,6 +962,7 @@ pub struct App {
     pub admin_update_checked: bool,
     pub admin_update_pending: bool,
     pub pending_join_server: bool,
+    pub pending_leave_server: Option<i64>,
     pub pending_auto_open_channel: bool,
     pub pending_presence: Option<(&'static str, String)>,
     pub presence_previous: Option<String>,
@@ -929,8 +975,6 @@ pub struct App {
     pub totp_was_disable: bool,
     pub window_width: f32,
     pub window_height: f32,
-    pub cursor_x: f32,
-    pub cursor_y: f32,
     pub messages_scrolled_armed: bool,
     pub window_id: Option<window::Id>,
     pub window_maximized: bool,
@@ -1236,6 +1280,7 @@ impl App {
             admin_update_checked: false,
             admin_update_pending: false,
             pending_join_server: false,
+            pending_leave_server: None,
             pending_auto_open_channel: false,
             pending_presence: None,
             presence_previous: None,
@@ -1248,8 +1293,6 @@ impl App {
             totp_was_disable: false,
             window_width: 1280.0,
             window_height: 800.0,
-            cursor_x: 360.0,
-            cursor_y: 160.0,
             messages_scrolled_armed: false,
             window_id: None,
             window_maximized: false,
@@ -1330,44 +1373,51 @@ impl App {
     }
 
     pub fn subscription(&self) -> Subscription<Ui> {
-        let events = event::listen_with(|event, handled, _| match event {
-            iced::Event::Window(window::Event::Focused) => Some(Ui::Focus(true)),
-            iced::Event::Window(window::Event::Unfocused) => Some(Ui::Focus(false)),
-            iced::Event::Window(window::Event::Resized(size)) => {
-                Some(Ui::Resized(size.width, size.height))
-            }
-            iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
-                Some(Ui::CursorMoved(position.x, position.y))
-            }
-            iced::Event::Keyboard(keyboard::Event::KeyPressed {
-                key: keyboard::Key::Named(keyboard::key::Named::Escape),
-                ..
-            }) if handled == event::Status::Ignored => Some(Ui::Close),
-            iced::Event::Keyboard(keyboard::Event::KeyPressed {
-                key: keyboard::Key::Named(keyboard::key::Named::Space),
-                ..
-            }) if handled == event::Status::Ignored => Some(Ui::Ptt(true)),
-            iced::Event::Keyboard(keyboard::Event::KeyReleased {
-                key: keyboard::Key::Named(keyboard::key::Named::Space),
-                ..
-            }) => Some(Ui::Ptt(false)),
-            _ => None,
-        });
-        let tick = iced::time::every(Duration::from_millis(250)).map(|_| Ui::Tick);
+        let events = event::listen_with(runtime_event);
+        // Only run the animation/timer clock while something visible actually
+        // changes. An idle connected window previously repainted the whole
+        // view four times a second forever.
+        let needs_tick = self.loading
+            || self.uploading
+            || self.recording_since.is_some()
+            || self.call_notice.is_some()
+            || !self.status.is_empty()
+            || !self.toasts.is_empty()
+            || self.settings_status_at.is_some()
+            || self.highlight_since.is_some()
+            || self.history_reset_at.is_some()
+            || self.admin_update_notice.is_some()
+            || self.call.as_ref().is_some_and(|call| {
+                matches!(call.phase, CallPhase::Incoming | CallPhase::Outgoing)
+                    || call.media_failed
+                    || call.roster.iter().any(|member| member.reconnecting)
+            });
+        let mut subscriptions = vec![events];
+        if needs_tick {
+            subscriptions.push(iced::time::every(Duration::from_millis(100)).map(|_| Ui::Tick));
+        } else if !self.window_focused {
+            // Background click queue for notifications while unfocused.
+            subscriptions.push(iced::time::every(Duration::from_secs(1)).map(|_| Ui::Tick));
+        }
+        if self.online.is_some()
+            && self
+                .prepared
+                .as_ref()
+                .is_some_and(|prepared| prepared.node.is_some())
+            && !self.switch_blocked()
+        {
+            subscriptions
+                .push(iced::time::every(Duration::from_secs(10)).map(|_| Ui::WatchdogTick));
+        }
         if self
             .call
             .as_ref()
             .is_some_and(|call| call.phase == CallPhase::Active)
         {
-            Subscription::batch([
-                events,
-                tick,
-                iced::time::every(Duration::from_secs(15)).map(|_| Ui::GetConfig),
-                iced::time::every(Duration::from_secs(1)).map(|_| Ui::ExpireVideo),
-            ])
-        } else {
-            Subscription::batch([events, tick])
+            subscriptions.push(iced::time::every(Duration::from_secs(15)).map(|_| Ui::GetConfig));
+            subscriptions.push(iced::time::every(Duration::from_secs(1)).map(|_| Ui::ExpireVideo));
         }
+        Subscription::batch(subscriptions)
     }
 
     pub fn update(&mut self, message: Ui) -> Task<Ui> {
@@ -2127,6 +2177,7 @@ impl App {
                     if self.pending_join_server {
                         self.pending_join_server = false;
                     }
+                    self.pending_leave_server = None;
                     if self.cleanup_pending {
                         self.cleanup_pending = false;
                     }
@@ -2234,6 +2285,29 @@ impl App {
                             self.pending_join_server = false;
                             self.dialogs.clear();
                         }
+                        if let Some(server_id) = self.pending_leave_server.take() {
+                            let active_in_server = self.active.as_ref().is_some_and(|(room, _)| {
+                                self.channels.iter().any(|channel| channel.id == *room)
+                            });
+                            let call_in_server = self.call.as_ref().is_some_and(|call| {
+                                !call.direct
+                                    && self.channels.iter().any(|channel| channel.id == call.room)
+                            });
+                            if self.server == Some(server_id) {
+                                if call_in_server {
+                                    self.hangup();
+                                }
+                                self.server = None;
+                                self.channels.clear();
+                                self.roles.clear();
+                                self.console_members.clear();
+                                self.console_loaded = None;
+                                if active_in_server {
+                                    self.clear_chat();
+                                }
+                            }
+                            self.dialogs.clear();
+                        }
                         if self.refresh_search_on_finish {
                             self.refresh_search_on_finish = false;
                             if !self.search.trim().is_empty() {
@@ -2317,10 +2391,6 @@ impl App {
             Ui::Resized(width, height) => {
                 self.window_width = width.max(320.0);
                 self.window_height = height.max(320.0);
-            }
-            Ui::CursorMoved(x, y) => {
-                self.cursor_x = x;
-                self.cursor_y = y;
             }
             Ui::AllowNotifications => {
                 return Task::perform(
@@ -2424,7 +2494,7 @@ impl App {
                 }
                 if self.online.is_some() {
                     self.profile_anchor = anchor;
-                    self.profile_anchor_pos = (self.cursor_x, self.cursor_y);
+                    self.profile_anchor_pos = cursor_position();
                     self.profile_requested = Some(id);
                     self.show_profile = None;
                     return self.load_profile(id);
@@ -2478,7 +2548,9 @@ impl App {
             Ui::Focus(focused) => {
                 self.window_focused = focused;
                 if focused {
-                    return self.mark_read();
+                    let read = self.mark_read();
+                    let clicks = self.update(Ui::Tick);
+                    return Task::batch([read, clicks]);
                 }
                 self.controls.ptt_held.store(false, Ordering::Relaxed);
             }
@@ -3365,6 +3437,7 @@ impl App {
                 }
             }
             Ui::Tick => return self.tick(),
+            Ui::WatchdogTick => return self.watch_node(),
             Ui::DeleteAccount => return self.delete_account(),
             Ui::PatchNotes => return self.load_patch_notes(),
             Ui::PatchNotesLoaded(gen, result) if gen == self.generation => {
@@ -5108,6 +5181,10 @@ impl App {
             &action,
             Action::JoinCode(_) | Action::JoinServer | Action::JoinPublicServer(_)
         );
+        self.pending_leave_server = match &action {
+            Action::LeaveServer(id) => Some(*id),
+            _ => None,
+        };
         let keep_dialog = matches!(
             self.dialogs.last(),
             Some(
@@ -5215,6 +5292,7 @@ impl App {
             Action::RemoveFriend(_) => Some("Friend removed"),
             Action::RenameServer(_, _) => Some("Server name saved"),
             Action::DeleteServer(_) => Some("Server deleted"),
+            Action::LeaveServer(_) => Some("You left the server"),
             Action::GrantAdmin(_, _) => Some("Administrator granted"),
             Action::GrantBadge(_, _) => Some("Tester badge granted"),
             Action::RemoveBadge(_, kind, _) if kind == "artist" => Some("Artist badge removed"),
@@ -5354,6 +5432,10 @@ impl App {
                         .map(|_| None),
                     Action::DeleteServer(server) => api
                         .delete(&format!("/servers/{server}"))
+                        .await
+                        .map(|_| None),
+                    Action::LeaveServer(server) => api
+                        .post(&format!("/servers/{server}/leave"), &json!({}))
                         .await
                         .map(|_| None),
                     Action::GrantAdmin(id, confirm) => api
@@ -5917,10 +5999,48 @@ impl App {
                 | Event::RoomInvite(_)
                 | Event::ConversationCreated(_),
             ) => return Task::batch([self.refresh(), self.directory()]),
+            Update::Event(Event::ServerMembershipChanged(data)) => {
+                let server_id = data.get("server_id").and_then(Value::as_i64);
+                let removed: Vec<i64> = data
+                    .get("removed_channels")
+                    .and_then(Value::as_array)
+                    .map(|items| items.iter().filter_map(Value::as_i64).collect())
+                    .unwrap_or_default();
+                if let Some(id) = server_id {
+                    let selected = self.server == Some(id);
+                    let active_in_server = self.active.as_ref().is_some_and(|(room, _)| {
+                        self.channels.iter().any(|channel| channel.id == *room)
+                    });
+                    let call_in_server = self.call.as_ref().is_some_and(|call| {
+                        !call.direct && self.channels.iter().any(|channel| channel.id == call.room)
+                    });
+                    let call_removed = self
+                        .call
+                        .as_ref()
+                        .is_some_and(|call| !call.direct && removed.contains(&call.room));
+                    if call_removed || (selected && call_in_server && removed.is_empty()) {
+                        self.hangup();
+                    }
+                    if selected {
+                        self.server = None;
+                        self.channels.clear();
+                        self.roles.clear();
+                        self.console_members.clear();
+                        self.console_loaded = None;
+                    }
+                    let active_removed = self
+                        .active
+                        .as_ref()
+                        .is_some_and(|(room, _)| removed.contains(room));
+                    if active_removed || (selected && active_in_server && removed.is_empty()) {
+                        self.clear_chat();
+                    }
+                }
+                return Task::batch([self.refresh(), self.directory()]);
+            }
             Update::Event(
                 Event::ServerRosterChanged(_)
                 | Event::MemberRoleChanged(_)
-                | Event::ServerMembershipChanged(_)
                 | Event::ChannelCreated(_),
             ) => {
                 return Task::batch([
@@ -6883,7 +7003,9 @@ impl App {
         let lower = error.to_lowercase();
         let key = match source {
             video::Source::Camera => {
-                if lower.contains("permission")
+                if lower.contains("timed out") {
+                    "Could not enable camera"
+                } else if lower.contains("permission")
                     || lower.contains("denied")
                     || lower.contains("access")
                     || lower.contains("not authorized")
@@ -7222,7 +7344,7 @@ impl App {
                 self.set_call_notice("Missed call");
             }
         }
-        self.anim = (self.anim + 0.25) % 1000.0;
+        self.anim = (self.anim + 0.1) % 1000.0;
         if !self.window_focused {
             self.controls.ptt_held.store(false, Ordering::Relaxed);
         }

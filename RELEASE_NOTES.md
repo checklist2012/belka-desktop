@@ -1,68 +1,68 @@
-# Belka Desktop 0.9.6
+# Belka Desktop 0.9.8
 
-Belka Desktop 0.9.6 fixes the runtime and website-parity issues reported after
-0.9.5: smoother bubble rendering, laggy webcam preview, stale voice-channel
-participant counts, speaking activity, user-panel hover colors, duplicate leave
-voice controls, platform emoji fonts, public-server join errors, language
-picker glyphs, left-rail hover descriptions and window/expand controls. Full
-root-cause notes are in `docs/SUPER_PROMPT_SELF_REGRESSION_096.md`.
+Belka Desktop 0.9.8 fixes macOS camera and screen sharing after 0.9.6, brings
+buttons and channel selection back in line with the website, adds the account
+and leave-server flows from the website/Android clients, and cuts idle resource
+use. It keeps the native Rust/iced client, Belka 2.57 (2.56-compatible) server
+contract, v2.39 logo, Yggdrasil certificate pinning, keyring restore and
+RU/EN/ZH/HI localization. Full root-cause notes are in
+`docs/SUPER_PROMPT_SELF_REGRESSION_098.md`.
 
 ## Fixes
 
-- **Message bubbles:** the website's `rgba(255,255,255,.055)` border was being
-  blended in linear space and appeared as a bright hard gray ring around the
-  corner; it is now pre-blended to the exact website composite (#272220). Bubble
-  cards also get a subtle same-surface outer halo so Retina corners read smoothly
-  instead of jagged. Website 14px radius/colors are preserved (square UI stays
-  square).
-- **Webcam preview:** camera capture now requests 640×360 at a website-matched
-  ~15 fps interval (screen share ~11 fps) with a 40 KB JPEG budget and single
-  fast fit-within downscale instead of 1280×720 30 fps multi-pass encoding. The
-  capture thread keeps up with the camera and preview no longer stutters.
-- **Voice channel counts:** `voice_presence` events now update the server's
-  `channels[].voice_members` list even outside an active call, so the channel
-  participant counter (`N/capacity`) and sidebar roster update immediately when
-  someone joins or leaves.
-- **Speaking indicator:** microphone activity (`voice_activity`) is now sent
-  even when alone in a voice channel (previously skipped when the recipient
-  list was empty), uses the website-equivalent RMS threshold, and
-  `voice_speaking` updates both call tiles and sidebar voice-member rings,
-  including your own avatar.
-- **User panel hover colors:** account icon and link buttons now use the
-  website token hover (14% accent mixed into `--bg-hover` background, 30%
-  accent mixed into `--border` border, text color `--text`) instead of the red
-  tint. Pressed/muted states use website `--danger` (#ffa6b0).
-- **Leave voice duplicate:** when viewing another conversation while connected
-  to a voice channel, the header now renders only the single quick-leave
-  button instead of both the call button and quick-leave.
-- **Expand/collapse controls:** window minimize/maximize/close controls now use
-  crisp inline SVG icons with a restore icon when maximized and refined
-  hover/pressed states. The call stage collapse button and camera hover-expand
-  affordance were polished to match the website voice button styling.
-- **Platform emoji fonts:** emoji-only UI text uses the platform system emoji
-  font — `Apple Color Emoji` on macOS, `Segoe UI Emoji` on Windows — while
-  Linux embeds and uses `Noto Color Emoji`. Noto Color Emoji is no longer
-  embedded on macOS/Windows bundles.
-- **Joining public servers:** `/public-servers/{id}/join` returns
-  `{ok, server_id}`, not a `Server` object. The desktop now parses that response
-  correctly and resets pending join state on errors, so joining no longer shows
-  a spurious HTTP/request error after already joining.
-- **Language picker tofu:** `pick_list` now uses advanced text shaping with the
-  UI font, matching `text()` fallback across embedded Noto CJK and Devanagari
-  fonts. 中文 and हिन्दी render in the language selector instead of cubes.
-- **Left rail hover:** removed custom tooltips from the server/home/action rail
-  buttons; hovering no longer pops up duplicated server or action descriptions.
-- **Cleanup:** removed old build caches/temp artifacts and `.DS_Store` junk.
+- **macOS camera:** camera permission is checked and requested through
+  nokhwa/AVFoundation before any device is opened, with enough time for the
+  system prompt. Format selection tries MJPEG/YUYV/NV12/GRAY across 640×360,
+  640×480 and 1280×720 at 15 fps, and tolerates isolated decode failures.
+- **macOS screen sharing:** capture checks `CGPreflightScreenCaptureAccess` and
+  requests access with `CGRequestScreenCaptureAccess` before touching xcap.
+  On macOS/Windows the ScreenCaptureKit/DXGI recorder is configured for 11 fps,
+  logical-size frames and a one-frame queue, dropping stale frames instead of
+  accumulating them. macOS bundles now include a screen-capture usage string.
+- **Capture errors:** permission, missing-device and timeout failures show
+  localized, actionable messages instead of a generic stop notice.
+- **Idle performance:** the always-on 250 ms UI timer is gone. Animations and
+  transient notices run on a timer only while loading, recording, uploading,
+  calling or showing a toast; notification clicks are drained on window focus
+  with a 1 Hz unfocused fallback; the Yggdrasil node watchdog has its own
+  lightweight 10-second subscription instead of waking the whole view.
+- **Cursor performance:** mouse movement updates a shared cursor coordinate and
+  no longer sends a UI message that rebuilt the complete view for every pixel.
+- **Capture performance:** static frames are detected from a 9×16 signature
+  before JPEG encoding (with a 900 ms keepalive), sent frames are no longer
+  cloned, and screen pacing relies on the recorder instead of dropping fresh
+  frames through a second timer.
+- **Buttons:** action, dialog, tool, console-tab, profile-admin and link buttons
+  use centered label containers with fixed heights and website padding/fonts.
+  Plain/primary/danger hover states follow the website `.ui-button`,
+  `button.primary`, `button.secondary` and `.secondary.adm-danger` tokens.
+- **Selected channel:** the active text/voice channel is now the website's
+  rounded 12 px pill with the 7% white fill pre-blended over the sidebar
+  background and the regular border token, instead of a wide square rectangle.
+- **Settings account actions:** the Settings drawer has an Account section with
+  Log out and a danger-styled Delete account button that opens the existing
+  password + TOTP confirmation flow.
+- **Leave server:** right-clicking a server in the left rail opens a
+  Discord-style Belka modal with the server icon/name, owner/member subtitle and
+  Cancel/Leave server actions. Leaving posts `/servers/{id}/leave`, clears the
+  server, its channels/roles and any active voice call or channel chat, and
+  handles the `server_membership_changed` event for removals initiated
+  elsewhere. Owners cannot leave and are told to delete the server in settings.
+- **Admin channel management:** with Belka server 2.57, instance administrators
+  receive full server permissions, so the desktop console can delete and create
+  channels on other people's servers with the normal confirmation dialog.
+- **Android/server cycle:** accompanies Belka servers 2.57 and Android 2.57
+  (version code 80), including the refreshed APK embedded in server packages.
 
 ## Preserved behavior
 
-- Native Rust/iced rendering only; Belka 2.56 server contract; v2.39 logo;
-  Yggdrasil certificate pinning; RU/EN/ZH/HI localization; canonical website SVG
-  icon paths; silent macOS keychain device-session restore.
+- Native Rust/iced rendering only; Belka 2.57/2.56 server contract; v2.39 logo;
+  Yggdrasil certificate pinning; keyring restore; RU/EN/ZH/HI localization;
+  canonical website SVG icon paths.
 
 ## Verification
 
 - `cargo check --workspace --locked --all-targets`
-- `cargo test -p belka-media -p belka-desktop --locked`
-- Linux AppImage, macOS arm64/x64 app bundles and Windows ZIP/MSI built for
-  0.9.6; checksums published with the GitHub release.
+- `cargo test --locked -p belka-media -p belka-desktop`
+- macOS arm64/x64 app bundles, Linux AppImage and Windows ZIP/MSI built for
+  0.9.8; checksums published with the GitHub release.

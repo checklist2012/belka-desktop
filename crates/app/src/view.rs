@@ -55,7 +55,9 @@ fn emoji_font() -> iced::Font {
 }
 
 fn emoji_text<'a>(value: impl iced::widget::text::IntoFragment<'a>) -> iced::widget::Text<'a> {
-    iced::widget::text(value).font(emoji_font()).line_height(1.25)
+    iced::widget::text(value)
+        .font(emoji_font())
+        .line_height(1.25)
 }
 
 fn eyebrow<'a>(value: impl iced::widget::text::IntoFragment<'a>) -> iced::widget::Text<'a> {
@@ -442,13 +444,25 @@ fn call_control_style(
     }
 }
 
+fn centered<'a>(content: impl Into<Element<'a, Ui>>) -> Element<'a, Ui> {
+    container(content)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .into()
+}
+
+fn centered_label<'a>(label: impl Into<String>, size: u16) -> Element<'a, Ui> {
+    centered(text(label.into()).size(size))
+}
+
 fn action<'a>(
     app: &App,
     label: &'static str,
     event: Ui,
     kind: ButtonKind,
 ) -> button::Button<'a, Ui> {
-    button(text(app.language.get(label)).size(15))
+    button(centered_label(app.language.get(label), 15))
+        .height(40)
         .padding([9, 15])
         .on_press(event)
         .style(ui_button_style(app.into(), kind))
@@ -460,7 +474,8 @@ fn label_action<'a>(
     event: Ui,
     kind: ButtonKind,
 ) -> button::Button<'a, Ui> {
-    button(text(label).size(15))
+    button(centered_label(label, 15))
+        .height(40)
         .padding([9, 15])
         .on_press(event)
         .style(ui_button_style(app.into(), kind))
@@ -499,50 +514,53 @@ fn mini_button<'a>(
     danger: bool,
 ) -> button::Button<'a, Ui> {
     let c = Colors::from(app);
-    button(text(label).size(12).line_height(1.4))
-        .padding([4, 9])
-        .on_press_maybe(event)
-        .style(move |_, status| {
-            let base_text = if danger { c.danger } else { c.muted };
-            let (fill, border, ink) = match status {
-                button::Status::Hovered => (
-                    if danger {
-                        Color::from_rgba(1.0, 0.36, 0.36, 0.12)
-                    } else {
-                        c.bg_hover
-                    },
-                    if danger {
-                        Color::from_rgba(1.0, 0.36, 0.36, 0.28)
-                    } else {
-                        Color::from_rgba(1.0, 1.0, 1.0, 0.2)
-                    },
-                    if danger { c.danger } else { c.text },
-                ),
-                button::Status::Pressed => (mix(c.bg, c.text, 0.08), c.border, base_text),
-                button::Status::Disabled => {
-                    (Color::TRANSPARENT, c.border, mix(base_text, c.bg, 0.45))
-                }
-                _ => (
-                    Color::TRANSPARENT,
-                    if danger {
-                        Color::from_rgba(1.0, 0.36, 0.36, 0.28)
-                    } else {
-                        c.border
-                    },
-                    base_text,
-                ),
-            };
-            button::Style {
-                background: Some(Background::Color(fill)),
-                text_color: ink,
-                border: Border {
-                    color: border,
-                    width: 1.0,
-                    radius: c.radius(12.0).into(),
+    button(
+        container(text(label).size(12).line_height(1.4))
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+    )
+    .height(28)
+    .padding([4, 9])
+    .on_press_maybe(event)
+    .style(move |_, status| {
+        let base_text = if danger { c.danger } else { c.muted };
+        let (fill, border, ink) = match status {
+            button::Status::Hovered => (
+                if danger {
+                    Color::from_rgba(1.0, 0.36, 0.36, 0.12)
+                } else {
+                    c.bg_hover
                 },
-                shadow: Shadow::default(),
-            }
-        })
+                if danger {
+                    Color::from_rgba(1.0, 0.36, 0.36, 0.28)
+                } else {
+                    Color::from_rgba(1.0, 1.0, 1.0, 0.2)
+                },
+                if danger { c.danger } else { c.text },
+            ),
+            button::Status::Pressed => (mix(c.bg, c.text, 0.08), c.border, base_text),
+            button::Status::Disabled => (Color::TRANSPARENT, c.border, mix(base_text, c.bg, 0.45)),
+            _ => (
+                Color::TRANSPARENT,
+                if danger {
+                    Color::from_rgba(1.0, 0.36, 0.36, 0.28)
+                } else {
+                    c.border
+                },
+                base_text,
+            ),
+        };
+        button::Style {
+            background: Some(Background::Color(fill)),
+            text_color: ink,
+            border: Border {
+                color: border,
+                width: 1.0,
+                radius: c.radius(12.0).into(),
+            },
+            shadow: Shadow::default(),
+        }
+    })
 }
 
 fn tool_action<'a>(
@@ -552,54 +570,58 @@ fn tool_action<'a>(
     kind: ButtonKind,
 ) -> button::Button<'a, Ui> {
     let c = Colors::from(app);
-    button(text(label).size(11).font(ui_font(Weight::Medium)))
-        .height(36)
-        .padding([7, 10])
-        .on_press_maybe(event)
-        .style(move |_, status| {
-            let (fill, text_color, border) = match kind {
-                ButtonKind::Primary => (mix(c.surface, c.accent, 0.74), c.ink, c.accent),
-                ButtonKind::Selected => (c.bg_hover, c.text, mix(c.border, c.accent, 0.45)),
-                ButtonKind::Danger => (c.danger_surface, c.danger, c.danger),
-                ButtonKind::Plain => (
-                    c.surface,
-                    c.text,
-                    if status == button::Status::Hovered {
-                        c.accent
-                    } else {
-                        c.border
-                    },
-                ),
-            };
-            let fill = match status {
-                button::Status::Hovered => match kind {
-                    ButtonKind::Primary => c.accent,
-                    _ => mix(c.bg_hover, c.accent, 0.14),
-                },
-                button::Status::Pressed => mix(fill, c.bg, 0.15),
-                button::Status::Disabled => mix(fill, c.bg, 0.55),
-                _ => fill,
-            };
-            button::Style {
-                background: Some(Background::Color(fill)),
-                text_color: if status == button::Status::Disabled {
-                    mix(text_color, c.bg, 0.45)
+    button(
+        container(text(label).size(11).font(ui_font(Weight::Medium)))
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+    )
+    .height(36)
+    .padding([7, 10])
+    .on_press_maybe(event)
+    .style(move |_, status| {
+        let (fill, text_color, border) = match kind {
+            ButtonKind::Primary => (mix(c.surface, c.accent, 0.74), c.ink, c.accent),
+            ButtonKind::Selected => (c.bg_hover, c.text, mix(c.border, c.accent, 0.45)),
+            ButtonKind::Danger => (c.danger_surface, c.danger, c.danger),
+            ButtonKind::Plain => (
+                c.surface,
+                c.text,
+                if status == button::Status::Hovered {
+                    c.accent
                 } else {
-                    text_color
+                    c.border
                 },
-                border: Border {
-                    color: border,
-                    width: 1.0,
-                    radius: c.radius.into(),
-                },
-                shadow: Shadow::default(),
-            }
-        })
+            ),
+        };
+        let fill = match status {
+            button::Status::Hovered => match kind {
+                ButtonKind::Primary => c.accent,
+                _ => mix(c.bg_hover, c.accent, 0.14),
+            },
+            button::Status::Pressed => mix(fill, c.bg, 0.15),
+            button::Status::Disabled => mix(fill, c.bg, 0.55),
+            _ => fill,
+        };
+        button::Style {
+            background: Some(Background::Color(fill)),
+            text_color: if status == button::Status::Disabled {
+                mix(text_color, c.bg, 0.45)
+            } else {
+                text_color
+            },
+            border: Border {
+                color: border,
+                width: 1.0,
+                radius: c.radius.into(),
+            },
+            shadow: Shadow::default(),
+        }
+    })
 }
 
 fn reply_cancel<'a>(app: &App, event: Ui) -> button::Button<'a, Ui> {
     let c = Colors::from(app);
-    button(text("×").size(14).line_height(1.0).color(c.muted))
+    button(centered(text("×").size(14).line_height(1.0).color(c.muted)))
         .height(28)
         .padding([4, 9])
         .on_press(event)
@@ -627,7 +649,8 @@ fn reply_cancel<'a>(app: &App, event: Ui) -> button::Button<'a, Ui> {
 }
 
 fn chip<'a>(app: &App, label: String, event: Ui, selected: bool) -> button::Button<'a, Ui> {
-    button(text(label).size(13))
+    button(centered_label(label, 13))
+        .height(36)
         .padding([8, 11])
         .on_press(event)
         .style(button_style(
@@ -725,7 +748,7 @@ fn glyph_button<'a>(
     } else {
         c.text
     };
-    let button = button(text(glyph).size(19).line_height(1.0).color(ink))
+    let button = button(centered(text(glyph).size(19).line_height(1.0).color(ink)))
         .width(size)
         .height(size)
         .padding(0)
@@ -1282,7 +1305,11 @@ fn window_control_button<'a>(
             } else {
                 Color::TRANSPARENT
             })),
-            text_color: if close && hovered { Color::WHITE } else { c.text },
+            text_color: if close && hovered {
+                Color::WHITE
+            } else {
+                c.text
+            },
             border: Border {
                 color: Color::TRANSPARENT,
                 width: 0.0,
@@ -1929,27 +1956,30 @@ fn login(app: &App) -> Element<'_, Ui> {
                 ..Default::default()
             }),
     );
-    let back = button(text(t.get("Go back to instances")).size(12).color(c.muted))
-        .padding([4, 8])
-        .on_press(Ui::Panel(Panel::Instances))
-        .style(move |_, status| button::Style {
-            background: if status == button::Status::Hovered {
-                Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.04)))
-            } else {
-                None
-            },
-            text_color: if status == button::Status::Hovered {
-                c.text
-            } else {
-                c.muted
-            },
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 1.0,
-                radius: c.radius.into(),
-            },
-            shadow: Shadow::default(),
-        });
+    let back = button(centered(
+        text(t.get("Go back to instances")).size(12).color(c.muted),
+    ))
+    .height(32)
+    .padding([4, 8])
+    .on_press(Ui::Panel(Panel::Instances))
+    .style(move |_, status| button::Style {
+        background: if status == button::Status::Hovered {
+            Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.04)))
+        } else {
+            None
+        },
+        text_color: if status == button::Status::Hovered {
+            c.text
+        } else {
+            c.muted
+        },
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 1.0,
+            radius: c.radius.into(),
+        },
+        shadow: Shadow::default(),
+    });
     container(
         column![box_card, container(back).center_x(Length::Fill)]
             .spacing(14)
@@ -2426,7 +2456,8 @@ fn profile_popover<'a>(app: &'a App, profile: &'a belka_protocol::Profile) -> El
         ] {
             if kinds.contains(&kind) {
                 admin = admin.push(
-                    button(text(t.get(remove_key)).size(15))
+                    button(centered_label(t.get(remove_key), 15))
+                        .height(40)
                         .padding([9, 15])
                         .on_press_maybe((!pending).then(|| {
                             Ui::Confirm(Action::RemoveBadge(
@@ -2442,7 +2473,8 @@ fn profile_popover<'a>(app: &'a App, profile: &'a belka_protocol::Profile) -> El
         }
         if !kinds.contains(&"tester") {
             admin = admin.push(
-                button(text(t.get("Grant tester badge")).size(15))
+                button(centered_label(t.get("Grant tester badge"), 15))
+                    .height(40)
                     .padding([9, 15])
                     .on_press_maybe(
                         (!pending)
@@ -2454,7 +2486,8 @@ fn profile_popover<'a>(app: &'a App, profile: &'a belka_protocol::Profile) -> El
         }
         if !profile.is_admin && !mine {
             admin = admin.push(
-                button(text(t.get("Make administrator")).size(15))
+                button(centered_label(t.get("Make administrator"), 15))
+                    .height(40)
                     .padding([9, 15])
                     .on_press_maybe((!pending).then(|| {
                         Ui::OpenDialog(Dialog::Prompt(PromptState {
@@ -2469,7 +2502,8 @@ fn profile_popover<'a>(app: &'a App, profile: &'a belka_protocol::Profile) -> El
                     .width(Length::Fill),
             );
             admin = admin.push(
-                button(text(t.get("Delete account")).size(15))
+                button(centered_label(t.get("Delete account"), 15))
+                    .height(40)
                     .padding([9, 15])
                     .on_press_maybe((!pending).then(|| {
                         Ui::OpenDialog(Dialog::Prompt(PromptState {
@@ -2495,7 +2529,8 @@ fn profile_popover<'a>(app: &'a App, profile: &'a belka_protocol::Profile) -> El
     }
     if mine {
         content = content.push(
-            button(text(t.get("Delete my account")).size(15))
+            button(centered_label(t.get("Delete my account"), 15))
+                .height(40)
                 .padding([9, 15])
                 .on_press(Ui::OpenDialog(Dialog::Prompt(PromptState {
                     action: PromptAction::SelfDeletePassword,
@@ -2707,14 +2742,12 @@ fn account_hover_border(c: Colors) -> Color {
 
 fn link_button<'a>(app: &'a App, label: String, event: Ui) -> button::Button<'a, Ui> {
     let c = Colors::from(app);
-    button(text(label).size(12))
+    button(centered_label(label, 12))
+        .height(26)
         .padding([2, 5])
         .on_press(event)
         .style(move |_, status| {
-            let hovered = matches!(
-                status,
-                button::Status::Hovered | button::Status::Pressed
-            );
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
             button::Style {
                 background: hovered.then(|| Background::Color(account_hover_bg(c))),
                 text_color: if hovered { c.text } else { c.muted },
@@ -2753,10 +2786,7 @@ fn account_icon_button<'a>(
     .padding(0)
     .on_press(event)
     .style(move |_, status| {
-        let hovered = matches!(
-            status,
-            button::Status::Hovered | button::Status::Pressed
-        );
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let (fill, border_color) = if hovered {
             (
                 Some(Background::Color(account_hover_bg(c))),
@@ -2827,7 +2857,12 @@ fn rail(app: &App) -> Element<'_, Ui> {
             .padding(0)
             .on_press(Ui::Server(server.id))
             .style(server_icon_style(c, selected));
-            servers = servers.push(button);
+            servers = servers.push(mouse_area(button).on_right_press(Ui::OpenDialog(
+                Dialog::LeaveServer {
+                    server: server.id,
+                    name: server.name.clone(),
+                },
+            )));
         }
         servers = servers.push(border_px(c, false));
         rail = rail.push(
@@ -3155,13 +3190,17 @@ fn sidebar(app: &App) -> Element<'_, Ui> {
                         .color(c.muted),
                 );
             }
+            // Website `.channel.active`: rounded 12px pill, 7% white blended
+            // over the sidebar background, with the regular border token.
+            let sidebar_bg = mix(c.bg, c.surface, 0.88);
+            let active_bg = mix(sidebar_bg, Color::WHITE, 0.07);
             let channel_button = button(row)
                 .padding([7, 10])
                 .width(Length::Fill)
                 .on_press(event)
                 .style(move |_, status| {
                     let (fill, border, ink) = if current {
-                        (Color::from_rgba(1.0, 1.0, 1.0, 0.07), c.border, c.text)
+                        (active_bg, c.border, c.text)
                     } else if status == button::Status::Hovered {
                         (c.bg_hover, Color::TRANSPARENT, c.text)
                     } else {
@@ -3173,7 +3212,7 @@ fn sidebar(app: &App) -> Element<'_, Ui> {
                         border: Border {
                             color: border,
                             width: 1.0,
-                            radius: c.radius(0.0).into(),
+                            radius: c.radius(12.0).into(),
                         },
                         shadow: Shadow::default(),
                     }
@@ -4148,11 +4187,11 @@ fn invite_bubble_button<'a>(
     primary: bool,
 ) -> button::Button<'a, Ui> {
     let c = Colors::from(app);
-    button(
+    button(centered(
         text(app.language.get(label))
             .size(11)
             .font(ui_font(Weight::Medium)),
-    )
+    ))
     .height(36)
     .padding([7, 10])
     .on_press_maybe(event)
@@ -4864,26 +4903,24 @@ fn group_call_preview<'a>(app: &'a App, id: i64, title: String) -> Element<'a, U
     let mut tiles = row![].spacing(12);
     for member in &members {
         let speaking = member.speaking;
-        let avatar_box = container(
-            emoji_text(avatar_for(&member.avatar_emoji, "👤")).size(24),
-        )
-        .width(48)
-        .height(48)
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .style(move |_| container::Style {
-            background: Some(c.bg_hover.into()),
-            border: Border {
-                color: if speaking {
-                    c.accent
-                } else {
-                    Color::TRANSPARENT
+        let avatar_box = container(emoji_text(avatar_for(&member.avatar_emoji, "👤")).size(24))
+            .width(48)
+            .height(48)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .style(move |_| container::Style {
+                background: Some(c.bg_hover.into()),
+                border: Border {
+                    color: if speaking {
+                        c.accent
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                    width: 2.0,
+                    radius: c.radius(12.0).into(),
                 },
-                width: 2.0,
-                radius: c.radius(12.0).into(),
-            },
-            ..Default::default()
-        });
+                ..Default::default()
+            });
         let name = if member.display_name.is_empty() {
             member.username.clone()
         } else {
@@ -4997,23 +5034,26 @@ fn group_call_preview<'a>(app: &'a App, id: i64, title: String) -> Element<'a, U
 
 fn file_link_button<'a>(app: &'a App, label: &'static str, event: Ui) -> button::Button<'a, Ui> {
     let c = Colors::from(app);
-    button(text(app.language.get(label)).size(12).color(c.text))
-        .padding([5, 12])
-        .on_press(event)
-        .style(move |_, status| button::Style {
-            background: None,
-            text_color: c.text,
-            border: Border {
-                color: if status == button::Status::Hovered {
-                    c.accent
-                } else {
-                    c.border
-                },
-                width: 1.0,
-                radius: c.radius(8.0).into(),
+    button(centered(
+        text(app.language.get(label)).size(12).color(c.text),
+    ))
+    .height(30)
+    .padding([5, 12])
+    .on_press(event)
+    .style(move |_, status| button::Style {
+        background: None,
+        text_color: c.text,
+        border: Border {
+            color: if status == button::Status::Hovered {
+                c.accent
+            } else {
+                c.border
             },
-            shadow: Shadow::default(),
-        })
+            width: 1.0,
+            radius: c.radius(8.0).into(),
+        },
+        shadow: Shadow::default(),
+    })
 }
 
 fn voice_waveform<'a>(app: &App, voice_id: i64) -> Element<'a, Ui> {
@@ -5325,7 +5365,10 @@ fn bubble<'a>(
                         Shadow::default()
                     } else {
                         Shadow {
-                            color: Color { a: 0.30, ..bubble_bg },
+                            color: Color {
+                                a: 0.30,
+                                ..bubble_bg
+                            },
                             offset: iced::Vector::new(0.0, 0.0),
                             blur_radius: 2.5,
                         }
@@ -5750,29 +5793,29 @@ fn voice_tile<'a>(
             .into()
     };
     let avatar_box = container(avatar_content)
-    .width(avatar_size)
-    .height(avatar_size)
-    .align_x(Alignment::Center)
-    .align_y(Alignment::Center)
-    .style(move |_| container::Style {
-        background: Some(
-            if reconnecting {
-                Color {
-                    a: 0.35,
-                    ..c.bg_hover
+        .width(avatar_size)
+        .height(avatar_size)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .style(move |_| container::Style {
+            background: Some(
+                if reconnecting {
+                    Color {
+                        a: 0.35,
+                        ..c.bg_hover
+                    }
+                } else {
+                    c.bg_hover
                 }
-            } else {
-                c.bg_hover
-            }
-            .into(),
-        ),
-        border: Border {
-            color: speaking_border,
-            width: 2.0,
-            radius: c.radius(12.0).into(),
-        },
-        ..Default::default()
-    });
+                .into(),
+            ),
+            border: Border {
+                color: speaking_border,
+                width: 2.0,
+                radius: c.radius(12.0).into(),
+            },
+            ..Default::default()
+        });
 
     let media_layer: Element<'a, Ui> = if let Some(handle) = handle {
         if is_screen {
@@ -6270,26 +6313,25 @@ fn call<'a>(app: &'a App) -> Element<'a, Ui> {
                 .into()
             } else {
                 let speaking = stage_member.speaking || call.speaking.contains(&target);
-                let avatar = container(
-                    emoji_text(avatar_for(&stage_member.avatar_emoji, "👤")).size(27),
-                )
-                .width(54)
-                .height(54)
-                .align_x(Alignment::Center)
-                .align_y(Alignment::Center)
-                .style(move |_| container::Style {
-                    background: Some(c.bg_hover.into()),
-                    border: Border {
-                        color: if speaking {
-                            c.accent
-                        } else {
-                            Color::TRANSPARENT
-                        },
-                        width: 2.0,
-                        radius: c.radius(12.0).into(),
-                    },
-                    ..Default::default()
-                });
+                let avatar =
+                    container(emoji_text(avatar_for(&stage_member.avatar_emoji, "👤")).size(27))
+                        .width(54)
+                        .height(54)
+                        .align_x(Alignment::Center)
+                        .align_y(Alignment::Center)
+                        .style(move |_| container::Style {
+                            background: Some(c.bg_hover.into()),
+                            border: Border {
+                                color: if speaking {
+                                    c.accent
+                                } else {
+                                    Color::TRANSPARENT
+                                },
+                                width: 2.0,
+                                radius: c.radius(12.0).into(),
+                            },
+                            ..Default::default()
+                        });
                 stack![
                     container(avatar)
                         .width(Length::Fill)
@@ -6376,7 +6418,10 @@ fn call<'a>(app: &'a App) -> Element<'a, Ui> {
         let grid_height = rows as f32 * tile_height_est + rows.saturating_sub(1) as f32 * 12.0;
         let top_pad = ((panel_height - grid_height - 28.0) / 2.0).max(14.0);
         let mut iter = tile_elements.into_iter();
-        let mut grid = column![].spacing(12).width(Length::Fill).align_x(Alignment::Center);
+        let mut grid = column![]
+            .spacing(12)
+            .width(Length::Fill)
+            .align_x(Alignment::Center);
         loop {
             let mut line = row![].spacing(12).align_y(Alignment::Center);
             let mut count = 0usize;
@@ -6391,7 +6436,11 @@ fn call<'a>(app: &'a App) -> Element<'a, Ui> {
             if count == 0 {
                 break;
             }
-            grid = grid.push(container(line).width(Length::Fill).align_x(Alignment::Center));
+            grid = grid.push(
+                container(line)
+                    .width(Length::Fill)
+                    .align_x(Alignment::Center),
+            );
             if count < columns {
                 break;
             }
@@ -7101,6 +7150,48 @@ fn settings_button<'a>(
             ButtonKind::Plain
         },
     ))
+    .into()
+}
+
+/// Website `.secondary.adm-danger` button used in the settings drawer.
+fn settings_danger_button<'a>(app: &'a App, label: &'static str, event: Ui) -> Element<'a, Ui> {
+    let c = Colors::from(app);
+    button(
+        container(
+            text(app.language.get(label))
+                .size(15)
+                .font(ui_font(Weight::Medium)),
+        )
+        .width(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill),
+    )
+    .height(40)
+    .padding([8, 12])
+    .width(Length::Fill)
+    .on_press(event)
+    .style(move |_, status| {
+        let (fill, border) = match status {
+            button::Status::Hovered => (c.danger_surface, c.danger),
+            button::Status::Pressed => (mix(c.surface, c.bg, 0.16), c.danger),
+            button::Status::Disabled => (mix(c.surface, c.bg, 0.55), mix(c.danger, c.bg, 0.55)),
+            _ => (c.surface, c.danger),
+        };
+        button::Style {
+            background: Some(Background::Color(fill)),
+            text_color: if status == button::Status::Disabled {
+                mix(c.danger, c.bg, 0.45)
+            } else {
+                c.danger
+            },
+            border: Border {
+                color: border,
+                width: 1.0,
+                radius: c.radius.into(),
+            },
+            shadow: Shadow::default(),
+        }
+    })
     .into()
 }
 
@@ -7852,6 +7943,16 @@ fn settings(app: &App) -> Element<'_, Ui> {
         sections = sections.push(settings_section(app, "Administration", admin_children));
     }
 
+    // ── Account ─────────────────────────────────────────────
+    sections = sections.push(settings_section(
+        app,
+        "Account",
+        vec![
+            settings_button(app, "Log out", Ui::Logout, false),
+            settings_danger_button(app, "Delete account", Ui::OpenDialog(Dialog::DeleteAccount)),
+        ],
+    ));
+
     // ── Sound and video ─────────────────────────────────────
     sections = sections.push(settings_section(
         app,
@@ -7988,7 +8089,7 @@ fn form_field<'a>(
 
 fn secondary_natural<'a>(app: &'a App, label: String, event: Ui) -> button::Button<'a, Ui> {
     let c = Colors::from(app);
-    button(text(label).size(15).font(ui_font(Weight::Medium)))
+    button(centered(text(label).size(15).font(ui_font(Weight::Medium))))
         .height(40)
         .padding([8, 12])
         .on_press(event)
@@ -8806,7 +8907,10 @@ fn modal<'a>(app: &'a App, dialog: &'a Dialog) -> (Element<'a, Ui>, f32) {
             );
             let mut footer = row![].spacing(6).align_y(Alignment::Center);
             let footer_button = |label: &'static str, event: Ui| -> Element<'a, Ui> {
-                button(text(t.get(label)).size(12).font(ui_font(Weight::Medium)))
+                button(centered(
+                    text(t.get(label)).size(12).font(ui_font(Weight::Medium)),
+                ))
+                    .height(32)
                     .padding([5, 10])
                     .on_press(event)
                     .style(button_style(c, ButtonKind::Plain))
@@ -9406,7 +9510,8 @@ fn modal<'a>(app: &'a App, dialog: &'a Dialog) -> (Element<'a, Ui>, f32) {
                     container(
                         row![
                             action(app, "Cancel", Ui::Close, ButtonKind::Plain),
-                            button(text(t.get("Send DM")).size(15))
+                            button(centered_label(t.get("Send DM"), 15))
+                                .height(40)
                                 .padding([9, 15])
                                 .on_press_maybe(
                                     (!app.invite_friend_username.is_empty()).then(|| Ui::Run(
@@ -9476,6 +9581,99 @@ fn modal<'a>(app: &'a App, dialog: &'a Dialog) -> (Element<'a, Ui>, f32) {
                 .padding(iced::Padding::default().top(22)),
             ]
             .spacing(0)
+            .width(Length::Fill)
+            .into()
+        }
+        Dialog::LeaveServer { server, name } => {
+            let is_owner = mine.is_some_and(|id| {
+                app.lists
+                    .servers
+                    .iter()
+                    .any(|item| item.id == *server && item.owner_id == id)
+            });
+            let letter: String = name
+                .chars()
+                .take(2)
+                .flat_map(char::to_uppercase)
+                .collect();
+            let icon = container(
+                text(letter)
+                    .size(18)
+                    .font(ui_font(Weight::Bold))
+                    .color(c.text),
+            )
+            .width(52)
+            .height(52)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(c.surface.into()),
+                border: Border {
+                    color: c.border,
+                    width: 1.0,
+                    radius: c.radius(14.0).into(),
+                },
+                ..Default::default()
+            });
+            let head = row![
+                icon,
+                column![
+                    text(name.clone())
+                        .size(16)
+                        .font(ui_font(Weight::Bold))
+                        .color(c.text)
+                        .wrapping(iced::widget::text::Wrapping::None),
+                    text(t.get(if is_owner {
+                        "You own this server"
+                    } else {
+                        "You are a member of this server"
+                    }))
+                    .size(12)
+                    .color(c.muted),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .width(Length::Fill);
+            let body = text(t.get(if is_owner {
+                "The owner cannot leave the server. Delete the server in settings if you no longer need it."
+            } else {
+                "Do you really want to leave this server? You will no longer see its channels and messages until you are invited again."
+            }))
+            .size(15)
+            .line_height(1.5)
+            .color(c.text)
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph);
+            let actions: Element<'a, Ui> = if is_owner {
+                row![action(app, "Got it", Ui::Close, ButtonKind::Primary)]
+                    .spacing(14)
+                    .into()
+            } else {
+                row![
+                    action(app, "Cancel", Ui::Close, ButtonKind::Plain),
+                    label_action(
+                        app,
+                        t.get("Leave server").to_owned(),
+                        Ui::Run(Action::LeaveServer(*server)),
+                        ButtonKind::Danger,
+                    ),
+                ]
+                .spacing(14)
+                .into()
+            };
+            column![
+                text(t.get("Leave server"))
+                    .size(16)
+                    .font(ui_font(Weight::Medium)),
+                head,
+                body,
+                container(actions)
+                    .width(Length::Fill)
+                    .align_x(Alignment::End),
+            ]
+            .spacing(14)
             .width(Length::Fill)
             .into()
         }
@@ -10562,7 +10760,8 @@ fn modal<'a>(app: &'a App, dialog: &'a Dialog) -> (Element<'a, Ui>, f32) {
                 };
                 let active = *item == current;
                 tabs = tabs.push(
-                    button(text(t.get(key)).size(13))
+                    button(centered_label(t.get(key), 13))
+                        .height(34)
                         .padding([7, 12])
                         .on_press(Ui::ConsoleTab(*item))
                         .style(move |_, status| {

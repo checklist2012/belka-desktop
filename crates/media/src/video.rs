@@ -38,7 +38,9 @@ impl Source {
     fn interval(self) -> Duration {
         Duration::from_millis(match self {
             Self::Camera => 66,
-            Self::Screen => 90,
+            // The screen recorder already paces frames (~11 fps); do not
+            // drop its freshly delivered frames with an extra timer.
+            Self::Screen => 0,
         })
     }
 
@@ -129,7 +131,7 @@ pub fn start_monitor(
                 source,
                 frames,
                 stop: quit.clone(),
-                previous: Vec::new(),
+                previous: None,
                 last: None,
             };
             let result = match source {
@@ -144,7 +146,9 @@ pub fn start_monitor(
                 ended(source);
             }
         })?;
-    match ready_rx.recv_timeout(Duration::from_secs(10)) {
+    // The macOS camera permission prompt is asynchronous; allow enough time
+    // for the person to respond before giving up on the capture thread.
+    match ready_rx.recv_timeout(Duration::from_secs(45)) {
         Ok(Ok(())) => Ok(CaptureHandle { stop }),
         Ok(Err(message)) => {
             stop.store(true, Ordering::Relaxed);
@@ -164,7 +168,7 @@ struct Sender {
     source: Source,
     frames: mpsc::Sender<Capture>,
     stop: Arc<AtomicBool>,
-    previous: Vec<u8>,
+    previous: Option<[u8; 144]>,
     last: Option<Instant>,
 }
 
@@ -182,17 +186,26 @@ impl Sender {
         if !self.active() {
             return;
         }
-        let Some(jpeg) = compress(input, self.source) else {
+        let image = fit_within(input.into_rgb8(), self.source);
+        let signature = frame_signature(&image);
+        // Skip JPEG encoding entirely for a static frame inside the keepalive
+        // window; the previous signature still differs once pixels change.
+        let still = self
+            .previous
+            .is_some_and(|previous| signature_similar(&previous, &signature));
+        if still
+            && self
+                .last
+                .is_some_and(|last| last.elapsed() < Duration::from_millis(900))
+        {
+            return;
+        }
+        let Some(jpeg) = encode_frame(image, self.source) else {
             return;
         };
         // Timestamp after encoding: relay drops frames older than MAX_FRAME_AGE.
         let now = Instant::now();
-        if !self.active()
-            || self.previous == jpeg
-                && self
-                    .last
-                    .is_some_and(|last| now.duration_since(last) < Duration::from_millis(900))
-        {
+        if !self.active() {
             return;
         }
         if self
@@ -200,13 +213,51 @@ impl Sender {
             .try_send(Capture {
                 source: self.source,
                 at: now,
-                jpeg: jpeg.clone(),
+                jpeg,
                 stop: self.stop.clone(),
             })
             .is_ok()
         {
             self.last = Some(now);
-            self.previous = jpeg;
+            self.previous = Some(signature);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGPreflightScreenCaptureAccess() -> bool;
+    fn CGRequestScreenCaptureAccess() -> bool;
+}
+
+#[cfg(target_os = "macos")]
+fn ensure_camera_permission() -> Result<(), String> {
+    if nokhwa::nokhwa_check() {
+        return Ok(());
+    }
+    let (tx, rx) = std::sync::mpsc::sync_channel::<bool>(1);
+    nokhwa::nokhwa_initialize(move |granted| {
+        let _ = tx.send(granted);
+    });
+    match rx.recv_timeout(Duration::from_secs(30)) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("Camera access was not granted. Allow Belka in System Settings → Privacy & Security → Camera.".into()),
+        Err(_) => Err("Camera permission request timed out".into()),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn ensure_screen_capture_access() -> Result<(), String> {
+    unsafe {
+        if CGPreflightScreenCaptureAccess() {
+            return Ok(());
+        }
+        let granted_now = CGRequestScreenCaptureAccess();
+        if granted_now || CGPreflightScreenCaptureAccess() {
+            Ok(())
+        } else {
+            Err("Screen capture access was not granted. Allow Belka in System Settings → Privacy & Security → Screen Recording, then restart Belka.".into())
         }
     }
 }
@@ -217,6 +268,8 @@ fn camera(
     ready: &std::sync::mpsc::SyncSender<Result<(), String>>,
 ) -> Result<(), String> {
     use nokhwa::utils::{CameraFormat, FrameFormat, Resolution};
+    #[cfg(target_os = "macos")]
+    ensure_camera_permission()?;
     let index = if camera_index == u32::MAX {
         CameraIndex::Index(0)
     } else {
@@ -224,24 +277,30 @@ fn camera(
     };
     let mut opened: Option<Camera> = None;
     let mut last_error = String::from("No supported camera format was found");
-    for format in [
+    'formats: for format in [
         FrameFormat::MJPEG,
         FrameFormat::YUYV,
         FrameFormat::NV12,
         FrameFormat::GRAY,
     ] {
-        let wanted = CameraFormat::new(Resolution::new(640, 360), format, 30);
-        let request = RequestedFormat::new::<RgbFormat>(RequestedFormatType::Closest(wanted));
-        match Camera::new(index.clone(), request) {
-            Ok(mut camera) => {
-                if let Err(error) = camera.open_stream() {
-                    last_error = error.to_string();
-                    continue;
+        for resolution in [
+            Resolution::new(640, 360),
+            Resolution::new(640, 480),
+            Resolution::new(1280, 720),
+        ] {
+            let wanted = CameraFormat::new(resolution, format, 15);
+            let request = RequestedFormat::new::<RgbFormat>(RequestedFormatType::Closest(wanted));
+            match Camera::new(index.clone(), request) {
+                Ok(mut camera) => {
+                    if let Err(error) = camera.open_stream() {
+                        last_error = error.to_string();
+                        continue;
+                    }
+                    opened = Some(camera);
+                    break 'formats;
                 }
-                opened = Some(camera);
-                break;
+                Err(error) => last_error = error.to_string(),
             }
-            Err(error) => last_error = error.to_string(),
         }
     }
     let Some(mut camera) = opened else {
@@ -256,6 +315,7 @@ fn camera(
         let _ = camera.stop_stream();
         return Ok(());
     }
+    let mut decode_failures = 0u32;
     while frames.active() {
         let Ok(frame) = camera.frame() else {
             break;
@@ -264,8 +324,13 @@ fn camera(
             continue;
         }
         let Ok(decoded) = frame.decode_image::<RgbFormat>() else {
-            break;
+            decode_failures += 1;
+            if decode_failures >= 8 {
+                break;
+            }
+            continue;
         };
+        decode_failures = 0;
         let (width, height) = decoded.dimensions();
         if let Some(rgb) = RgbImage::from_raw(width, height, decoded.into_raw()) {
             frames.send(DynamicImage::ImageRgb8(rgb));
@@ -280,6 +345,8 @@ fn screen(
     monitor_id: u32,
     ready: &std::sync::mpsc::SyncSender<Result<(), String>>,
 ) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    ensure_screen_capture_access()?;
     let monitors = xcap::Monitor::all().map_err(|e| e.to_string())?;
     let monitor = monitors
         .iter()
@@ -291,6 +358,17 @@ fn screen(
         })
         .or_else(|| monitors.first())
         .ok_or_else(|| "No display is available for capture".to_owned())?;
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    let (capture, input) = {
+        let options = xcap::VideoRecorderOptions::default()
+            .fps(11)
+            .output_size(xcap::OutputSize::Logical)
+            .channel_capacity(1);
+        monitor
+            .video_recorder_with_options(options)
+            .map_err(|e| e.to_string())?
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let (capture, input) = monitor.video_recorder().map_err(|e| e.to_string())?;
     capture.start().map_err(|e| e.to_string())?;
     if !frames.active() {
@@ -319,21 +397,16 @@ fn screen(
     Ok(())
 }
 
-fn fit_within(image: RgbImage, max_width: u32, max_height: u32) -> RgbImage {
+fn fit_to(image: RgbImage, max_width: u32, max_height: u32) -> RgbImage {
     let (width, height) = image.dimensions();
     if width <= max_width && height <= max_height {
         return image;
     }
-    let scale = (f64::from(max_width) / f64::from(width))
-        .min(f64::from(max_height) / f64::from(height));
+    let scale =
+        (f64::from(max_width) / f64::from(width)).min(f64::from(max_height) / f64::from(height));
     let scaled_width = ((f64::from(width) * scale).round() as u32).max(1);
     let scaled_height = ((f64::from(height) * scale).round() as u32).max(1);
-    image::imageops::resize(
-        &image,
-        scaled_width,
-        scaled_height,
-        FilterType::Nearest,
-    )
+    image::imageops::resize(&image, scaled_width, scaled_height, FilterType::Nearest)
 }
 
 fn encode_jpeg(image: &RgbImage, quality: u8) -> Option<Vec<u8>> {
@@ -344,9 +417,43 @@ fn encode_jpeg(image: &RgbImage, quality: u8) -> Option<Vec<u8>> {
     Some(buffer)
 }
 
-fn compress(input: DynamicImage, source: Source) -> Option<Vec<u8>> {
+fn frame_signature(image: &RgbImage) -> [u8; 144] {
+    let (width, height) = image.dimensions();
+    let mut signature = [0u8; 144];
+    if width == 0 || height == 0 {
+        return signature;
+    }
+    for gy in 0..9u32 {
+        let y = ((gy * 2 + 1) * height / 18).min(height - 1);
+        for gx in 0..16u32 {
+            let x = ((gx * 2 + 1) * width / 32).min(width - 1);
+            let pixel = image.get_pixel(x, y);
+            signature[(gy * 16 + gx) as usize] =
+                ((u16::from(pixel[0]) * 77 + u16::from(pixel[1]) * 150 + u16::from(pixel[2]) * 29)
+                    >> 8) as u8;
+        }
+    }
+    signature
+}
+
+fn signature_similar(previous: &[u8; 144], current: &[u8; 144]) -> bool {
+    let mut diff = 0u32;
+    for (a, b) in previous.iter().zip(current.iter()) {
+        diff += u32::from(a.abs_diff(*b));
+    }
+    diff / 144 <= 3
+}
+
+fn fit_within(image: RgbImage, source: Source) -> RgbImage {
     let (max_width, max_height) = source.max_size();
-    let mut image = fit_within(input.into_rgb8(), max_width, max_height);
+    fit_to(image, max_width, max_height)
+}
+
+fn encode_frame(mut image: RgbImage, source: Source) -> Option<Vec<u8>> {
+    let (max_width, max_height) = source.max_size();
+    if image.width() > max_width || image.height() > max_height {
+        image = fit_to(image, max_width, max_height);
+    }
     let mut jpeg = encode_jpeg(&image, 50)?;
     if jpeg.len() > FRAME_LIMIT {
         jpeg = encode_jpeg(&image, 30)?;
@@ -360,6 +467,13 @@ fn compress(input: DynamicImage, source: Source) -> Option<Vec<u8>> {
         jpeg = encode_jpeg(&image, 30)?;
     }
     (jpeg.len() <= CAP).then_some(jpeg)
+}
+
+#[cfg(test)]
+fn compress(input: DynamicImage, source: Source) -> Option<(Vec<u8>, [u8; 144])> {
+    let image = fit_within(input.into_rgb8(), source);
+    let signature = frame_signature(&image);
+    encode_frame(image, source).map(|jpeg| (jpeg, signature))
 }
 
 pub fn decode(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
@@ -387,13 +501,16 @@ mod tests {
         let input = RgbImage::from_fn(width, height, |x, y| {
             image::Rgb([(x * y) as u8, (x ^ y) as u8, ((x + y) * 57) as u8])
         });
-        let encoded = compress(DynamicImage::ImageRgb8(input), Source::Camera).unwrap();
+        let (encoded, _) = compress(DynamicImage::ImageRgb8(input), Source::Camera).unwrap();
         assert!(encoded.len() <= CAP);
         let (width, height, pixels) = decode(&encoded).unwrap();
         assert!(width <= 640 && height <= 360);
         assert_eq!(pixels.len(), (width * height * 4) as usize);
-        let screen = compress(DynamicImage::ImageRgb8(RgbImage::new(1920, 1080)), Source::Screen)
-            .unwrap();
+        let (screen, _) = compress(
+            DynamicImage::ImageRgb8(RgbImage::new(1920, 1080)),
+            Source::Screen,
+        )
+        .unwrap();
         assert!(screen.len() <= CAP);
         let (width, height, _) = decode(&screen).unwrap();
         assert!(width <= 854 && height <= 480);

@@ -14,7 +14,7 @@ env:
   CMAKE_POLICY_VERSION_MINIMUM: '3.5'
   MACOSX_DEPLOYMENT_TARGET: '11.0'
   YGGSTACK_REV: dd5b2b2356da8dd8330ccdf6e9f6a83eef24ff63
-  BELKA_VERSION: '0.9.6'
+  BELKA_VERSION: '0.9.8'
 
 jobs:
   check:
@@ -277,6 +277,7 @@ jobs:
             <key>NSHighResolutionCapable</key><true/>
             <key>NSCameraUsageDescription</key><string>Belka uses the camera for video calls.</string>
             <key>NSMicrophoneUsageDescription</key><string>Belka uses the microphone for voice calls.</string>
+            <key>NSScreenCaptureUsageDescription</key><string>Belka captures the screen when you start screen sharing in a call.</string>
           </dict>
           </plist>
           PLIST

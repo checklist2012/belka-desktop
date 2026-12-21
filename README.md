@@ -1,6 +1,6 @@
 # Belka Desktop
 
-Native Rust and iced client for the [Belka 2.56 server](https://github.com/checklist2012/belka-clearnet).
+Native Rust and iced client for the [Belka 2.57 server](https://github.com/checklist2012/belka-clearnet).
 
 ## Downloads
 
@@ -95,7 +95,7 @@ localized in Russian, English, Chinese and Hindi.
 
 ## Messaging and calls
 
-Voice-message recording is available in direct messages. The existing Belka 2.56 endpoint stores the voice file without end-to-end encryption; the chat marker is encrypted. The client shows this distinction before recording and acknowledges listening after playback completes.
+Voice-message recording is available in direct messages. The existing Belka 2.57 endpoint stores the voice file without end-to-end encryption; the chat marker is encrypted. The client shows this distinction before recording and acknowledges listening after playback completes.
 
 Settings can enable or disable two-factor authentication. The setup dialog shows the key for a time-based authenticator. Changing this setting revokes old sessions; sign in again using a fresh code if required.
 
@@ -135,7 +135,7 @@ cargo check --workspace --locked
 cargo test --workspace --locked
 ```
 
-The crypto tests include a Web Crypto interoperability fixture generated with the reference `crypto.js`. The ignored API integration test requires a fresh local Belka 2.56 database; it creates two test accounts, exchanges encrypted messages, checks server-owned unread counts, sends a relay audio frame, and accepts a server voice-channel invitation. When `BELKA_WEB_CRYPTO_JS` points to the reference `crypto.js`, it also runs that script in Deno to decrypt a Rust message and send a reply back to Rust. GitHub Actions starts the pinned reference server and uses an isolated database.
+The crypto tests include a Web Crypto interoperability fixture generated with the reference `crypto.js`. The ignored API integration test requires a fresh local Belka 2.57 database; it creates two test accounts, exchanges encrypted messages, checks server-owned unread counts, sends a relay audio frame, and accepts a server voice-channel invitation. When `BELKA_WEB_CRYPTO_JS` points to the reference `crypto.js`, it also runs that script in Deno to decrypt a Rust message and send a reply back to Rust. GitHub Actions starts the pinned reference server and uses an isolated database.
 
 Tagged builds publish Linux, Windows and macOS assets only after CI passes.
 Platform artifacts are built on their native GitHub runners; signing credentials

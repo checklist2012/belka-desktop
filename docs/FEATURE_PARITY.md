@@ -1,8 +1,8 @@
-# Belka 2.56 feature parity matrix
+# Belka 2.57 feature parity matrix
 
 This matrix describes the observable behavior of the native Rust desktop client
 relative to the web client (belka-clearnet static assets) and the Android
-reference client at version 2.56. It is kept truthful: items that are still
+reference client at version 2.57. It is kept truthful: items that are still
 limited or platform-dependent are marked as such.
 
 Legend: **Yes** — implemented in the client; **Limited** — implemented with a
@@ -94,10 +94,12 @@ documented platform or library limitation; **No** — not implemented.
 | Friends, requests, removal, blocking any DM peer | Yes | Yes | Yes |
 | Home sidebar groups/friends/requests/invitations/search flows | Yes | Limited | Yes |
 | Server sidebar channel list without inline admin forms | Yes | Limited | Yes |
-| Settings right-side drawer with website section order | Yes | Limited | Yes |
+| Settings right-side drawer with website section order (incl. Account) | Yes | Limited | Yes |
 | Profile bio counter/validation, privacy, notifications, autoplay, theme, nickname, badge, language | Yes | Limited | Yes |
 | Admin limits, weekly/auto-update/WebRTC toggles, cleanup, update check/install | Yes | No | Yes |
 | Server channels, public servers, roles/moderation | Yes | Yes | Yes |
+| Leave server via right-click server rail (owner rejected) | Yes | Yes (server page button) | Yes |
+| Instance admin can create/delete channels on any server | Yes | Yes | Yes (server 2.57) |
 | Server console tabs: Overview, Members, Roles (all eight permissions), Channels | Yes | Limited | Yes |
 | Public-server owner/admin delete with confirmation/right-click | Yes | Limited | Yes |
 | Donation modal with payment method, proof flow, developer addresses and admin configure | Yes | No | Yes |
@@ -117,6 +119,7 @@ documented platform or library limitation; **No** — not implemented.
 | Force install latest GitHub update | Yes | Yes | Yes |
 | TOTP setup, enable and disable | Yes | Yes | Yes |
 | Self account deletion with password and TOTP | Yes | Yes | Yes |
+| Settings Account section with Log out and Delete account | Yes | Yes | Yes |
 | Manual key-pin reset | Yes | Yes | Yes (in E2E keys dialog) |
 | OS keyring sessions and secrets | Browser storage | Keystore | Yes |
 | Automatic passwordless restore after server and identity validation | Yes | Yes | Yes (requires an available, unlocked OS credential store) |
@@ -329,3 +332,26 @@ When `/rtc-config` reports `mediaTransport: "webrtc"`, the desktop client:
   state on error, removing the spurious HTTP error after joining.
 - Language `pick_list` uses advanced shaping so 中文/हिन्दी render without tofu.
 - Left server rail no longer wraps buttons in custom hover tooltips.
+
+## v0.9.8 runtime/parity fixes
+
+- macOS camera checks/requests nokhwa AVFoundation permission before opening
+  and tries MJPEG/YUYV/NV12/GRAY across common resolutions at 15 fps; decode
+  failures are retried instead of ending capture.
+- macOS screen capture checks/requests CoreGraphics screen-recording access,
+  uses xcap's 11 fps logical-size single-frame recorder queue on macOS/Windows,
+  and bundles `NSScreenCaptureUsageDescription`.
+- Idle UI timer removed: the clock runs only for animations/transient state;
+  cursor movement updates shared state without UI messages; notification
+  clicks drain on focus with a 1 Hz unfocused fallback; Yggdrasil watchdog uses
+  a dedicated 10 s tick. Static video frames skip JPEG encoding until pixels
+  change (900 ms keepalive).
+- Buttons center labels in fixed-height website-matched containers with
+  `.ui-button`, `button.primary/secondary` and `.secondary.adm-danger` styles.
+- Active channel is a 12 px rounded pill with 7% white pre-blended over the
+  sidebar background and the border token.
+- Settings Account section adds Log out and Delete account (password + TOTP).
+- Right-clicking a server icon opens the Discord-style leave-server modal;
+  owner sees delete-server guidance, member confirms `POST /servers/{id}/leave`.
+- `server_membership_changed` and owner/admin channel management work with
+  Belka server 2.57 and Android 2.57 (code 80).
