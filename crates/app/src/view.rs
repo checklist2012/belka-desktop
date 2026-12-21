@@ -1028,8 +1028,9 @@ fn avatar_for(value: &str, fallback: &str) -> String {
 }
 
 /// Browser avatar spans render the server string as-is (empty stays empty).
-fn avatar(value: &str) -> String {
-    value.to_owned()
+/// Borrow the stored emoji instead of allocating a new String on every frame.
+fn avatar<'a>(value: &'a str) -> &'a str {
+    value
 }
 
 fn identity_avatar(value: &str) -> String {
@@ -2952,7 +2953,7 @@ fn list_item_style(c: Colors, active: bool) -> impl Fn(&Theme, button::Status) -
     }
 }
 
-fn list_avatar<'a>(app: &App, value: String) -> Element<'a, Ui> {
+fn list_avatar<'a>(app: &App, value: &'a str) -> Element<'a, Ui> {
     let c = Colors::from(app);
     let label: Element<'a, Ui> = if value == "#" || value == "@" {
         text(value).size(12).color(c.text).into()
@@ -3500,7 +3501,7 @@ fn sidebar(app: &App) -> Element<'_, Ui> {
                 "@"
             };
             let mut row_content = row![
-                list_avatar(app, icon.to_owned()),
+                list_avatar(app, icon),
                 container(
                     text(name.clone())
                         .size(13)
@@ -5760,10 +5761,6 @@ fn roster(app: &App) -> Element<'_, Ui> {
         .into()
 }
 
-const CALL_REACTION_COLORS: [&str; 6] = [
-    "#ff4d6d", "#ff8fab", "#ffd166", "#8ce99a", "#74c0fc", "#e599f7",
-];
-
 fn toolbar_style(c: Colors, pressed: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let (base_bg, ink, border) = if pressed {
@@ -6578,75 +6575,7 @@ fn call<'a>(app: &'a App) -> Element<'a, Ui> {
     let stage_overlay: Option<Element<'a, Ui>> = None;
     let _ = stage_overlay;
 
-    // Reactions rail right-center, only when a stage exists.
-    let reactions_layer: Element<'a, Ui> = if stage && stage_target.is_some() {
-        let heart_color =
-            hex_color(CALL_REACTION_COLORS[call.heart_color % CALL_REACTION_COLORS.len()])
-                .unwrap_or(c.text);
-        let laugh_color =
-            hex_color(CALL_REACTION_COLORS[call.laugh_color % CALL_REACTION_COLORS.len()])
-                .unwrap_or(c.text);
-        let reaction_button = |emoji: &'static str,
-                               kind: &'static str,
-                               bytes: &'static [u8],
-                               color: Color,
-                               label_key: &'static str|
-         -> Element<'a, Ui> {
-            tooltip(
-                button(
-                    container(icon(bytes, 22, color))
-                        .width(46)
-                        .height(46)
-                        .align_x(Alignment::Center)
-                        .align_y(Alignment::Center),
-                )
-                .width(46)
-                .height(46)
-                .padding(0)
-                .on_press(Ui::CallReaction(emoji, kind))
-                .style(move |_, status| button::Style {
-                    background: Some(Background::Color(c.surface.into())),
-                    text_color: color,
-                    border: Border {
-                        color: if status == button::Status::Hovered {
-                            c.accent
-                        } else {
-                            c.border
-                        },
-                        width: 1.0,
-                        radius: if c.square { 0.0.into() } else { 23.0.into() },
-                    },
-                    shadow: Shadow::default(),
-                }),
-                text(t.get(label_key)).size(12),
-                tooltip::Position::Left,
-            )
-            .into()
-        };
-        let rail = column![
-            reaction_button("❤️", "heart", svg_bytes!("heart"), heart_color, "Heart"),
-            reaction_button("😂", "laugh", svg_bytes!("laugh"), laugh_color, "Laugh"),
-        ]
-        .spacing(8)
-        .align_x(Alignment::Center);
-        container(rail)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_x(Alignment::End)
-            .align_y(Alignment::Center)
-            .padding(iced::Padding {
-                top: 0.0,
-                right: 12.0,
-                bottom: 0.0,
-                left: 0.0,
-            })
-            .into()
-    } else {
-        container(Space::new(Length::Fill, Length::Fill))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
-    };
+    // Call/screen-share emoji reactions were removed in 1.0.
 
     // Toolbar bottom-centered, hidden until panel hover/focus.
     let toolbar_visible = call.panel_hovered || call.panel_focus;
@@ -6962,7 +6891,6 @@ fn call<'a>(app: &'a App) -> Element<'a, Ui> {
         .width(Length::Fill)
         .height(Length::Fill)
         .padding(14)];
-    layers = layers.push(reactions_layer);
     if let Some(signal) = call_status_layer {
         layers = layers.push(signal);
     }

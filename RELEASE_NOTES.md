@@ -1,75 +1,81 @@
-# Belka Desktop 0.9.9
+# Belka Desktop 1.0.0
 
-Belka Desktop 0.9.9 fixes macOS camera and screen-sharing permission handling
-at the root, adds embedded server call history cards, and makes calls more
-resilient on unstable networks and during Yggdrasil failover while cutting RAM
-and CPU use further. It keeps the native Rust/iced client, Belka 2.58/2.57
-server contract, v2.39 logo, Yggdrasil certificate pinning, keyring restore and
-RU/EN/ZH/HI localization. Full root-cause notes are in
-`docs/SUPER_PROMPT_SELF_REGRESSION_099.md`.
+Belka Desktop 1.0.0 is the final major desktop release: it fixes macOS screen
+sharing permission recovery after upgrades, removes screen-sharing emoji
+reactions everywhere, and ships the security + performance audit across the
+desktop client, both server/web 2.58 builds and the protocol. It keeps the
+native Rust/iced client, Belka 2.58 server contract, v2.39 logo, Yggdrasil
+certificate pinning, keyring restore and RU/EN/ZH/HI localization. Full audit
+notes and the maintainer "super-prompt" are in
+`docs/SUPER_PROMPT_SELF_REGRESSION_100.md`.
 
-## Fixes
+## Fixes and security
 
-- **macOS camera on Apple Silicon and Intel:** camera capture now uses
-  AVFoundation directly through `objc2` instead of nokhwa's capture pipeline.
-  nokhwa's `Closest` format negotiation failed on built-in cameras (640×360 was
-  not offered and `420v` was mapped to `YUYV`), which produced "Could not
-  enable camera". The native pipeline enumerates devices, prefers
-  640×480/640×360, delivers 32BGRA or 420v/420f planes and throttles frames to
-  15 fps. nokhwa is still used only for the permission check/request.
-- **macOS privacy permissions survive updates:** ad-hoc signing used to embed a
-  `cdhash` designated requirement, so every new build looked like a different
-  app and macOS TCC dropped or ignored camera/screen grants. Bundles are now
-  signed with a stable `designated => identifier "space.djparkour.belka.desktop"`
-  requirement. Existing grants may need one re-approval after upgrading from
-  0.9.8.
-- **macOS screen sharing:** if ScreenCaptureKit recorder creation or start
-  fails, capture falls back to `CGWindowListCreateImage` so a granted
-  permission still produces a stream. Permission errors are classified
-  accurately (`declined`, `tcc`, `authorized`, `screen recording`).
-- **Actionable permission UI:** the Media settings dialog on macOS shows
-  "Open camera settings" / "Open screen recording settings" buttons that jump
-  straight to the matching System Settings privacy pane, with localized
-  restart guidance. Russian, English, Chinese and Hindi messages updated.
-- **Embedded call messages:** missed calls and ended calls (with duration) from
-  Belka server 2.58 render as a Discord/phone-dialer style system card with
-  missed/ended accent, caller name, group marker and duration. Only DMs and
-  group calls produce them; server voice-channel invitations are unchanged.
-- **Call stability:** the voice relay reconnects its media WebSocket in place
-  with exponential backoff while keeping the jitter buffer, the control socket
-  detects dead links faster (2 s heartbeat, 7 s dead timeout, faster
-  reconnect), and camera/screen captures are preserved and resumed across
-  transport and roster changes.
-- **Unstable networks:** audio playback now uses an adaptive jitter buffer
-  (60 ms target on clean links, growing up to ~320 ms with observed jitter and
-  resetting after long outages); video continues to drop stale frames.
-- **Yggdrasil branch failover:** the watchdog now triggers recovery after two
-  failed probes (down from three) and checks every 15 s. `alternate_route` races
-  all external SOCKS/direct routes against an asynchronously rebuilt embedded
-  node with rotated peer groups and short per-group timeouts, keeping the old
-  node alive until the replacement local listener is reachable.
-- **Memory and CPU:** camera/screen frames are downscaled in place into reused
-  RGB and JPEG buffers (no per-frame allocation), notification frames are moved
-  instead of cloned, decrypted chat messages discard ciphertext/envelope strings
-  and precompute timestamps, the history vector shrinks after clearing, invite
-  preview cache is capped, and many view labels borrow instead of cloning.
-- **Android/server cycle:** accompanies Belka servers 2.58 and Android 2.58
-  (version code 81): Android now shows a timestamp in every bubble, renders the
-  same embedded call cards, appends live messages without full chat reloads and
-  updates unread counts locally; servers add call system messages, latest-frame
-  video relay and faster SQLite settings.
+- **macOS Screen Recording after upgrade:** System Settings could show the
+  toggle enabled while TCC rejected the rebuilt app because the stored
+  permission still referenced an old ad-hoc `cdhash` requirement. On first
+  failure the client now clears only its own stale ScreenCapture entry with
+  `tccutil reset ScreenCapture space.djparkour.belka.desktop` (once, tracked by
+  a marker so a freshly granted permission waiting for restart is never wiped),
+  then calls `CGRequestScreenCaptureAccess` again. Granting once and restarting
+  Belka now makes screen sharing work; future updates keep the stable
+  `designated => identifier "space.djparkour.belka.desktop"` requirement.
+- **macOS camera:** native AVFoundation capture through `objc2` stays in place
+  from 0.9.9 (format negotiation, 32BGRA/420v/420f output, 15 fps throttle).
+  nokhwa is now imported only for non-macOS builds, removing dead code.
+- **Screen-sharing reactions removed:** the heart/laugh overlay buttons, colors,
+  events, commands and protocol types were deleted from the desktop client,
+  both website 2.58 versions and the server WebSocket handler. Android already
+  had none and was left untouched. Chat message reactions still work.
+- **macOS keychain secret exposure fixed:** the device-session token/key was
+  passed to `security add-generic-password -w <secret>`, visible in `ps` to
+  local processes. It is now written through stdin prompts; the secret never
+  appears in argv.
+- **Local data permissions:** the desktop settings/pins SQLite directory and
+  file are restricted to the OS user (0700/0600 on Unix).
+- **Server 2.58 hardening (rebuilt):** GitHub update token passes to curl via
+  stdin config instead of argv; the updater runs with safe `$1` argument
+  passing in its own process group and logs into the data directory; voice
+  notes are limited to known audio MIME types and served with `nosniff`, a
+  sandbox CSP and Content-Disposition; badge URLs are revalidated on approval
+  and the web client only follows `http(s)` links; security headers
+  (`nosniff`, `Referrer-Policy`, `Permissions-Policy`, `COOP`) were added and
+  `escapeHtml` also escapes apostrophes.
 
-## Preserved behavior
+## Performance and stability
+
+- **Server conversation list:** replaced 1 + 2N per-conversation queries with
+  two queries total (plus an indexed correlated `MAX` per conversation), and
+  cached asset URLs bumped so fixed/reaction-free JS/CSS loads immediately.
+- **Realtime fan-out:** server broadcasts now share `Arc<str>` instead of
+  deep-cloning the JSON string for every WebSocket subscriber.
+- **Desktop rendering:** avatar emoji helpers borrow stored strings instead of
+  allocating new `String`s for every bubble, roster row and list item each
+  frame; capture buffers, JPEG scratch, precomputed stamps and compact message
+  payloads from 0.9.9 remain.
+- **Calls:** adaptive 60–320 ms audio jitter buffer, in-place media relay
+  reconnect, faster control heartbeat/reconnect, isolated audio/video lanes and
+  latest-frame video relay remain active on both desktop and server 2.58.
+- **Yggdrasil:** watchdog recovery after two failed probes and racing external
+  routes against a fast embedded rebuild with rotated peer groups remain in
+  place.
+
+## Compatibility
 
 - Native Rust/iced rendering only; Belka 2.58/2.57 server contract; v2.39 logo;
-  Yggdrasil certificate pinning; keyring restore; RU/EN/ZH/HI localization;
-  canonical website SVG icon paths.
+  Yggdrasil certificate pinning; keyring/session restore; RU/EN/ZH/HI
+  localization; canonical website SVG icon paths.
+- Android 2.58 (versionCode 81) is unchanged and remains embedded in both
+  server 2.58 packages.
 
 ## Verification
 
-- `cargo check --workspace --locked --all-targets`
-- `cargo test --workspace --locked`
-- Local screen-capture probe succeeded; camera permission denial maps to the
-  localized permission message on macOS arm64.
-- macOS arm64/x64 app bundles, Linux AppImage and Windows ZIP/MSI built for
-  0.9.9; checksums published with the GitHub release.
+- `cargo check --workspace --locked --all-targets` for macOS arm64 and x64.
+- `cargo test --workspace --locked`.
+- Server `cargo check --locked` and `cargo check --locked
+  --no-default-features`; WebSocket smoke test covering missed/ended call
+  messages, unread counters, conversation list and voice-note MIME hardening.
+- macOS arm64/x64 ZIPs with stable requirement signing and
+  `BELKA_CHECK_YGGSTACK=1`; Linux AppImage smoke tests (`tiny-skia`, `wgpu`
+  Vulkan) and screenshot validation; Windows ZIP and MSI version 1.0.0.
+- 12 release assets published on `v1.0.0` with checksums.

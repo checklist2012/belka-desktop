@@ -162,7 +162,10 @@ pub fn store_device_session(
     let _guard = VAULT.lock().ok()?;
     let slot = instance_key(network, origin);
     let data = Zeroizing::new(serde_json::to_string(saved).ok()?);
-    let status = std::process::Command::new("/usr/bin/security")
+    // Never put the session token/device key in argv: `security` prompts for
+    // the secret when -w is last, and reads both prompts from stdin.
+    use std::io::Write;
+    let mut child = std::process::Command::new("/usr/bin/security")
         .args([
             "add-generic-password",
             "-U",
@@ -172,13 +175,17 @@ pub fn store_device_session(
             "-a",
             &slot,
             "-w",
-            data.as_str(),
         ])
+        .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status()
+        .spawn()
         .ok()?;
-    status.success().then_some(())
+    if let Some(mut stdin) = child.stdin.take() {
+        let line = format!("{}\n{}\n", data.as_str(), data.as_str());
+        let _ = stdin.write_all(line.as_bytes());
+    }
+    child.wait().ok()?.success().then_some(())
 }
 
 #[cfg(target_os = "macos")]
@@ -250,7 +257,19 @@ pub struct Store(Mutex<Connection>);
 impl Store {
     pub fn open() -> rusqlite::Result<Self> {
         let connection = match directory().filter(|path| std::fs::create_dir_all(path).is_ok()) {
-            Some(path) => Connection::open(path.join("desktop.sqlite3"))?,
+            Some(path) => {
+                let db_path = path.join("desktop.sqlite3");
+                let connection = Connection::open(&db_path)?;
+                // Settings, identity pins and cached routing data are private
+                // to the OS user; keep them unreadable by other local accounts.
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700));
+                    let _ = std::fs::set_permissions(&db_path, std::fs::Permissions::from_mode(0o600));
+                }
+                connection
+            }
             None => Connection::open_in_memory()?,
         };
         connection.busy_timeout(Duration::from_secs(3))?;

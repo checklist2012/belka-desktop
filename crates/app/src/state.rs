@@ -28,9 +28,6 @@ use crate::{
 
 const RING: &[u8] = include_bytes!("../../../assets/ring.ogg");
 const NOTIFICATION: &[u8] = include_bytes!("../../../assets/notif.ogg");
-const REACTION_COLORS: [&str; 6] = [
-    "#ff4d6d", "#ff8fab", "#ffd166", "#8ce99a", "#74c0fc", "#e599f7",
-];
 
 pub struct Online {
     api: Api,
@@ -419,7 +416,6 @@ pub struct Call {
     pub panel_hovered: bool,
     pub panel_focus: bool,
     pub screen_monitor: u32,
-    pub reactions: Vec<(Instant, String, i64)>,
     pub playback: belka_media::Playback,
     rtc_users: Vec<i64>,
     media_state_sent: HashMap<i64, (bool, bool)>,
@@ -440,8 +436,6 @@ pub struct Call {
     pub rtc_enabled: bool,
     pub rtc_bridge: bool,
     rtc_capture: broadcast::Sender<belka_media::Samples>,
-    pub heart_color: usize,
-    pub laugh_color: usize,
 }
 
 #[derive(Clone)]
@@ -646,7 +640,6 @@ pub enum Ui {
     Hangup,
     Mic,
     Deafen,
-    CallReaction(&'static str, &'static str),
     CallAdd,
     SwitchCamera,
     ToggleScreenAudio,
@@ -2967,36 +2960,6 @@ impl App {
                 self.controls.deafened.fetch_xor(true, Ordering::Relaxed);
                 self.update_controls();
             }
-            Ui::CallReaction(emoji, kind) => {
-                let mut color = None;
-                let room = self.call.as_ref().and_then(|call| {
-                    if call.phase != CallPhase::Active {
-                        return None;
-                    }
-                    let index = if kind == "laugh" {
-                        (call.laugh_color + 1) % REACTION_COLORS.len()
-                    } else {
-                        (call.heart_color + 1) % REACTION_COLORS.len()
-                    };
-                    color = Some(REACTION_COLORS[index]);
-                    Some(call.room)
-                });
-                if let Some(room) = room {
-                    if let Some(call) = &mut self.call {
-                        if kind == "laugh" {
-                            call.laugh_color = (call.laugh_color + 1) % REACTION_COLORS.len();
-                        } else {
-                            call.heart_color = (call.heart_color + 1) % REACTION_COLORS.len();
-                        }
-                    }
-                    self.command(Command::VoiceReaction {
-                        conversation_id: room,
-                        emoji: emoji.to_owned(),
-                        color: color.map(str::to_owned),
-                        kind: Some(kind.to_owned()),
-                    });
-                }
-            }
             Ui::CallAdd => {
                 let username = self.group_user.trim().to_owned();
                 if let Some(call) = &self.call {
@@ -3476,8 +3439,6 @@ impl App {
                         .retain(|_, (time, _)| time.elapsed() < Duration::from_secs(3));
                     call.zoom
                         .retain(|key| call.video.contains_key(key) || key.0 == own);
-                    call.reactions
-                        .retain(|(at, _, _)| at.elapsed() < Duration::from_secs(4));
                     if call
                         .hover_tile
                         .is_some_and(|tile| !call.video.contains_key(&tile) && tile.0 != own)
@@ -6446,9 +6407,6 @@ impl App {
                     }
                 }
             }
-            // The web client deliberately does not animate or persist incoming
-            // call reactions; they are a lightweight signalling event only.
-            Update::Event(Event::VoiceReaction(_)) => {}
             Update::Event(Event::VoiceUserJoined(event)) => {
                 let matched = self
                     .call
@@ -7806,7 +7764,6 @@ impl Call {
             panel_hovered: false,
             panel_focus: false,
             screen_monitor: u32::MAX,
-            reactions: Vec::new(),
             playback: belka_media::Playback::default(),
             rtc_users: Vec::new(),
             media_state_sent: HashMap::new(),
@@ -7827,8 +7784,6 @@ impl Call {
             rtc_enabled: false,
             rtc_bridge: false,
             rtc_capture: broadcast::channel(8).0,
-            heart_color: 0,
-            laugh_color: 2,
         }
     }
 }

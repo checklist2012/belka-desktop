@@ -594,20 +594,6 @@ pub struct VoiceUserEvent {
 }
 
 #[derive(Clone, Default, Deserialize)]
-pub struct VoiceReactionEvent {
-    #[serde(default)]
-    pub conversation_id: i64,
-    #[serde(default)]
-    pub from_user: i64,
-    #[serde(default)]
-    pub emoji: String,
-    #[serde(default)]
-    pub color: String,
-    #[serde(default)]
-    pub kind: String,
-}
-
-#[derive(Clone, Default, Deserialize)]
 pub struct AdminGrantedEvent {
     #[serde(default)]
     pub user_id: i64,
@@ -781,7 +767,6 @@ pub enum Event {
     VoiceReplaced(VoiceReplacedEvent),
     VoiceError(Value),
     VoiceSignal(VoiceSignal),
-    VoiceReaction(VoiceReactionEvent),
     CallIncoming(CallEvent),
     CallAvailable(CallEvent),
     CallAccepted(CallEvent),
@@ -823,14 +808,6 @@ pub enum Command {
     VoiceActivity {
         conversation_id: i64,
         speaking: bool,
-    },
-    VoiceReaction {
-        conversation_id: i64,
-        emoji: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        color: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        kind: Option<String>,
     },
     VoiceSignal {
         conversation_id: i64,

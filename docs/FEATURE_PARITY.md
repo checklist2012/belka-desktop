@@ -1,4 +1,4 @@
-# Belka 2.58 feature parity matrix
+# Belka 2.58 / Desktop 1.0.0 feature parity matrix
 
 This matrix describes the observable behavior of the native Rust desktop client
 relative to the web client (belka-clearnet static assets) and the Android
@@ -379,3 +379,22 @@ When `/rtc-config` reports `mediaTransport: "webrtc"`, the desktop client:
   history buffer shrinks after clearing, and view labels borrow instead of
   cloning.
 - Accompanies Belka server 2.58 and Android 2.58 (code 81).
+
+## Desktop 1.0.0 — security audit and final optimization pass
+
+- macOS Screen Recording recovery: a stale TCC entry left by older ad-hoc
+  builds (cdhash requirement) is reset once via `tccutil`, then the native
+  permission request runs again and stores the stable identifier requirement.
+  The one-time marker avoids resetting a grant that is only waiting for restart.
+- macOS device session is written through `security` stdin prompts instead of
+  process arguments; the local SQLite settings/pin database is user-only
+  (0700 directory, 0600 file).
+- Call and screen-sharing emoji reactions (heart/laugh) were removed from the
+  desktop client and completely removed from both website 2.58 builds and the
+  server WebSocket handler. Message reactions in chats are unchanged.
+- Server 2.58 also hardens voice-note MIME handling, GitHub update token
+  passing, updater process spawning, badge URLs and security headers, and
+  removes N+1 queries from the conversation list plus per-subscriber event
+  string cloning.
+- See `docs/SUPER_PROMPT_SELF_REGRESSION_100.md` for the full vulnerability
+  register, fixes, residual risks and future roadmap.

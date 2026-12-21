@@ -11,6 +11,7 @@ use image::{
     DynamicImage, ExtendedColorType, ImageFormat, ImageReader, Limits, RgbImage, RgbaImage,
     codecs::jpeg::JpegEncoder,
 };
+#[cfg(not(target_os = "macos"))]
 use nokhwa::{
     Camera,
     pixel_format::RgbFormat,
@@ -278,10 +279,40 @@ fn ensure_camera_permission() -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
+fn screen_reset_marker() -> std::path::PathBuf {
+    if let Some(home) = std::env::var_os("HOME") {
+        let mut path = std::path::PathBuf::from(home);
+        path.push("Library/Application Support/Belka");
+        path.push("screen_capture_reset_v1");
+        path
+    } else {
+        std::env::temp_dir().join("belka-screen-capture-reset-v1")
+    }
+}
+
+/// Checks Screen Recording access. Older ad-hoc builds stored a cdhash-based
+/// TCC requirement that stops matching after any rebuild, while System
+/// Settings keeps showing the toggle as enabled. Clearing only our own stale
+/// entry once (then asking again) lets macOS prompt and store the stable
+/// identifier requirement used since 0.9.9. The marker prevents repeated
+/// resets from wiping a grant that is merely waiting for an app restart.
+#[cfg(target_os = "macos")]
 fn ensure_screen_capture_access() -> Result<(), String> {
     unsafe {
         if CGPreflightScreenCaptureAccess() {
             return Ok(());
+        }
+        let marker = screen_reset_marker();
+        if !marker.exists() {
+            let reset = std::process::Command::new("/usr/bin/tccutil")
+                .args(["reset", "ScreenCapture", "space.djparkour.belka.desktop"])
+                .output();
+            if reset.is_ok_and(|output| output.status.success()) {
+                if let Some(parent) = marker.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(&marker, b"1");
+            }
         }
         let granted_now = CGRequestScreenCaptureAccess();
         if granted_now || CGPreflightScreenCaptureAccess() {
