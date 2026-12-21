@@ -1052,8 +1052,8 @@ fn dot<'a>(app: &App, presence: &str) -> Element<'a, Ui> {
                 container(white)
                     .width(Length::Fixed(9.0))
                     .height(Length::Fixed(9.0))
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill),
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center),
             ]
             .into()
         }
@@ -1124,8 +1124,8 @@ fn unread_pill<'a>(app: &App, count: u64) -> Element<'a, Ui> {
     .padding([0, 6])
     .height(20)
     .width(Length::Fixed(width))
-    .center_x(Length::Fill)
-    .center_y(Length::Fill)
+    .align_x(Alignment::Center)
+    .align_y(Alignment::Center)
     .style(move |_| container::Style {
         background: Some(c.accent.into()),
         border: Border {
@@ -1468,8 +1468,8 @@ fn call_overlay_layers<'a>(app: &'a App) -> Vec<Element<'a, Ui>> {
     let avatar = container(text("☎").size(30).color(Color::WHITE))
         .width(76)
         .height(76)
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
         .style(move |_| container::Style {
             background: Some(c.bg_hover.into()),
             border: Border {
@@ -2150,8 +2150,8 @@ fn profile_popover<'a>(app: &'a App, profile: &'a belka_protocol::Profile) -> El
     let avatar_box = container(text(avatar_for(&profile.avatar_emoji, "👤")).size(24))
         .width(48)
         .height(48)
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
         .style(move |_| container::Style {
             background: Some(c.bg_hover.into()),
             border: Border {
@@ -2801,8 +2801,8 @@ fn list_avatar<'a>(app: &App, value: String) -> Element<'a, Ui> {
     container(text(value).size(12).color(c.text))
         .width(30)
         .height(30)
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
         .style(bordered_box(c, c.bg, c.border, 12.0))
         .into()
 }
@@ -3000,7 +3000,7 @@ fn sidebar(app: &App) -> Element<'_, Ui> {
                         .color(if current { c.text } else { c.muted })
                 )
                 .width(18)
-                .center_x(Length::Fill),
+                .align_x(Alignment::Center),
                 container(
                     text(channel.name.clone())
                         .size(14)
@@ -3062,8 +3062,8 @@ fn sidebar(app: &App) -> Element<'_, Ui> {
                         container(text(avatar_for(&member.avatar_emoji, "👤")).size(12))
                             .width(24)
                             .height(24)
-                            .center_x(Length::Fill)
-                            .center_y(Length::Fill)
+                            .align_x(Alignment::Center)
+                            .align_y(Alignment::Center)
                             .style(move |_| container::Style {
                                 background: Some(c.bg_hover.into()),
                                 border: Border {
@@ -4747,8 +4747,8 @@ fn group_call_preview<'a>(app: &'a App, id: i64, title: String) -> Element<'a, U
         )
         .width(48)
         .height(48)
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
         .style(move |_| container::Style {
             background: Some(c.bg_hover.into()),
             border: Border {
@@ -5312,8 +5312,8 @@ fn bubble<'a>(
         container(text(avatar_emoji).size(13).line_height(1.0).color(c.text))
             .width(32)
             .height(32)
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
             .style(move |_| container::Style {
                 background: Some(c.surface.into()),
                 border: Border {
@@ -5595,8 +5595,8 @@ fn voice_tile<'a>(
     )
     .width(avatar_size)
     .height(avatar_size)
-    .center_x(Length::Fill)
-    .center_y(Length::Fill)
+    .align_x(Alignment::Center)
+    .align_y(Alignment::Center)
     .style(move |_| container::Style {
         background: Some(
             if reconnecting {
@@ -6103,8 +6103,8 @@ fn call<'a>(app: &'a App) -> Element<'a, Ui> {
                 )
                 .width(54)
                 .height(54)
-                .center_x(Length::Fill)
-                .center_y(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
                 .style(move |_| container::Style {
                     background: Some(c.bg_hover.into()),
                     border: Border {
@@ -6196,16 +6196,14 @@ fn call<'a>(app: &'a App) -> Element<'a, Ui> {
         for tile in tile_elements {
             tiles = tiles.push(tile);
         }
-        container(
-            clean_scrollable(
-                container(container(tiles.wrap()).center_x(Length::Fill))
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill),
-            )
+        let grid = container(tiles.wrap())
             .width(Length::Fill)
-            .height(Length::Fill),
+            .align_x(Alignment::Center);
+        let content = container(grid).width(Length::Fill).padding([14, 14]);
+        container(
+            clean_scrollable(content)
+                .width(Length::Fill)
+                .height(Length::Fill),
         )
         .width(Length::Fill)
         .height(Length::Fill)
@@ -6235,8 +6233,8 @@ fn call<'a>(app: &'a App) -> Element<'a, Ui> {
                     container(icon(bytes, 22, color))
                         .width(46)
                         .height(46)
-                        .center_x(Length::Fill)
-                        .center_y(Length::Fill),
+                        .align_x(Alignment::Center)
+                        .align_y(Alignment::Center),
                 )
                 .width(46)
                 .height(46)
@@ -6332,8 +6330,8 @@ fn call<'a>(app: &'a App) -> Element<'a, Ui> {
                 container(icon(svg_bytes!("mic"), 19, c_ink))
                     .width(33)
                     .height(38)
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
                     .style(move |_| container::Style {
                         background: Some(ptt_bg.into()),
                         border: Border {
@@ -6633,8 +6631,8 @@ fn zoomed_camera_overlay<'a>(app: &'a App, user: i64) -> Element<'a, Ui> {
         )
         .width(108)
         .height(108)
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
         .style(move |_| container::Style {
             background: Some(c.bg_hover.into()),
             border: Border {
@@ -6956,8 +6954,8 @@ fn settings(app: &App) -> Element<'_, Ui> {
             container(text("×").size(22).line_height(1.0).color(c.text))
                 .width(38)
                 .height(38)
-                .center_x(Length::Fill)
-                .center_y(Length::Fill),
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
         )
         .width(38)
         .height(38)
@@ -8433,8 +8431,8 @@ fn modal<'a>(app: &'a App, dialog: &'a Dialog) -> (Element<'a, Ui>, f32) {
                 let icon_box = container(icon(svg_bytes!("donation_arrow"), 18, title_color))
                     .width(35)
                     .height(35)
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
                     .style(bordered_box(c, c.bg, c.bg, 12.0));
                 let arrow: Element<'a, Ui> = if template.is_empty() {
                     Space::new(0, 0).into()
@@ -8817,17 +8815,19 @@ fn modal<'a>(app: &'a App, dialog: &'a Dialog) -> (Element<'a, Ui>, f32) {
                         let actions = row![
                             button(
                                 container(text(t.get("Approve")).size(15).font(ui_font(Weight::Medium)))
-                                    .center_x(Length::Fill)
-                                    .center_y(Length::Fill),
+                                    .align_x(Alignment::Center)
+                                    .align_y(Alignment::Center),
                             )
+                            .height(40)
                             .padding([9, 15])
                             .on_press_maybe((!pending).then(|| Ui::Run(Action::ReviewBadge(id, true))))
                             .style(ui_button_style(c, ButtonKind::Primary)),
                             button(
                                 container(text(t.get("Decline")).size(15).font(ui_font(Weight::Medium)))
-                                    .center_x(Length::Fill)
-                                    .center_y(Length::Fill),
+                                    .align_x(Alignment::Center)
+                                    .align_y(Alignment::Center),
                             )
+                            .height(40)
                             .padding([9, 15])
                             .on_press_maybe((!pending).then(|| Ui::Run(Action::ReviewBadge(id, false))))
                             .style(ui_button_style(c, ButtonKind::Danger)),
@@ -9296,8 +9296,8 @@ fn modal<'a>(app: &'a App, dialog: &'a Dialog) -> (Element<'a, Ui>, f32) {
                 container(icon(svg_bytes!("android"), 22, c.text))
                     .width(35)
                     .height(35)
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
                     .style(bordered_box(c, c.bg, c.bg, 12.0)),
                 column![
                     text(t.get("Download Android client"))
@@ -10621,7 +10621,7 @@ fn modal<'a>(app: &'a App, dialog: &'a Dialog) -> (Element<'a, Ui>, f32) {
                                         .color(c.muted)
                                 )
                                 .width(18)
-                                .center_x(Length::Fill),
+                                .align_x(Alignment::Center),
                                 text(channel.name.clone()).size(14).color(c.text),
                                 console_member_tag(
                                     app,

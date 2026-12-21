@@ -260,3 +260,23 @@ When `/rtc-config` reports `mediaTransport: "webrtc"`, the desktop client:
   tiles are not pushed out of the visible scroll area.
 - Added `docs/SUPER_PROMPT_SELF_REGRESSION_080.md` with root-cause analysis and
   acceptance checks.
+
+## v0.9.0 iced dimension-propagation hotfix
+
+- Fixed all fixed-size containers that used `center_x/center_y(Length::Fill)`
+  after fixed width/height, which silently turned avatars, badges, icons, PTT
+  and reaction buttons into Fill×Fill boxes. Those now use explicit
+  `align_x/align_y(Alignment::Center)`.
+- Restored normal message bubble height/width and readable chat history;
+  author avatars are 32×32 again and no longer propagate Fill height into the
+  messages scrollable.
+- Removed `height(Length::Fill)` from normal call-grid scroll content and
+  centered tiles horizontally in a height-auto padded grid, making participant
+  tiles visible in voice channels and DM/group calls.
+- Fixed profile popover, call dialog avatar, donation/workshop icons, settings
+  close button and badge-request buttons; modal/popover content now shrinks to
+  its content and scrolls only when needed.
+- Verified debug mock scenarios (chat, call, modal, profile, settings) no
+  longer trigger `scrollable content must not fill its vertical scrolling axis`.
+- Added `docs/SUPER_PROMPT_SELF_REGRESSION_090.md` with root-cause analysis and
+  acceptance checklist.
