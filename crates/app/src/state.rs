@@ -6,12 +6,13 @@ use std::{
 };
 
 use belka_api::{post_empty, Api, Link, Update};
+use chrono::{DateTime, Local};
 use belka_crypto::{Pins, Session};
 use belka_media::{video, Controls, Notice, Relay};
 use belka_protocol::{
     AdminSettings, CallEvent, Channel, Command, Conversation, Event, Friend, Instance, Invitation,
     Member, Message, Network, Peer, Presence, Profile, PublicStats, Reply, ReplyMessage, RtcConfig,
-    Server, ServerPermissions, UpdateCheck, VoiceMessage, VoiceRoster,
+    Server, ServerPermissions, SystemMessage, UpdateCheck, VoiceMessage, VoiceRoster,
 };
 use iced::{event, keyboard, widget::scrollable, window, Subscription, Task};
 use serde_json::{json, Value};
@@ -52,6 +53,19 @@ pub struct FileCard {
     pub size: String,
     pub url: String,
     pub previewable: bool,
+}
+
+pub(crate) fn format_stamp(timestamp: i64) -> String {
+    if timestamp <= 0 {
+        return String::new();
+    }
+    DateTime::from_timestamp(timestamp, 0)
+        .map(|time| {
+            time.with_timezone(&Local)
+                .format("%d.%m.%y %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
 }
 
 const PREVIEW_EXT: &[&str] = &[
@@ -195,11 +209,54 @@ pub struct ChatMessage {
     pub invite_codes: Vec<String>,
     pub invite_only: bool,
     pub error: bool,
+    pub system: Option<SystemMessage>,
+    /// Preformatted message timestamp: avoids chrono formatting on every render.
+    pub stamp: String,
 }
 
 impl ChatMessage {
-    fn new(wire: Message, online: &Online) -> Self {
-        let result = online.session.decrypt(online.pins.as_ref(), &wire);
+    fn new(wire: &Message, online: &Online) -> Self {
+        let stamp = format_stamp(wire.created_at);
+        // Keep a compact wire copy for rendering; encrypted payload strings and
+        // envelopes are discarded immediately after decryption.
+        let compact = Message {
+            id: wire.id,
+            conversation_id: wire.conversation_id,
+            sender: wire.sender.clone(),
+            display_name: wire.display_name.clone(),
+            avatar_emoji: wire.avatar_emoji.clone(),
+            payload: belka_protocol::Payload {
+                version: 0,
+                iv: String::new(),
+                ciphertext: String::new(),
+                envelopes: Vec::new(),
+            },
+            created_at: wire.created_at,
+            reactions: wire.reactions.clone(),
+            role_color: wire.role_color.clone(),
+            badge: wire.badge.clone(),
+            system: wire.system.clone(),
+        };
+        if let Some(system) = wire
+            .system
+            .as_ref()
+            .filter(|system| system.kind == "call")
+            .cloned()
+        {
+            return Self {
+                wire: compact,
+                body: String::new(),
+                reply: None,
+                voice: None,
+                file: None,
+                invite_codes: Vec::new(),
+                invite_only: false,
+                error: false,
+                system: Some(system),
+                stamp,
+            };
+        }
+        let result = online.session.decrypt(online.pins.as_ref(), wire);
         let error = result.is_err();
         let mut body = result.unwrap_or_else(|e| e.to_string());
         let reply = serde_json::from_str::<ReplyMessage>(&body)
@@ -221,7 +278,7 @@ impl ChatMessage {
         };
         let invite_only = !invite_codes.is_empty() && invite_only(&body);
         Self {
-            wire,
+            wire: compact,
             body,
             reply,
             voice,
@@ -229,9 +286,22 @@ impl ChatMessage {
             invite_codes,
             invite_only,
             error,
+            system: None,
+            stamp,
         }
     }
     fn display_text(&self, language: crate::text::Language) -> String {
+        if let Some(system) = &self.system {
+            let missed = system.status == "missed";
+            return language
+                .get(match (missed, system.group) {
+                    (true, true) => "Missed group call",
+                    (true, false) => "Missed call",
+                    (false, true) => "Group call ended",
+                    (false, false) => "Call ended",
+                })
+                .to_owned();
+        }
         if let Some(voice) = &self.voice {
             let _ = voice;
             return language.get("Voice message").to_owned();
@@ -635,6 +705,7 @@ pub enum Ui {
     Roles(u64, i64, Result<Vec<belka_protocol::ServerRole>, String>),
     WorkshopInfoLoaded(u64, Result<belka_protocol::AndroidUpdateInfo, String>),
     Copy(String),
+    OpenPrivacy(&'static str),
     PromptInput(String),
     PromptSubmit,
     ConfirmRun(Action),
@@ -1730,7 +1801,7 @@ impl App {
                 } else {
                     self.watchdog_failures.saturating_add(1)
                 };
-                if self.watchdog_failures >= 3 {
+                if self.watchdog_failures >= 2 {
                     return self.recover_node();
                 }
             }
@@ -1972,6 +2043,9 @@ impl App {
                             self.older_available = messages.len() == 100;
                         }
                         for (code, preview) in previews {
+                            if self.invite_previews.len() >= 512 {
+                                self.invite_previews.clear();
+                            }
                             self.invite_previews.insert(code, preview);
                         }
                         let floor = self.history_floor;
@@ -2824,6 +2898,18 @@ impl App {
             }
             Ui::OpenDialog(dialog) => {
                 return self.open_dialog(dialog);
+            }
+            Ui::OpenPrivacy(kind) => {
+                #[cfg(target_os = "macos")]
+                {
+                    let url = match kind {
+                        "camera" => "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera",
+                        _ => "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+                    };
+                    let _ = std::process::Command::new("open").arg(url).spawn();
+                }
+                let _ = kind;
+                return Task::none();
             }
             Ui::Keys => return self.keys(),
             Ui::GetKeys(gen, id, result) if gen == self.generation && self.room() == Some(id) => {
@@ -4782,6 +4868,9 @@ impl App {
     fn clear_chat(&mut self) {
         self.active = None;
         self.messages.clear();
+        if self.messages.capacity() > 512 {
+            self.messages.shrink_to(256);
+        }
         self.members.clear();
         self.draft.clear();
         self.reply = None;
@@ -4863,7 +4952,7 @@ impl App {
                     .is_some_and(|value| value == "1");
                 let messages: Vec<ChatMessage> = messages
                     .into_iter()
-                    .map(|m| ChatMessage::new(m, &online))
+                    .map(|m| ChatMessage::new(&m, &online))
                     .collect();
                 let mut previews = HashMap::new();
                 for item in &messages {
@@ -5797,6 +5886,19 @@ impl App {
             }
             Update::Event(Event::Message(message)) => {
                 let other = self.mine() != Some(message.sender.user_id);
+                let system_call = message
+                    .system
+                    .as_ref()
+                    .filter(|system| system.kind == "call");
+                // A missed call notifies the callee; ended call cards are silent
+                // history entries and must not ping the caller or other members.
+                let notify_other = match system_call {
+                    Some(system) => {
+                        system.status == "missed"
+                            && self.mine() != Some(system.caller_id)
+                    }
+                    None => other,
+                };
                 let open = self.room() == Some(message.conversation_id);
                 self.conversation_activity
                     .insert(message.conversation_id, message.created_at);
@@ -5806,7 +5908,7 @@ impl App {
                     if let Some(item) = self
                         .online
                         .as_ref()
-                        .map(|online| ChatMessage::new(message.clone(), online))
+                        .map(|online| ChatMessage::new(message, online))
                     {
                         if other && self.settings.autoplay && self.window_focused {
                             if let Some(voice) = &item.voice {
@@ -5825,7 +5927,7 @@ impl App {
                         ));
                     }
                 }
-                if other {
+                if notify_other {
                     self.notify(message, open);
                     if open && self.window_focused && self.panel == Panel::Chat {
                         tasks.push(self.mark_read());
@@ -6464,7 +6566,7 @@ impl App {
             || self.alternate_pending
             || self
                 .last_alternate
-                .is_some_and(|last| last.elapsed() < Duration::from_secs(8))
+                .is_some_and(|last| last.elapsed() < Duration::from_secs(2))
         {
             return Task::none();
         }
@@ -6477,7 +6579,7 @@ impl App {
         let proxy = self.settings.proxy.clone();
         Task::perform(
             async move {
-                let transport = crate::ygg::alternate(
+                let (transport, node) = crate::ygg::alternate_prepared(
                     prepared.api.origin(),
                     &proxy,
                     &prepared.ca,
@@ -6486,7 +6588,8 @@ impl App {
                 .await?;
                 Some(Prepared {
                     api: transport.anonymous(),
-                    ..prepared
+                    node,
+                    ca: prepared.ca,
                 })
             },
             move |candidate| Ui::Alternate(gen, socket, candidate),
@@ -6529,7 +6632,7 @@ impl App {
         {
             return Task::none();
         }
-        self.watchdog_due = Instant::now() + Duration::from_secs(30);
+        self.watchdog_due = Instant::now() + Duration::from_secs(15);
         self.watchdog_pending = true;
         let api = prepared.api.anonymous();
         let (gen, socket) = (self.generation, self.socket_generation);
@@ -6545,7 +6648,7 @@ impl App {
         let (gen, socket) = (self.generation, self.socket_generation);
         let (task, handle) = Task::perform(
             async move {
-                let (api, node) = ygg::embedded(prepared.api.origin(), &prepared.ca, |_, _| {})
+                let (api, node) = ygg::embedded_fast(prepared.api.origin(), &prepared.ca)
                     .await
                     .ok()?;
                 Some(Prepared {
@@ -6577,12 +6680,30 @@ impl App {
             belka_media::play(NOTIFICATION.to_vec(), false, None);
         }
         if !self.settings.mute && !self.window_focused {
-            let who = if message.display_name.is_empty() {
-                "Belka".to_owned()
+            let (who, body) = if let Some(system) = message
+                .system
+                .as_ref()
+                .filter(|system| system.kind == "call" && system.status == "missed")
+            {
+                let who = if system.caller_name.is_empty() {
+                    "Belka".to_owned()
+                } else {
+                    system.caller_name.clone()
+                };
+                let label = if system.group {
+                    "Missed group call"
+                } else {
+                    "Missed call"
+                };
+                (who, self.language.get(label).to_owned())
             } else {
-                message.display_name.clone()
+                let who = if message.display_name.is_empty() {
+                    "Belka".to_owned()
+                } else {
+                    message.display_name.clone()
+                };
+                (who, self.language.get("New message").to_owned())
             };
-            let body = self.language.get("New message");
             let conversation = message.conversation_id;
             let tag = format!("belka-msg-{conversation}");
             let _ = std::thread::Builder::new()
@@ -7007,13 +7128,16 @@ impl App {
                     "Could not enable camera"
                 } else if lower.contains("permission")
                     || lower.contains("denied")
+                    || lower.contains("declined")
                     || lower.contains("access")
-                    || lower.contains("not authorized")
+                    || lower.contains("authorized")
+                    || lower.contains("tcc")
                 {
                     "Camera access was not granted"
-                } else if lower.contains("no ")
-                    || lower.contains("not found")
+                } else if lower.contains("no camera")
                     || lower.contains("no supported")
+                    || lower.contains("not found")
+                    || lower.contains("no device")
                 {
                     "No camera is available"
                 } else {
@@ -7023,7 +7147,12 @@ impl App {
             video::Source::Screen => {
                 if lower.contains("permission")
                     || lower.contains("denied")
+                    || lower.contains("declined")
                     || lower.contains("access")
+                    || lower.contains("authorized")
+                    || lower.contains("tcc")
+                    || lower.contains("screen recording")
+                    || lower.contains("screen capture")
                 {
                     "Screen capture access was not granted"
                 } else {
@@ -7269,7 +7398,7 @@ impl App {
                         (from, kind),
                         (
                             Instant::now(),
-                            iced::widget::image::Handle::from_rgba(width, height, rgba.to_vec()),
+                            iced::widget::image::Handle::from_rgba(width, height, rgba),
                         ),
                     );
                 }
@@ -7284,13 +7413,13 @@ impl App {
                 if let Notice::Failed(message) = notice {
                     self.status = message;
                 }
-                if attempts > 10 {
+                if attempts > 12 {
                     call.media_failed = true;
                     self.stop_rtc();
                     return Task::none();
                 }
                 self.stop_rtc();
-                let delay = Duration::from_millis((1200 * u64::from(attempts)).min(8000));
+                let delay = Duration::from_millis((300 * u64::from(attempts)).min(3000));
                 let (gen, media) = (self.generation, self.media_generation);
                 return Task::perform(tokio::time::sleep(delay), move |_| Ui::Rejoin(gen, media));
             }

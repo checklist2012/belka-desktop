@@ -447,7 +447,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "belka-api"
-version = "0.9.8"
+version = "0.9.9"
 dependencies = [
  "belka-crypto",
  "belka-protocol",
@@ -479,7 +479,7 @@ dependencies = [
 
 [[package]]
 name = "belka-crypto"
-version = "0.9.8"
+version = "0.9.9"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -497,7 +497,7 @@ dependencies = [
 
 [[package]]
 name = "belka-desktop"
-version = "0.9.8"
+version = "0.9.9"
 dependencies = [
  "belka-api",
  "belka-crypto",
@@ -526,7 +526,7 @@ dependencies = [
 
 [[package]]
 name = "belka-media"
-version = "0.9.8"
+version = "0.9.9"
 dependencies = [
  "belka-api",
  "belka-crypto",
@@ -535,6 +535,10 @@ dependencies = [
  "futures-util",
  "image 0.25.10",
  "nokhwa",
+ "objc2 0.6.5",
+ "objc2-core-media",
+ "objc2-core-video",
+ "objc2-foundation 0.3.2",
  "ogg",
  "opus",
  "rodio",
@@ -548,7 +552,7 @@ dependencies = [
 
 [[package]]
 name = "belka-protocol"
-version = "0.9.8"
+version = "0.9.9"
 dependencies = [
  "serde",
  "serde_json",
@@ -556,7 +560,7 @@ dependencies = [
 
 [[package]]
 name = "belka-webrtc"
-version = "0.9.8"
+version = "0.9.9"
 dependencies = [
  "belka-protocol",
  "opus",

@@ -1,8 +1,8 @@
-# Belka 2.57 feature parity matrix
+# Belka 2.58 feature parity matrix
 
 This matrix describes the observable behavior of the native Rust desktop client
 relative to the web client (belka-clearnet static assets) and the Android
-reference client at version 2.57. It is kept truthful: items that are still
+reference client at version 2.58. It is kept truthful: items that are still
 limited or platform-dependent are marked as such.
 
 Legend: **Yes** — implemented in the client; **Limited** — implemented with a
@@ -355,3 +355,27 @@ When `/rtc-config` reports `mediaTransport: "webrtc"`, the desktop client:
   owner sees delete-server guidance, member confirms `POST /servers/{id}/leave`.
 - `server_membership_changed` and owner/admin channel management work with
   Belka server 2.57 and Android 2.57 (code 80).
+
+## v0.9.9 capture, call and optimization fixes
+
+- macOS camera uses native AVFoundation via `objc2` (device discovery, format
+  mapping, 32BGRA/420v/420f output, 15 fps throttle); nokhwa only requests
+  permission. macOS bundles are signed with a stable designated requirement so
+  TCC permissions persist across updates.
+- macOS screen capture falls back to `CGWindowListCreateImage` when the
+  ScreenCaptureKit recorder fails to create/start; permission errors are
+  classified and the Media settings dialog links to the System Settings camera
+  and screen-recording panes.
+- Belka 2.58 embedded call system messages render as missed/ended call cards
+  with duration; server voice-channel invitations are unchanged.
+- Voice relay reconnects media in place with backoff, keeps captures across
+  transport/roster changes, uses an adaptive 60–320 ms audio jitter buffer and
+  faster control heartbeat/reconnect.
+- Yggdrasil watchdog recovers after 2 failures every 15 s; alternate routing
+  races external routes against a fast rotated-peer embedded rebuild while the
+  old node stays alive.
+- Capture RGBA/JPEG buffers are reused, notification frames are moved, chat
+  messages drop ciphertext/envelope strings, timestamps are precomputed, the
+  history buffer shrinks after clearing, and view labels borrow instead of
+  cloning.
+- Accompanies Belka server 2.58 and Android 2.58 (code 81).

@@ -1003,16 +1003,7 @@ fn label<'a>(app: &App, value: &'static str) -> iced::widget::Text<'a> {
 }
 
 fn format_stamp(timestamp: i64) -> String {
-    if timestamp <= 0 {
-        return String::new();
-    }
-    DateTime::from_timestamp(timestamp, 0)
-        .map(|time| {
-            time.with_timezone(&Local)
-                .format("%d.%m.%y %H:%M")
-                .to_string()
-        })
-        .unwrap_or_default()
+    crate::state::format_stamp(timestamp)
 }
 
 fn format_date(timestamp: i64) -> String {
@@ -2376,7 +2367,7 @@ fn profile_popover<'a>(app: &'a App, profile: &'a belka_protocol::Profile) -> El
         .into(),
     ));
     if let Some(role) = &profile.role {
-        let role_text = text(role.name.clone()).size(13);
+        let role_text = text(role.name.as_str()).size(13);
         let role_text = match role.color.as_deref().and_then(hex_color) {
             Some(color) => role_text.color(color),
             None => role_text,
@@ -3172,7 +3163,7 @@ fn sidebar(app: &App) -> Element<'_, Ui> {
                 .width(18)
                 .align_x(Alignment::Center),
                 container(
-                    text(channel.name.clone())
+                    text(channel.name.as_str())
                         .size(14)
                         .color(if current { c.text } else { c.muted })
                         .wrapping(iced::widget::text::Wrapping::None),
@@ -5249,12 +5240,133 @@ fn voice_card<'a>(
         .into()
 }
 
+fn format_call_duration(total: i64) -> String {
+    let secs = total.max(0);
+    let hours = secs / 3600;
+    let minutes = (secs % 3600) / 60;
+    let seconds = secs % 60;
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
+fn call_embed_card<'a>(
+    app: &'a App,
+    item: &'a ChatMessage,
+    system: &'a belka_protocol::SystemMessage,
+    max_message: f32,
+) -> Element<'a, Ui> {
+    let c = Colors::from(app);
+    let t = app.language;
+    let missed = system.status == "missed";
+    let mine = app
+        .mine()
+        .is_some_and(|id| system.caller_id == id);
+    let title = t.get(if missed {
+        if system.group {
+            "Missed group call"
+        } else if mine {
+            "No answer"
+        } else {
+            "Missed call"
+        }
+    } else if system.group {
+        "Group call ended"
+    } else {
+        "Call ended"
+    });
+    let subtitle = if missed {
+        if !mine {
+            system.caller_name.clone()
+        } else {
+            String::new()
+        }
+    } else {
+        format_call_duration(system.duration)
+    };
+    let tint = if missed { c.danger } else { c.accent };
+    let fill = if missed {
+        mix(c.surface, c.danger_surface, 0.40)
+    } else {
+        mix(c.surface, c.accent, 0.07)
+    };
+    let border = if missed {
+        mix(c.border, c.danger, 0.38)
+    } else {
+        mix(c.border, c.accent, 0.32)
+    };
+    let icon_box = container(icon(svg_bytes!("phone"), 20, tint))
+        .width(38)
+        .height(38)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(mix(c.surface, tint, 0.14).into()),
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: c.radius(12.0).into(),
+            },
+            ..Default::default()
+        });
+    let mut copy = column![text(title)
+        .size(13)
+        .font(ui_font(Weight::Bold))
+        .color(c.text)
+        .wrapping(iced::widget::text::Wrapping::WordOrGlyph)]
+    .spacing(2)
+    .width(Length::Fill);
+    if !subtitle.is_empty() {
+        copy = copy.push(
+            text(subtitle)
+                .size(11)
+                .color(c.muted)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+        );
+    }
+    let stamp = item.stamp.as_str();
+    let mut row = row![icon_box, copy]
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .width(Length::Fill);
+    if !stamp.is_empty() {
+        row = row.push(
+            container(text(stamp).size(10).color(c.muted))
+                .align_y(Alignment::Start)
+                .padding(iced::Padding::default().top(1)),
+        );
+    }
+    let width = (max_message - 42.320).clamp(180.0, 520.0);
+    let card = container(row)
+        .padding([11, 14])
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(fill.into()),
+            border: Border {
+                color: border,
+                width: 1.0,
+                radius: c.radius(14.0).into(),
+            },
+            ..Default::default()
+        });
+    container(card)
+        .width(Length::Fill)
+        .max_width(width)
+        .align_x(Alignment::Start)
+        .into()
+}
+
 fn bubble<'a>(
     app: &'a App,
     item: &'a ChatMessage,
     stacked: bool,
     max_message: f32,
 ) -> Element<'a, Ui> {
+    if let Some(system) = &item.system {
+        return call_embed_card(app, item, system, max_message);
+    }
     let c = Colors::from(app);
     let t = app.language;
     let mine = app.mine() == Some(item.wire.sender.user_id);
@@ -5297,10 +5409,10 @@ fn bubble<'a>(
             .as_deref()
             .and_then(hex_color)
             .unwrap_or(c.muted);
-        let author_name = if item.wire.display_name.is_empty() {
-            item.wire.sender.username.clone()
+        let author_name: &str = if item.wire.display_name.is_empty() {
+            item.wire.sender.username.as_str()
         } else {
-            item.wire.display_name.clone()
+            item.wire.display_name.as_str()
         };
         let author_button = button(
             text(author_name)
@@ -5341,15 +5453,16 @@ fn bubble<'a>(
                     .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
             );
         }
-        if item.wire.created_at > 0 {
-            let timestamp = format_stamp(item.wire.created_at);
-            if !timestamp.is_empty() {
-                bubble_content = bubble_content.push(
-                    container(text(timestamp).size(10).color(Color { a: 0.75, ..c.muted }))
-                        .align_x(Alignment::End)
-                        .padding(iced::Padding::default().top(1)),
-                );
-            }
+        if !item.stamp.is_empty() {
+            bubble_content = bubble_content.push(
+                container(
+                    text(item.stamp.as_str())
+                        .size(10)
+                        .color(Color { a: 0.75, ..c.muted }),
+                )
+                .align_x(Alignment::End)
+                .padding(iced::Padding::default().top(1)),
+            );
         }
         let bubble_card =
             container(bubble_content)
@@ -5583,10 +5696,10 @@ fn roster(app: &App) -> Element<'_, Ui> {
             .as_deref()
             .and_then(hex_color)
             .unwrap_or(c.text);
-        let name = if member.display_name.is_empty() {
-            member.username.clone()
+        let name: &str = if member.display_name.is_empty() {
+            member.username.as_str()
         } else {
-            member.display_name.clone()
+            member.display_name.as_str()
         };
         let member_link = button(
             row![
@@ -7422,7 +7535,7 @@ fn settings(app: &App) -> Element<'_, Ui> {
         if !profile.badge_url.is_empty() {
             let link_btn = button(
                 container(
-                    text(profile.badge_url.clone())
+                    text(profile.badge_url.as_str())
                         .size(13)
                         .color(c.accent)
                         .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
@@ -7458,7 +7571,7 @@ fn settings(app: &App) -> Element<'_, Ui> {
     ));
     profile_children.push(
         container(
-            text(app.settings_status.clone())
+            text(app.settings_status.as_str())
                 .size(12)
                 .color(c.muted)
                 .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
@@ -7880,7 +7993,7 @@ fn settings(app: &App) -> Element<'_, Ui> {
         ));
         admin_children.push(
             container(
-                text(app.admin_status.clone())
+                text(app.admin_status.as_str())
                     .size(12)
                     .color(c.muted)
                     .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
@@ -8314,7 +8427,7 @@ fn modal<'a>(app: &'a App, dialog: &'a Dialog) -> (Element<'a, Ui>, f32) {
             }
             fields = fields.push(
                 container(
-                    text(app.totp_status.clone())
+                    text(app.totp_status.as_str())
                         .size(13)
                         .color(rgb(0xff8291))
                         .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
@@ -8405,7 +8518,7 @@ fn modal<'a>(app: &'a App, dialog: &'a Dialog) -> (Element<'a, Ui>, f32) {
             } else if !app.patch_error.is_empty() && !app.patch_notes_loaded {
                 column![
                     container(
-                        text(app.patch_error.clone())
+                        text(app.patch_error.as_str())
                             .size(15)
                             .color(c.text)
                             .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
@@ -8441,7 +8554,7 @@ fn modal<'a>(app: &'a App, dialog: &'a Dialog) -> (Element<'a, Ui>, f32) {
                                 .color(c.text)
                         )
                         .padding(iced::Padding::default().bottom(6)),
-                        text(note.body.clone())
+                        text(note.body.as_str())
                             .size(13)
                             .line_height(1.45)
                             .color(c.muted)
@@ -8626,7 +8739,7 @@ fn modal<'a>(app: &'a App, dialog: &'a Dialog) -> (Element<'a, Ui>, f32) {
                         .font(ui_font(Weight::Medium))
                         .color(c.text),
                     container(
-                        text(app.public_error.clone())
+                        text(app.public_error.as_str())
                             .size(12)
                             .color(c.danger)
                             .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
@@ -8648,7 +8761,7 @@ fn modal<'a>(app: &'a App, dialog: &'a Dialog) -> (Element<'a, Ui>, f32) {
                 for server in &app.public_servers {
                     let can_delete = is_admin || server.owner_id == mine.unwrap_or_default();
                     let copy = column![
-                        text(server.name.clone())
+                        text(server.name.as_str())
                             .size(15)
                             .font(ui_font(Weight::Medium))
                             .color(c.text),
@@ -10691,7 +10804,7 @@ fn modal<'a>(app: &'a App, dialog: &'a Dialog) -> (Element<'a, Ui>, f32) {
             );
             body = body.push(
                 container(
-                    text(app.media_status.clone())
+                    text(app.media_status.as_str())
                         .size(12)
                         .color(c.danger)
                         .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
@@ -10704,6 +10817,48 @@ fn modal<'a>(app: &'a App, dialog: &'a Dialog) -> (Element<'a, Ui>, f32) {
                     left: 0.0,
                 }),
             );
+            #[cfg(target_os = "macos")]
+            {
+                let privacy = column![
+                    text(t.get("macOS permissions"))
+                        .size(15)
+                        .font(ui_font(Weight::Medium))
+                        .color(c.text),
+                    text(t.get("After changing a permission, restart Belka."))
+                        .size(12)
+                        .line_height(1.45)
+                        .color(c.muted)
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                    row![
+                        action(
+                            app,
+                            "Open camera settings",
+                            Ui::OpenPrivacy("camera"),
+                            ButtonKind::Plain,
+                        ),
+                        action(
+                            app,
+                            "Open screen recording settings",
+                            Ui::OpenPrivacy("screen"),
+                            ButtonKind::Plain,
+                        ),
+                    ]
+                    .spacing(8)
+                    .wrap(),
+                ]
+                .spacing(8)
+                .width(Length::Fill);
+                body = body.push(
+                    container(privacy)
+                        .padding(iced::Padding {
+                            top: 8.0,
+                            right: 0.0,
+                            bottom: 12.0,
+                            left: 0.0,
+                        })
+                        .width(Length::Fill),
+                );
+            }
             body = body.push(
                 container(
                     button(
@@ -11036,7 +11191,7 @@ fn modal<'a>(app: &'a App, dialog: &'a Dialog) -> (Element<'a, Ui>, f32) {
                             } else {
                                 granted.join(" · ")
                             };
-                            let mut head = row![dot, text(role.name.clone()).size(14).color(c.text)]
+                            let mut head = row![dot, text(role.name.as_str()).size(14).color(c.text)]
                                 .spacing(8)
                                 .align_y(Alignment::Center);
                             if owner {
@@ -11109,7 +11264,7 @@ fn modal<'a>(app: &'a App, dialog: &'a Dialog) -> (Element<'a, Ui>, f32) {
                                 )
                                 .width(18)
                                 .align_x(Alignment::Center),
-                                text(channel.name.clone()).size(14).color(c.text),
+                                text(channel.name.as_str()).size(14).color(c.text),
                                 console_member_tag(
                                     app,
                                     t.get(if voice {

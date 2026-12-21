@@ -27,8 +27,10 @@ pub mod video;
 pub mod voice_note;
 
 const MAX_AGE: Duration = Duration::from_millis(MAX_FRAME_AGE_MS);
-const MAX_QUEUE: usize = 10;
-const PRIME: usize = 5;
+// Audio gets a much more tolerant adaptive jitter window than video.
+const AUDIO_MAX_AGE: Duration = Duration::from_millis(650);
+const MAX_QUEUE: usize = 18;
+const PRIME: usize = 3;
 pub type Samples = [i16; AUDIO_SAMPLES];
 
 #[derive(Debug, thiserror::Error)]
@@ -50,7 +52,7 @@ pub enum Notice {
         kind: u8,
         width: u32,
         height: u32,
-        rgba: Arc<[u8]>,
+        rgba: Vec<u8>,
     },
     Stopped,
     Failed(String),
@@ -124,18 +126,50 @@ struct Frame {
     samples: Samples,
 }
 
-#[derive(Default)]
 struct Queue {
     pending: VecDeque<Frame>,
     playing: Option<Frame>,
     offset: usize,
     primed: bool,
     last_frame: Option<Instant>,
+    last_arrival: Option<Instant>,
+    /// Adaptive prebuffer target (in 20 ms frames): 60 ms on a clean network,
+    /// rising up to ~320 ms when inter-arrival jitter is observed.
+    target: usize,
+}
+
+impl Default for Queue {
+    fn default() -> Self {
+        Self {
+            pending: VecDeque::new(),
+            playing: None,
+            offset: 0,
+            primed: false,
+            last_frame: None,
+            last_arrival: None,
+            target: PRIME,
+        }
+    }
 }
 
 impl Queue {
     fn push(&mut self, frame: Frame) {
-        self.last_frame = Some(frame.received);
+        let now = frame.received;
+        if let Some(last) = self.last_arrival {
+            let gap_ms = now.duration_since(last).as_millis() as usize;
+            if gap_ms > 500 {
+                // Long outage / fresh stream: restart with the clean-network
+                // prebuffer target instead of treating the gap as jitter.
+                self.target = PRIME;
+            } else if gap_ms > 45 {
+                let needed = (gap_ms / 20 + 2).clamp(PRIME, MAX_QUEUE - 2);
+                self.target = self.target.max(needed);
+            } else if gap_ms <= 26 && self.target > PRIME {
+                self.target -= 1;
+            }
+        }
+        self.last_arrival = Some(now);
+        self.last_frame = Some(now);
         while self.pending.len() >= MAX_QUEUE {
             self.pending.pop_front();
         }
@@ -146,7 +180,7 @@ impl Queue {
         if self
             .playing
             .as_ref()
-            .is_some_and(|frame| now.duration_since(frame.received) >= MAX_AGE)
+            .is_some_and(|frame| now.duration_since(frame.received) >= AUDIO_MAX_AGE)
         {
             self.playing = None;
             self.primed = false;
@@ -155,11 +189,11 @@ impl Queue {
             while self
                 .pending
                 .front()
-                .is_some_and(|frame| now.duration_since(frame.received) >= MAX_AGE)
+                .is_some_and(|frame| now.duration_since(frame.received) >= AUDIO_MAX_AGE)
             {
                 self.pending.pop_front();
             }
-            if !self.primed && self.pending.len() < PRIME {
+            if !self.primed && self.pending.len() < self.target {
                 return 0;
             }
             self.playing = self.pending.pop_front();
@@ -769,9 +803,37 @@ pub struct Relay {
 
 impl Relay {
     pub async fn run(mut self, notices: mpsc::Sender<Notice>, mut stop: oneshot::Receiver<()>) {
-        let result = tokio::select! {
-            _ = &mut stop => return,
-            result = self.connected(&notices) => result,
+        let mut failures = 0u32;
+        let result = loop {
+            let attempt = tokio::select! {
+                _ = &mut stop => return,
+                result = self.connected(&notices) => result,
+            };
+            match attempt {
+                Ok(()) => break Ok(()),
+                Err(error)
+                    if !matches!(
+                        error,
+                        belka_api::Error::Unauthorized
+                            | belka_api::Error::Forbidden
+                            | belka_api::Error::Totp
+                            | belka_api::Error::Crypto(_)
+                    ) && failures < 8
+                        && !self.control.is_closed() =>
+                {
+                    // Media WebSocket can drop independently of the control
+                    // socket (especially over Yggdrasil). Reconnect in place
+                    // with the same voice ticket instead of tearing down the
+                    // whole call/UI; playback keeps its jitter buffer.
+                    failures += 1;
+                    let delay = Duration::from_millis((250u64 << (failures - 1).min(4)).min(2500));
+                    tokio::select! {
+                        _ = &mut stop => return,
+                        _ = time::sleep(delay) => {}
+                    }
+                }
+                Err(error) => break Err(error),
+            }
         };
         let _ = self.control.send(Command::VoiceActivity {
             conversation_id: self.room,
@@ -868,7 +930,7 @@ impl Relay {
                             kind,
                             width,
                             height,
-                            rgba: rgba.into(),
+                            rgba,
                         });
                     }
                 }

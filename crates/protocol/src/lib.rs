@@ -140,6 +140,20 @@ pub struct Payload {
     pub envelopes: Vec<Envelope>,
 }
 
+#[derive(Clone, Deserialize, Serialize)]
+pub struct SystemMessage {
+    pub kind: String,
+    pub status: String,
+    #[serde(default)]
+    pub duration: i64,
+    #[serde(default)]
+    pub caller_id: i64,
+    #[serde(default)]
+    pub caller_name: String,
+    #[serde(default)]
+    pub group: bool,
+}
+
 #[derive(Clone, Deserialize)]
 pub struct Message {
     pub id: i64,
@@ -158,6 +172,9 @@ pub struct Message {
     /// Badge list joined with '+' (optional).
     #[serde(default)]
     pub badge: Option<String>,
+    /// Server-side embedded system message (call missed/ended).
+    #[serde(default)]
+    pub system: Option<SystemMessage>,
 }
 
 #[derive(Clone, Deserialize)]

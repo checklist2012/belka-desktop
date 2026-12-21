@@ -14,7 +14,7 @@ env:
   CMAKE_POLICY_VERSION_MINIMUM: '3.5'
   MACOSX_DEPLOYMENT_TARGET: '11.0'
   YGGSTACK_REV: dd5b2b2356da8dd8330ccdf6e9f6a83eef24ff63
-  BELKA_VERSION: '0.9.8'
+  BELKA_VERSION: '0.9.9'
 
 jobs:
   check:
@@ -282,7 +282,9 @@ jobs:
           </plist>
           PLIST
           cp README.md LICENSE docs/FEATURE_PARITY.md RELEASE_NOTES.md stage/
-          codesign --force --deep --sign - stage/Belka.app
+          printf 'designated => identifier "space.djparkour.belka.desktop"\n' > "$RUNNER_TEMP/belka.req"
+          codesign --force --sign - "stage/Belka.app/Contents/MacOS/yggstack"
+          codesign --force --sign - -r "$RUNNER_TEMP/belka.req" "stage/Belka.app"
           ditto -c -k --sequesterRsrc --keepParent stage/Belka.app "dist-native/Belka-${{ matrix.name }}.zip"
           ditto -x -k "dist-native/Belka-${{ matrix.name }}.zip" verify-zip
           codesign --verify --deep --strict verify-zip/Belka.app

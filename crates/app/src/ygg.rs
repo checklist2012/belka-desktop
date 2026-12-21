@@ -127,7 +127,47 @@ pub async fn embedded(
     ca: &[u8],
     progress: impl Fn(&'static str, usize),
 ) -> Result<(Api, Option<Arc<Node>>), &'static str> {
-    let deadline = Instant::now() + Duration::from_secs(180);
+    embedded_with(
+        endpoint,
+        ca,
+        Duration::from_secs(180),
+        Duration::from_secs(12),
+        Duration::from_secs(45),
+        15,
+        progress,
+    )
+    .await
+}
+
+/// Faster asynchronous rebuild used when the current Yggdrasil branch fails:
+/// rotate peer groups every few seconds while keeping the old child until the
+/// replacement local SOCKS listener is up.
+pub async fn embedded_fast(
+    endpoint: &str,
+    ca: &[u8],
+) -> Result<(Api, Option<Arc<Node>>), &'static str> {
+    embedded_with(
+        endpoint,
+        ca,
+        Duration::from_secs(30),
+        Duration::from_secs(4),
+        Duration::from_secs(8),
+        8,
+        |_, _| {},
+    )
+    .await
+}
+
+async fn embedded_with(
+    endpoint: &str,
+    ca: &[u8],
+    max_duration: Duration,
+    initial_interval: Duration,
+    max_interval: Duration,
+    attempts: usize,
+    progress: impl Fn(&'static str, usize),
+) -> Result<(Api, Option<Arc<Node>>), &'static str> {
+    let deadline = Instant::now() + max_duration;
     progress("Starting Yggdrasil…", 0);
     let peers: Vec<String> =
         serde_json::from_str(PEERS).map_err(|_| "Could not read the bundled peer list")?;
@@ -155,12 +195,15 @@ pub async fn embedded(
     config["AdminListen"] = json!("none");
     let result = time::timeout_at(deadline, async {
         let mut previous = None;
-        let mut interval = Duration::from_secs(45);
-        for attempt in 1..=9 {
+        let mut interval = initial_interval;
+        for attempt in 1..=attempts {
             progress("Waiting for Yggdrasil peers…", attempt);
             log(&format!("starting peer group {attempt}"));
-            let offset = NEXT_PEER_GROUP.fetch_add(4, Ordering::Relaxed) % peers.len();
-            let group: Vec<_> = peers.iter().cycle().skip(offset).take(4).collect();
+            // Six peers per attempt gives more independent branches than four
+            // and converges faster when one peer/route is down.
+            let group_size = 6.min(peers.len());
+            let offset = NEXT_PEER_GROUP.fetch_add(group_size, Ordering::Relaxed) % peers.len();
+            let group: Vec<_> = peers.iter().cycle().skip(offset).take(group_size).collect();
             config["Peers"] = json!(group);
             let (mut child, api, proxy) = spawn(endpoint, ca, &config).await?;
             let retry = Instant::now() + interval;
@@ -171,7 +214,7 @@ pub async fn embedded(
                     .is_some()
                 {
                     log("yggstack exited");
-                    time::sleep(Duration::from_secs(1)).await;
+                    time::sleep(Duration::from_millis(400)).await;
                     break;
                 }
                 // Keep the previous child until the replacement's local listener is up.
@@ -195,10 +238,10 @@ pub async fn embedded(
                     }
                     _ => {}
                 }
-                time::sleep(Duration::from_secs(1)).await;
+                time::sleep(Duration::from_millis(500)).await;
             }
             previous = Some(child);
-            interval = interval.mul_f32(1.5).min(Duration::from_secs(120));
+            interval = interval.mul_f32(1.4).min(max_interval);
         }
         Err(YGG_UNREACHABLE)
     })
@@ -254,6 +297,27 @@ pub async fn alternate(endpoint: &str, list: &str, ca: &[u8], current: &Api) -> 
         .filter(|candidate| !current.same_proxy_as(candidate))
         .collect();
     race(routes).await.ok()
+}
+
+/// Failover for an already-configured Yggdrasil session: races every external
+/// route (configured/system SOCKS or direct) against a freshly rebuilt embedded
+/// node with rotated peer groups. The old transport stays untouched until one
+/// candidate answers `/stats`.
+pub async fn alternate_prepared(
+    endpoint: &str,
+    list: &str,
+    ca: &[u8],
+    current: &Api,
+) -> Option<(Api, Option<Arc<Node>>)> {
+    let mut external = Box::pin(alternate(endpoint, list, ca, current));
+    let mut embedded = Box::pin(embedded_fast(endpoint, ca));
+    tokio::select! {
+        Some(api) = &mut external => Some((api, None)),
+        result = &mut embedded => match result {
+            Ok(pair) => Some(pair),
+            Err(_) => external.await.map(|api| (api, None)),
+        },
+    }
 }
 
 fn identity(generated: Zeroizing<String>) -> Result<Zeroizing<String>, &'static str> {

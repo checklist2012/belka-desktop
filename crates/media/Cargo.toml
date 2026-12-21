@@ -21,3 +21,9 @@ symphonia = { version = "0.5", default-features = false, features = ["mkv"] }
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 nokhwa = { version = "0.10.11", default-features = false, features = ["decoding", "input-native"] }
 xcap = "0.10.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSObject", "NSString", "NSArray", "NSDictionary", "NSValue"] }
+objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMSampleBuffer"] }
+objc2-core-video = { version = "0.3", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }

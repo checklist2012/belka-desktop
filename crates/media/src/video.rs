@@ -8,8 +8,8 @@ use std::{
 };
 
 use image::{
-    DynamicImage, ImageFormat, ImageReader, Limits, RgbImage, RgbaImage, codecs::jpeg::JpegEncoder,
-    imageops::FilterType,
+    DynamicImage, ExtendedColorType, ImageFormat, ImageReader, Limits, RgbImage, RgbaImage,
+    codecs::jpeg::JpegEncoder,
 };
 use nokhwa::{
     Camera,
@@ -17,6 +17,9 @@ use nokhwa::{
     utils::{CameraIndex, RequestedFormat, RequestedFormatType},
 };
 use tokio::sync::mpsc;
+
+#[cfg(target_os = "macos")]
+mod mac_camera;
 
 const CAP: usize = 52_000;
 const FRAME_LIMIT: usize = 40 * 1024;
@@ -76,14 +79,21 @@ impl Drop for CaptureHandle {
 }
 
 pub fn list_cameras() -> Vec<(String, String)> {
-    let Ok(devices) = nokhwa::query(nokhwa::utils::ApiBackend::Auto) else {
-        return Vec::new();
-    };
-    devices
-        .into_iter()
-        .enumerate()
-        .map(|(index, info)| (index.to_string(), info.human_name().to_owned()))
-        .collect()
+    #[cfg(target_os = "macos")]
+    {
+        return mac_camera::list_cameras();
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let Ok(devices) = nokhwa::query(nokhwa::utils::ApiBackend::Auto) else {
+            return Vec::new();
+        };
+        devices
+            .into_iter()
+            .enumerate()
+            .map(|(index, info)| (index.to_string(), info.human_name().to_owned()))
+            .collect()
+    }
 }
 
 pub fn list_monitors() -> Vec<(u32, String)> {
@@ -133,6 +143,8 @@ pub fn start_monitor(
                 stop: quit.clone(),
                 previous: None,
                 last: None,
+                scaled: Vec::new(),
+                jpeg_scratch: Vec::new(),
             };
             let result = match source {
                 Source::Camera => camera(&mut frames, camera_index, &ready_tx),
@@ -170,6 +182,10 @@ struct Sender {
     stop: Arc<AtomicBool>,
     previous: Option<[u8; 144]>,
     last: Option<Instant>,
+    /// Reused RGB buffer for downscaled frames (avoids ~1 MB allocation/frame).
+    scaled: Vec<u8>,
+    /// Reused JPEG scratch buffer.
+    jpeg_scratch: Vec<u8>,
 }
 
 impl Sender {
@@ -186,8 +202,10 @@ impl Sender {
         if !self.active() {
             return;
         }
-        let image = fit_within(input.into_rgb8(), self.source);
-        let signature = frame_signature(&image);
+        let image = input.into_rgb8();
+        let (max_width, max_height) = self.source.max_size();
+        let (width, height) = fit_rgb_into(&image, max_width, max_height, &mut self.scaled);
+        let signature = frame_signature(&self.scaled, width, height);
         // Skip JPEG encoding entirely for a static frame inside the keepalive
         // window; the previous signature still differs once pixels change.
         let still = self
@@ -200,26 +218,38 @@ impl Sender {
         {
             return;
         }
-        let Some(jpeg) = encode_frame(image, self.source) else {
+        if self.jpeg_scratch.capacity() < FRAME_LIMIT {
+            self.jpeg_scratch.reserve(FRAME_LIMIT);
+        }
+        if !encode_scaled(
+            &mut self.scaled,
+            width,
+            height,
+            &mut self.jpeg_scratch,
+        ) {
             return;
-        };
+        }
         // Timestamp after encoding: relay drops frames older than MAX_FRAME_AGE.
         let now = Instant::now();
         if !self.active() {
             return;
         }
-        if self
-            .frames
-            .try_send(Capture {
-                source: self.source,
-                at: now,
-                jpeg,
-                stop: self.stop.clone(),
-            })
-            .is_ok()
-        {
-            self.last = Some(now);
-            self.previous = Some(signature);
+        let jpeg = std::mem::take(&mut self.jpeg_scratch);
+        match self.frames.try_send(Capture {
+            source: self.source,
+            at: now,
+            jpeg,
+            stop: self.stop.clone(),
+        }) {
+            Ok(()) => {
+                self.last = Some(now);
+                self.previous = Some(signature);
+            }
+            Err(mpsc::error::TrySendError::Full(capture)) => {
+                // Recycle the buffer; try_send returns the frame on a full channel.
+                self.jpeg_scratch = capture.jpeg;
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {}
         }
     }
 }
@@ -267,6 +297,12 @@ fn camera(
     camera_index: u32,
     ready: &std::sync::mpsc::SyncSender<Result<(), String>>,
 ) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        return mac_camera::camera(frames, camera_index, ready);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
     use nokhwa::utils::{CameraFormat, FrameFormat, Resolution};
     #[cfg(target_os = "macos")]
     ensure_camera_permission()?;
@@ -338,6 +374,7 @@ fn camera(
     }
     let _ = camera.stop_stream();
     Ok(())
+    }
 }
 
 fn screen(
@@ -359,18 +396,41 @@ fn screen(
         .or_else(|| monitors.first())
         .ok_or_else(|| "No display is available for capture".to_owned())?;
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    let (capture, input) = {
+    let recorder = {
         let options = xcap::VideoRecorderOptions::default()
             .fps(11)
             .output_size(xcap::OutputSize::Logical)
             .channel_capacity(1);
-        monitor
-            .video_recorder_with_options(options)
-            .map_err(|e| e.to_string())?
+        monitor.video_recorder_with_options(options)
     };
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let (capture, input) = monitor.video_recorder().map_err(|e| e.to_string())?;
-    capture.start().map_err(|e| e.to_string())?;
+    let recorder = monitor.video_recorder();
+    let (capture, input) = match recorder {
+        Ok(pair) => pair,
+        Err(error) => {
+            #[cfg(target_os = "macos")]
+            {
+                // ScreenCaptureKit can be unavailable on some macOS setups even
+                // with permission granted; CGWindowList capture is a slower but
+                // reliable fallback for sharing a screen.
+                return screen_fallback(frames, monitor, ready, error.to_string());
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                return Err(error.to_string());
+            }
+        }
+    };
+    if let Err(error) = capture.start() {
+        #[cfg(target_os = "macos")]
+        {
+            return screen_fallback(frames, monitor, ready, error.to_string());
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            return Err(error.to_string());
+        }
+    }
     if !frames.active() {
         let _ = capture.stop();
         let _ = ready.send(Ok(()));
@@ -397,40 +457,146 @@ fn screen(
     Ok(())
 }
 
-fn fit_to(image: RgbImage, max_width: u32, max_height: u32) -> RgbImage {
+#[cfg(target_os = "macos")]
+fn screen_fallback(
+    frames: &mut Sender,
+    monitor: &xcap::Monitor,
+    ready: &std::sync::mpsc::SyncSender<Result<(), String>>,
+    setup_error: String,
+) -> Result<(), String> {
+    // Take the first frame before reporting ready so permission/tool errors
+    // are surfaced cleanly instead of "capture ended" immediately after start.
+    let first = monitor
+        .capture_image()
+        .map_err(|error| format!("{setup_error}: {error}"))?;
+    if first.width() == 0 || first.height() == 0 {
+        return Err("Screen capture returned an empty image".to_string());
+    }
+    if !frames.active() {
+        let _ = ready.send(Ok(()));
+        return Ok(());
+    }
+    if ready.send(Ok(())).is_err() {
+        return Ok(());
+    }
+    frames.send(DynamicImage::ImageRgba8(first));
+    while frames.active() {
+        std::thread::sleep(Duration::from_millis(125));
+        if !frames.active() {
+            break;
+        }
+        match monitor.capture_image() {
+            Ok(image) if image.width() > 0 && image.height() > 0 => {
+                frames.send(DynamicImage::ImageRgba8(image));
+            }
+            Ok(_) => {}
+            Err(_) => std::thread::sleep(Duration::from_millis(250)),
+        }
+    }
+    Ok(())
+}
+
+/// Nearest-neighbour fit into a reusable RGB buffer. Returns output dimensions.
+fn fit_rgb_into(
+    image: &RgbImage,
+    max_width: u32,
+    max_height: u32,
+    dst: &mut Vec<u8>,
+) -> (u32, u32) {
     let (width, height) = image.dimensions();
+    if width == 0 || height == 0 {
+        dst.clear();
+        return (width, height);
+    }
     if width <= max_width && height <= max_height {
-        return image;
+        dst.clear();
+        dst.extend_from_slice(image.as_raw());
+        return (width, height);
     }
     let scale =
         (f64::from(max_width) / f64::from(width)).min(f64::from(max_height) / f64::from(height));
     let scaled_width = ((f64::from(width) * scale).round() as u32).max(1);
     let scaled_height = ((f64::from(height) * scale).round() as u32).max(1);
-    image::imageops::resize(&image, scaled_width, scaled_height, FilterType::Nearest)
+    let src = image.as_raw();
+    dst.clear();
+    dst.resize((scaled_width as usize) * (scaled_height as usize) * 3, 0);
+    for y in 0..scaled_height {
+        let sy = ((u64::from(y) * u64::from(height)) / u64::from(scaled_height)) as usize;
+        let src_row = sy * width as usize * 3;
+        let dst_row = y as usize * scaled_width as usize * 3;
+        for x in 0..scaled_width {
+            let sx = ((u64::from(x) * u64::from(width)) / u64::from(scaled_width)) as usize;
+            let si = src_row + sx * 3;
+            let di = dst_row + x as usize * 3;
+            dst[di..di + 3].copy_from_slice(&src[si..si + 3]);
+        }
+    }
+    (scaled_width, scaled_height)
 }
 
-fn encode_jpeg(image: &RgbImage, quality: u8) -> Option<Vec<u8>> {
-    let mut buffer = Vec::new();
-    JpegEncoder::new_with_quality(&mut buffer, quality)
-        .encode_image(image)
-        .ok()?;
-    Some(buffer)
+fn shrink_rgb(src: &[u8], width: u32, height: u32, nw: u32, nh: u32) -> Vec<u8> {
+    let mut out = vec![0u8; (nw as usize) * (nh as usize) * 3];
+    for y in 0..nh {
+        let sy = ((u64::from(y) * u64::from(height)) / u64::from(nh)) as usize;
+        let src_row = sy * width as usize * 3;
+        let dst_row = y as usize * nw as usize * 3;
+        for x in 0..nw {
+            let sx = ((u64::from(x) * u64::from(width)) / u64::from(nw)) as usize;
+            let si = src_row + sx * 3;
+            let di = dst_row + x as usize * 3;
+            out[di..di + 3].copy_from_slice(&src[si..si + 3]);
+        }
+    }
+    out
 }
 
-fn frame_signature(image: &RgbImage) -> [u8; 144] {
-    let (width, height) = image.dimensions();
+fn encode_raw(pixels: &[u8], width: u32, height: u32, quality: u8, buffer: &mut Vec<u8>) -> bool {
+    buffer.clear();
+    JpegEncoder::new_with_quality(&mut *buffer, quality)
+        .encode(pixels, width, height, ExtendedColorType::Rgb8)
+        .is_ok()
+}
+
+/// Encodes the already-fitted RGB buffer into `buffer`. Shrinks in place only
+/// for pathological frames that exceed the JPEG budget.
+fn encode_scaled(pixels: &mut Vec<u8>, mut width: u32, mut height: u32, buffer: &mut Vec<u8>) -> bool {
+    if !encode_raw(pixels, width, height, 50, buffer) {
+        return false;
+    }
+    if buffer.len() > FRAME_LIMIT && !encode_raw(pixels, width, height, 30, buffer) {
+        return false;
+    }
+    let mut attempts = 0;
+    while buffer.len() > FRAME_LIMIT && attempts < 3 {
+        attempts += 1;
+        let nw = ((width as f32 * 0.66).round() as u32).max(1);
+        let nh = ((height as f32 * 0.66).round() as u32).max(1);
+        *pixels = shrink_rgb(pixels, width, height, nw, nh);
+        width = nw;
+        height = nh;
+        if !encode_raw(pixels, width, height, 30, buffer) {
+            return false;
+        }
+    }
+    buffer.len() <= CAP
+}
+
+fn frame_signature(pixels: &[u8], width: u32, height: u32) -> [u8; 144] {
     let mut signature = [0u8; 144];
     if width == 0 || height == 0 {
         return signature;
     }
+    let row_len = (width as usize) * 3;
     for gy in 0..9u32 {
-        let y = ((gy * 2 + 1) * height / 18).min(height - 1);
+        let y = ((gy * 2 + 1) * height / 18).min(height - 1) as usize;
         for gx in 0..16u32 {
-            let x = ((gx * 2 + 1) * width / 32).min(width - 1);
-            let pixel = image.get_pixel(x, y);
+            let x = ((gx * 2 + 1) * width / 32).min(width - 1) as usize;
+            let i = y * row_len + x * 3;
+            let r = pixels[i];
+            let g = pixels[i + 1];
+            let b = pixels[i + 2];
             signature[(gy * 16 + gx) as usize] =
-                ((u16::from(pixel[0]) * 77 + u16::from(pixel[1]) * 150 + u16::from(pixel[2]) * 29)
-                    >> 8) as u8;
+                ((u16::from(r) * 77 + u16::from(g) * 150 + u16::from(b) * 29) >> 8) as u8;
         }
     }
     signature
@@ -444,36 +610,15 @@ fn signature_similar(previous: &[u8; 144], current: &[u8; 144]) -> bool {
     diff / 144 <= 3
 }
 
-fn fit_within(image: RgbImage, source: Source) -> RgbImage {
-    let (max_width, max_height) = source.max_size();
-    fit_to(image, max_width, max_height)
-}
-
-fn encode_frame(mut image: RgbImage, source: Source) -> Option<Vec<u8>> {
-    let (max_width, max_height) = source.max_size();
-    if image.width() > max_width || image.height() > max_height {
-        image = fit_to(image, max_width, max_height);
-    }
-    let mut jpeg = encode_jpeg(&image, 50)?;
-    if jpeg.len() > FRAME_LIMIT {
-        jpeg = encode_jpeg(&image, 30)?;
-    }
-    let mut attempts = 0;
-    while jpeg.len() > FRAME_LIMIT && attempts < 3 {
-        attempts += 1;
-        let width = ((image.width() as f32 * 0.66).round() as u32).max(1);
-        let height = ((image.height() as f32 * 0.66).round() as u32).max(1);
-        image = image::imageops::resize(&image, width, height, FilterType::Nearest);
-        jpeg = encode_jpeg(&image, 30)?;
-    }
-    (jpeg.len() <= CAP).then_some(jpeg)
-}
-
 #[cfg(test)]
 fn compress(input: DynamicImage, source: Source) -> Option<(Vec<u8>, [u8; 144])> {
-    let image = fit_within(input.into_rgb8(), source);
-    let signature = frame_signature(&image);
-    encode_frame(image, source).map(|jpeg| (jpeg, signature))
+    let image = input.into_rgb8();
+    let (max_width, max_height) = source.max_size();
+    let mut scaled = Vec::new();
+    let (width, height) = fit_rgb_into(&image, max_width, max_height, &mut scaled);
+    let signature = frame_signature(&scaled, width, height);
+    let mut jpeg = Vec::new();
+    encode_scaled(&mut scaled, width, height, &mut jpeg).then_some((jpeg, signature))
 }
 
 pub fn decode(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {

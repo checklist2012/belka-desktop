@@ -861,7 +861,7 @@ pub async fn control(
         if failures > 0 {
             tokio::select! {
                 _ = updates.closed() => return,
-                _ = time::sleep(Duration::from_millis((1200 * failures).min(8000))) => {}
+                _ = time::sleep(Duration::from_millis((300 * failures).min(4000))) => {}
             }
         }
         let result = tokio::select! {
@@ -876,14 +876,16 @@ pub async fn control(
                 }
                 let opened = time::Instant::now();
                 let mut last_packet = opened;
-                let mut heartbeat = time::interval(Duration::from_secs(5));
+                // Faster dead-link detection keeps calls alive during Yggdrasil
+                // route changes and flaky mobile/wireless networks.
+                let mut heartbeat = time::interval(Duration::from_secs(2));
                 heartbeat.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
                 loop {
                     tokio::select! {
                         _ = updates.closed() => return,
                         _ = heartbeat.tick() => {
-                            if last_packet.elapsed() > Duration::from_secs(15)
-                                || !matches!(time::timeout(Duration::from_secs(5), socket.send(tungstenite::Message::Ping(Default::default()))).await, Ok(Ok(())))
+                            if last_packet.elapsed() > Duration::from_secs(7)
+                                || !matches!(time::timeout(Duration::from_secs(3), socket.send(tungstenite::Message::Ping(Default::default()))).await, Ok(Ok(())))
                             {
                                 break;
                             }
