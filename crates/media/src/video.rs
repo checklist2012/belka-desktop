@@ -24,6 +24,13 @@ mod mac_camera;
 
 const CAP: usize = 52_000;
 const FRAME_LIMIT: usize = 40 * 1024;
+/// Per-source video byte budget (bytes/second). FPS can rise to 30 while the
+/// token bucket adapts JPEG quality and drops excess frames, so traffic stays
+/// close to the website/Android relay profile instead of growing with FPS.
+const CAMERA_BUDGET: f32 = 280.0 * 1024.0;
+const SCREEN_BUDGET: f32 = 240.0 * 1024.0;
+const CAMERA_INTERVAL_MS: u64 = 33;
+const SCREEN_FPS: u32 = 30;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Source {
@@ -41,11 +48,18 @@ impl Source {
 
     fn interval(self) -> Duration {
         Duration::from_millis(match self {
-            Self::Camera => 66,
-            // The screen recorder already paces frames (~11 fps); do not
-            // drop its freshly delivered frames with an extra timer.
+            Self::Camera => CAMERA_INTERVAL_MS,
+            // The screen recorder already paces frames (30 fps); do not drop
+            // its freshly delivered frames with an extra timer.
             Self::Screen => 0,
         })
+    }
+
+    fn byte_budget(self) -> f32 {
+        match self {
+            Self::Camera => CAMERA_BUDGET,
+            Self::Screen => SCREEN_BUDGET,
+        }
     }
 
     fn max_size(self) -> (u32, u32) {
@@ -146,6 +160,8 @@ pub fn start_monitor(
                 last: None,
                 scaled: Vec::new(),
                 jpeg_scratch: Vec::new(),
+                budget_tokens: source.byte_budget(),
+                budget_at: Instant::now(),
             };
             let result = match source {
                 Source::Camera => camera(&mut frames, camera_index, &ready_tx),
@@ -187,6 +203,9 @@ struct Sender {
     scaled: Vec<u8>,
     /// Reused JPEG scratch buffer.
     jpeg_scratch: Vec<u8>,
+    /// Continuous token bucket (bytes) shared by quality adaptation and drops.
+    budget_tokens: f32,
+    budget_at: Instant,
 }
 
 impl Sender {
@@ -222,12 +241,28 @@ impl Sender {
         if self.jpeg_scratch.capacity() < FRAME_LIMIT {
             self.jpeg_scratch.reserve(FRAME_LIMIT);
         }
+        let rate = self.source.byte_budget();
+        let budget_now = Instant::now();
+        self.budget_tokens = (self.budget_tokens
+            + budget_now.duration_since(self.budget_at).as_secs_f32() * rate)
+            .min(rate);
+        self.budget_at = budget_now;
+        // Low token budget => encode at lower JPEG quality first instead of
+        // waiting for the shrink path, preserving frame rate at the same bytes/s.
+        let quality = if self.budget_tokens < rate * 0.45 { 32 } else { 50 };
         if !encode_scaled(
             &mut self.scaled,
             width,
             height,
+            quality,
             &mut self.jpeg_scratch,
         ) {
+            return;
+        }
+        let frame_len = self.jpeg_scratch.len() as f32;
+        if frame_len > self.budget_tokens {
+            // Budget exhausted for this instant: drop the frame (the receiver
+            // keeps the previous one) instead of exceeding the traffic profile.
             return;
         }
         // Timestamp after encoding: relay drops frames older than MAX_FRAME_AGE.
@@ -243,11 +278,12 @@ impl Sender {
             stop: self.stop.clone(),
         }) {
             Ok(()) => {
+                self.budget_tokens -= frame_len;
                 self.last = Some(now);
                 self.previous = Some(signature);
             }
             Err(mpsc::error::TrySendError::Full(capture)) => {
-                // Recycle the buffer; try_send returns the frame on a full channel.
+                // Recycle the buffer and refund budget; try_send returns the frame.
                 self.jpeg_scratch = capture.jpeg;
             }
             Err(mpsc::error::TrySendError::Closed(_)) => {}
@@ -429,7 +465,7 @@ fn screen(
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     let recorder = {
         let options = xcap::VideoRecorderOptions::default()
-            .fps(11)
+            .fps(SCREEN_FPS)
             .output_size(xcap::OutputSize::Logical)
             .channel_capacity(1);
         monitor.video_recorder_with_options(options)
@@ -512,7 +548,7 @@ fn screen_fallback(
     }
     frames.send(DynamicImage::ImageRgba8(first));
     while frames.active() {
-        std::thread::sleep(Duration::from_millis(125));
+        std::thread::sleep(Duration::from_millis(40));
         if !frames.active() {
             break;
         }
@@ -521,7 +557,7 @@ fn screen_fallback(
                 frames.send(DynamicImage::ImageRgba8(image));
             }
             Ok(_) => {}
-            Err(_) => std::thread::sleep(Duration::from_millis(250)),
+            Err(_) => std::thread::sleep(Duration::from_millis(200)),
         }
     }
     Ok(())
@@ -590,11 +626,17 @@ fn encode_raw(pixels: &[u8], width: u32, height: u32, quality: u8, buffer: &mut 
 
 /// Encodes the already-fitted RGB buffer into `buffer`. Shrinks in place only
 /// for pathological frames that exceed the JPEG budget.
-fn encode_scaled(pixels: &mut Vec<u8>, mut width: u32, mut height: u32, buffer: &mut Vec<u8>) -> bool {
-    if !encode_raw(pixels, width, height, 50, buffer) {
+fn encode_scaled(
+    pixels: &mut Vec<u8>,
+    mut width: u32,
+    mut height: u32,
+    first_quality: u8,
+    buffer: &mut Vec<u8>,
+) -> bool {
+    if !encode_raw(pixels, width, height, first_quality, buffer) {
         return false;
     }
-    if buffer.len() > FRAME_LIMIT && !encode_raw(pixels, width, height, 30, buffer) {
+    if buffer.len() > FRAME_LIMIT && first_quality > 30 && !encode_raw(pixels, width, height, 30, buffer) {
         return false;
     }
     let mut attempts = 0;
@@ -649,7 +691,7 @@ fn compress(input: DynamicImage, source: Source) -> Option<(Vec<u8>, [u8; 144])>
     let (width, height) = fit_rgb_into(&image, max_width, max_height, &mut scaled);
     let signature = frame_signature(&scaled, width, height);
     let mut jpeg = Vec::new();
-    encode_scaled(&mut scaled, width, height, &mut jpeg).then_some((jpeg, signature))
+    encode_scaled(&mut scaled, width, height, 50, &mut jpeg).then_some((jpeg, signature))
 }
 
 pub fn decode(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {

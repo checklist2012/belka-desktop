@@ -1,8 +1,8 @@
-# Belka 2.58 / Desktop 1.0.0 feature parity matrix
+# Belka 2.59 / Desktop 1.11.0 feature parity matrix
 
 This matrix describes the observable behavior of the native Rust desktop client
 relative to the web client (belka-clearnet static assets) and the Android
-reference client at version 2.58. It is kept truthful: items that are still
+reference client at version 2.59. It is kept truthful: items that are still
 limited or platform-dependent are marked as such.
 
 Legend: **Yes** — implemented in the client; **Limited** — implemented with a
@@ -398,3 +398,30 @@ When `/rtc-config` reports `mediaTransport: "webrtc"`, the desktop client:
   string cloning.
 - See `docs/SUPER_PROMPT_SELF_REGRESSION_100.md` for the full vulnerability
   register, fixes, residual risks and future roadmap.
+
+## Desktop 1.11.0 — 30 fps, adaptive traffic budget, horizontal toolbars
+
+- Camera and screen capture run up to 30 fps (AVFoundation 33 ms throttle,
+  ScreenCaptureKit fps 30, fallback 40 ms) under a per-source token bucket:
+  camera 280 KB/s, screen 240 KB/s, JPEG quality 50 -> 32 when the budget is
+  low, 40 KB frame cap and 900 ms static keepalive. Website 2.59 and Android
+  2.59 use the same 280/240 KB/s budgets.
+- Header toolbars, reaction chips and account links use intrinsic-width labels
+  so wrapped rows flow horizontally like the website; the sidebar account bar
+  wraps horizontally instead of stacking one button per line.
+- macOS device sessions move to a keyring v2 item bound to the stable app
+  signature; legacy `-A` items are migrated and deleted after a successful
+  write, with a stdin-only `security` fallback.
+- README rewritten in RU/EN/ZH/HI; new audit in
+  `docs/SUPER_PROMPT_SELF_REGRESSION_111.md`; download site at
+  https://checklist2012.github.io/ and a PC client entry in Belka Workshop.
+- Accompanies Belka servers/website 2.59 and Android 2.59 (code 82):
+  pinned Yggdrasil TLS in Android, voice upload rate limit, dummy Argon2 login
+  timing, real APK SHA-256 verification, token file permissions, tighter CSP
+  `img-src`, and removal of all screen-sharing reaction code.
+
+- Call invitations use a friend picker on website, Android and desktop in
+  both DM/group calls and server voice channels; server-channel invites go
+  through `/call-invites` and open the channel on accept, DM/group additions
+  through `call_add` and `call_moved`. Invites are cross-client compatible
+  (PC/web ↔ Android).

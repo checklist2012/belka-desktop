@@ -14,7 +14,7 @@ env:
   CMAKE_POLICY_VERSION_MINIMUM: '3.5'
   MACOSX_DEPLOYMENT_TARGET: '11.0'
   YGGSTACK_REV: dd5b2b2356da8dd8330ccdf6e9f6a83eef24ff63
-  BELKA_VERSION: '1.0.0'
+  BELKA_VERSION: '1.11.0'
 
 jobs:
   check:
@@ -214,7 +214,7 @@ jobs:
           cp packaging/appimage/{yggstack.LICENSE,THIRD_PARTY_NOTICES} stage/
           mkdir -p stage/font-licenses
           cp assets/fonts/licenses/*.copyright stage/font-licenses/
-          cp README.md LICENSE docs/FEATURE_PARITY.md RELEASE_NOTES.md stage/
+          cp README*.md LICENSE docs/FEATURE_PARITY.md RELEASE_NOTES.md stage/
           powershell.exe -NoProfile -Command "Compress-Archive -Path 'stage\\*' -DestinationPath 'dist-native\\Belka-Windows-x86_64.zip' -Force"
           choco install wixtoolset -y --no-progress
           wix_bin=$(ls -d '/c/Program Files (x86)/WiX Toolset v3.'*/bin 2>/dev/null | head -1)
@@ -281,7 +281,7 @@ jobs:
           </dict>
           </plist>
           PLIST
-          cp README.md LICENSE docs/FEATURE_PARITY.md RELEASE_NOTES.md stage/
+          cp README*.md LICENSE docs/FEATURE_PARITY.md RELEASE_NOTES.md stage/
           printf 'designated => identifier "space.djparkour.belka.desktop"\n' > "$RUNNER_TEMP/belka.req"
           codesign --force --sign - "stage/Belka.app/Contents/MacOS/yggstack"
           codesign --force --sign - -r "$RUNNER_TEMP/belka.req" "stage/Belka.app"

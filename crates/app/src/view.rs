@@ -572,8 +572,8 @@ fn tool_action<'a>(
     let c = Colors::from(app);
     button(
         container(text(label).size(11).font(ui_font(Weight::Medium)))
-            .center_x(Length::Fill)
-            .center_y(Length::Fill),
+            .height(Length::Fill)
+            .align_y(Alignment::Center),
     )
     .height(36)
     .padding([7, 10])
@@ -649,9 +649,13 @@ fn reply_cancel<'a>(app: &App, event: Ui) -> button::Button<'a, Ui> {
 }
 
 fn chip<'a>(app: &App, label: String, event: Ui, selected: bool) -> button::Button<'a, Ui> {
-    button(centered_label(label, 13))
-        .height(36)
-        .padding([8, 11])
+    button(
+        container(text(label).size(13))
+            .height(Length::Fill)
+            .align_y(Alignment::Center),
+    )
+    .height(36)
+    .padding([8, 11])
         .on_press(event)
         .style(button_style(
             app.into(),
@@ -2734,10 +2738,14 @@ fn account_hover_border(c: Colors) -> Color {
 
 fn link_button<'a>(app: &'a App, label: String, event: Ui) -> button::Button<'a, Ui> {
     let c = Colors::from(app);
-    button(centered_label(label, 12))
-        .height(26)
-        .padding([2, 5])
-        .on_press(event)
+    button(
+        container(text(label).size(12))
+            .height(Length::Fill)
+            .align_y(Alignment::Center),
+    )
+    .height(26)
+    .padding([2, 5])
+    .on_press(event)
         .style(move |_, status| {
             let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
             button::Style {
@@ -3797,10 +3805,15 @@ fn sidebar(app: &App) -> Element<'_, Ui> {
             );
         }
         for profile in &app.found {
-            let name = if profile.display_name.is_empty() {
-                profile.username.clone()
+            let base = if profile.display_name.is_empty() {
+                profile.username.as_str()
             } else {
-                profile.display_name.clone()
+                profile.display_name.as_str()
+            };
+            let name = if profile.account_no > 0 {
+                format!("{base} · #{}", profile.account_no)
+            } else {
+                base.to_owned()
             };
             let row_content = row![
                 list_avatar(app, avatar(&profile.avatar_emoji)),
@@ -6687,18 +6700,13 @@ fn call<'a>(app: &'a App) -> Element<'a, Ui> {
             Some(Ui::Hangup),
             true,
         ));
-        if call.direct {
-            buttons = buttons.push(toolbar_button(
-                app,
-                svg_bytes!("add_friend"),
-                "Add friend to call",
-                Some(Ui::OpenDialog(Dialog::Prompt(PromptState {
-                    action: PromptAction::CallAdd,
-                    value: String::new(),
-                }))),
-                false,
-            ));
-        }
+        buttons = buttons.push(toolbar_button(
+            app,
+            svg_bytes!("add_friend"),
+            "Add friend to call",
+            Some(Ui::OpenDialog(Dialog::CallInvitePicker)),
+            false,
+        ));
         let pill = container(buttons)
             .padding(5)
             .style(move |_| container::Style {
@@ -9309,6 +9317,90 @@ fn modal<'a>(app: &'a App, dialog: &'a Dialog) -> (Element<'a, Ui>, f32) {
             .spacing(0)
             .width(Length::Fill)
             .into()
+        }
+        Dialog::CallInvitePicker => {
+            let own = app.mine().unwrap_or(0);
+            let present: std::collections::HashSet<i64> = app
+                .call
+                .as_ref()
+                .map(|call| {
+                    call.roster
+                        .iter()
+                        .map(|member| member.user_id)
+                        .chain([own])
+                        .collect()
+                })
+                .unwrap_or_default();
+            let friends: Vec<_> = app
+                .lists
+                .friends
+                .iter()
+                .filter(|friend| !present.contains(&friend.id))
+                .collect();
+            let mut body = column![
+                text(t.get("Add friend to call"))
+                    .size(16)
+                    .font(ui_font(Weight::Medium)),
+                text(t.get("Friends see the invitation instantly and can join the call with one tap."))
+                    .size(13)
+                    .color(c.muted)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+            ]
+            .spacing(6)
+            .width(Length::Fill);
+            if friends.is_empty() {
+                body = body.push(
+                    container(
+                        text(t.get("All your friends are already in this call."))
+                            .size(14)
+                            .color(c.muted),
+                    )
+                    .padding(iced::Padding::default().top(12)),
+                );
+            } else {
+                let mut list = column![].spacing(6).width(Length::Fill);
+                for friend in friends {
+                    let name: &str = if friend.display_name.is_empty() {
+                        friend.username.as_str()
+                    } else {
+                        friend.display_name.as_str()
+                    };
+                    let row = button(
+                        row![
+                            emoji_text(avatar(&friend.avatar_emoji)).size(16),
+                            column![
+                                text(name).size(14).wrapping(iced::widget::text::Wrapping::None),
+                                text(format!("@{}", friend.username))
+                                    .size(11)
+                                    .color(c.muted),
+                            ]
+                            .spacing(0)
+                            .width(Length::Fill),
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center)
+                        .width(Length::Fill),
+                    )
+                    .height(48)
+                    .padding([6, 10])
+                    .width(Length::Fill)
+                    .on_press(Ui::InviteCallFriend(friend.username.clone()))
+                    .style(button_style(c, ButtonKind::Plain));
+                    list = list.push(row);
+                }
+                body = body.push(
+                    container(clean_scrollable(list).height(Length::Shrink))
+                        .padding(iced::Padding::default().top(8))
+                        .width(Length::Fill),
+                );
+            }
+            body = body.push(
+                container(action(app, "Close", Ui::Close, ButtonKind::Plain))
+                    .width(Length::Fill)
+                    .align_x(Alignment::End)
+                    .padding(iced::Padding::default().top(10)),
+            );
+            body.into()
         }
         Dialog::InviteLink(link) => {
             let field = text_input("", link)

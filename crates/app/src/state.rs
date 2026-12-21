@@ -634,13 +634,14 @@ pub enum Ui {
     StartCall(i64, String, bool),
     JoinAvailableCall(i64, String, bool),
     Answer(bool),
-    InviteAnswered(u64, i64, Result<(), String>),
+    InviteAnswered(u64, i64, Option<i64>, String, Result<(), String>),
     ReturnToCall,
     InviteDeclined(u64, Result<(), String>),
     Hangup,
     Mic,
     Deafen,
     CallAdd,
+    InviteCallFriend(String),
     SwitchCamera,
     ToggleScreenAudio,
     Hover(Option<(i64, u8)>),
@@ -796,6 +797,7 @@ pub enum Dialog {
     BadgeRequest(&'static str),
     BadgeRequests,
     InviteLink(String),
+    CallInvitePicker,
     JoinInvite {
         code: String,
         preview: belka_protocol::InvitePreview,
@@ -2918,12 +2920,20 @@ impl App {
             Ui::StartCall(id, label, direct) => self.start_call(id, label, direct),
             Ui::JoinAvailableCall(id, label, direct) => self.join_available_call(id, label, direct),
             Ui::Answer(accept) => return self.answer(accept),
-            Ui::InviteAnswered(gen, id, result)
+            Ui::InviteAnswered(gen, id, server, channel, result)
                 if gen == self.generation && self.call.as_ref().is_some_and(|c| c.room == id) =>
             {
                 match result {
                     Ok(()) => {
                         self.join(id);
+                        if let Some(server) = server {
+                            self.server = Some(server);
+                            if !channel.is_empty() {
+                                self.active = Some((id, channel));
+                            }
+                            self.panel = Panel::Chat;
+                            return Task::batch([self.load_channels(server), self.directory()]);
+                        }
                         return self.directory();
                     }
                     Err(e) => {
@@ -2959,6 +2969,25 @@ impl App {
             Ui::Deafen => {
                 self.controls.deafened.fetch_xor(true, Ordering::Relaxed);
                 self.update_controls();
+            }
+            Ui::InviteCallFriend(username) => {
+                if let Some(call) = &self.call {
+                    if call.phase == CallPhase::Active && !username.is_empty() {
+                        let (room, direct) = (call.room, call.direct);
+                        if matches!(self.dialogs.last(), Some(Dialog::CallInvitePicker)) {
+                            self.dialogs.pop();
+                        }
+                        if direct {
+                            self.command(Command::CallAdd {
+                                conversation_id: room,
+                                username,
+                            });
+                            self.status = self.language.get("Invitation sent").into();
+                        } else {
+                            return self.action(Action::InviteToVoice(username));
+                        }
+                    }
+                }
             }
             Ui::CallAdd => {
                 let username = self.group_user.trim().to_owned();
@@ -5328,7 +5357,7 @@ impl App {
             Action::DonationSave(_) => Some("Payment settings saved"),
             Action::JoinCode(_) | Action::JoinServer => None,
             Action::JoinPublicServer(_) => None,
-            Action::InviteFriend(_, _) => Some("Invitation sent"),
+            Action::InviteFriend(_, _) | Action::InviteToVoice(_) => Some("Invitation sent"),
             Action::BlockUser(_, true) => Some("User blocked"),
             Action::BlockUser(_, false) => Some("User unblocked"),
             Action::DeleteVoice(_) => Some("Voice message deleted"),
@@ -6836,6 +6865,11 @@ impl App {
             return Task::none();
         }
         let (id, invite) = (call.room, call.invite.clone());
+        let invite_server = invite.as_ref().and_then(|invite| invite.server_id);
+        let invite_channel = invite
+            .as_ref()
+            .and_then(|invite| invite.channel_name.clone())
+            .unwrap_or_default();
         self.stop_ring = None;
         if accept {
             call.phase = CallPhase::Active;
@@ -6853,7 +6887,7 @@ impl App {
                 },
                 move |result| {
                     if accept {
-                        Ui::InviteAnswered(gen, id, result)
+                        Ui::InviteAnswered(gen, id, invite_server, invite_channel.clone(), result)
                     } else {
                         Ui::InviteDeclined(gen, result)
                     }

@@ -164,7 +164,9 @@ define_class!(
             let Ok(mut last) = self.ivars().last.lock() else {
                 return;
             };
-            if last.is_some_and(|at| at.elapsed() < Duration::from_millis(66)) {
+            // 30 fps throttle: the desktop encoder adapts JPEG quality inside
+            // its byte budget, so motion stays smooth without traffic growth.
+            if last.is_some_and(|at| at.elapsed() < Duration::from_millis(33)) {
                 return;
             }
             *last = Some(Instant::now());
