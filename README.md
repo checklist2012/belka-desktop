@@ -26,7 +26,7 @@ Belka Desktop — нативный клиент на Rust и iced без Electro
 с серверами Belka 2.59 (совместим с 2.58/2.57), поддерживает Clearnet и Yggdrasil,
 локальные аккаунты на каждом инстансе, E2E-переписку, серверы с каналами и ролями,
 звонки, демонстрацию экрана со звуком и голосовые сообщения. Актуальная версия —
-**1.11.0**. Все платформы и готовые сборки: <https://checklist2012.github.io/belka-clearnet/>.
+**1.11.0**. Все платформы и готовые сборки: <https://checklist2012.github.io/belka-yggdrasil/>.
 
 ## Возможности
 
@@ -148,7 +148,7 @@ Watchdog проверяет узел каждые 15 секунд и перес�
 ## Скачивание и установка
 
 Готовые сборки публикуются в [Releases](https://github.com/checklist2012/belka-linux-rust-client/releases/latest)
-и на сайте загрузок <https://checklist2012.github.io/belka-clearnet/>:
+и на сайте загрузок <https://checklist2012.github.io/belka-yggdrasil/>:
 
 - **Windows:** `Belka-Windows-x86_64.zip` (portable) или `Belka-Windows-x86_64.msi`
   (установка для пользователя).

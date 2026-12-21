@@ -25,7 +25,7 @@ Belka Desktop is a native Rust + iced client with no Electron and no WebView,
 built for Belka 2.59 servers (compatible with 2.58/2.57). It supports Clearnet
 and Yggdrasil, per-instance accounts, E2E chats, servers with channels and
 roles, calls, screen sharing with system audio and voice messages. Current
-version: **1.11.0**. Downloads for every platform: <https://checklist2012.github.io/belka-clearnet/>.
+version: **1.11.0**. Downloads for every platform: <https://checklist2012.github.io/belka-yggdrasil/>.
 
 ## Features
 
@@ -131,7 +131,7 @@ enabled by an admin, the client negotiates bidirectional WebRTC audio via
 ## Download and install
 
 Get builds from [Releases](https://github.com/checklist2012/belka-linux-rust-client/releases/latest)
-or <https://checklist2012.github.io/belka-clearnet/>:
+or <https://checklist2012.github.io/belka-yggdrasil/>:
 
 - **Windows:** `Belka-Windows-x86_64.zip` (portable) or `Belka-Windows-x86_64.msi`.
 - **macOS:** `Belka-macos-arm64.zip` (Apple Silicon) or `Belka-macos-x64.zip` (Intel).

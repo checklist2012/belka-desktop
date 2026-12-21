@@ -21,7 +21,7 @@
 
 Belka Desktop Rust + iced में लिखा नेटिव क्लाइंट है (Electron/WebView नहीं),
 Belka 2.59 सर्वर (2.58/2.57 संगत) के लिए। वर्तमान संस्करण **1.11.0**।
-सभी प्लेटफ़ॉर्म डाउनलोड: <https://checklist2012.github.io/belka-clearnet/>।
+सभी प्लेटफ़ॉर्म डाउनलोड: <https://checklist2012.github.io/belka-yggdrasil/>।
 
 ## विशेषताएँ
 

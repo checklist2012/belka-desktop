@@ -43,7 +43,7 @@ certificate, keyring restore and RU/EN/ZH/HI localization.
   security, install, build, repository map, diagnostics). New audit document:
   `docs/SUPER_PROMPT_SELF_REGRESSION_111.md`.
 - **Download site.** All platforms are listed at
-  <https://checklist2012.github.io/belka-clearnet/>; Belka Workshop on the website now has a
+  <https://checklist2012.github.io/belka-yggdrasil/>; Belka Workshop on the website now has a
   PC client entry linking there.
 
 ## Compatibility and verification

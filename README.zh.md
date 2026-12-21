@@ -21,7 +21,7 @@
 
 Belka Desktop 是用 Rust + iced 编写的原生客户端，不使用 Electron 或 WebView，
 适配 Belka 2.59 服务器（兼容 2.58/2.57）。当前版本 **1.11.0**。
-所有平台的下载地址：<https://checklist2012.github.io/belka-clearnet/>。
+所有平台的下载地址：<https://checklist2012.github.io/belka-yggdrasil/>。
 
 ## 功能
 
