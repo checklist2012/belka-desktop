@@ -2124,6 +2124,9 @@ impl App {
                     self.pending_profile_save = false;
                     self.pending_admin_action = false;
                     self.status_error = true;
+                    if self.pending_join_server {
+                        self.pending_join_server = false;
+                    }
                     if self.cleanup_pending {
                         self.cleanup_pending = false;
                     }
@@ -5155,6 +5158,15 @@ impl App {
         let patch_title = self.patch_title.trim().to_owned();
         let patch_body = self.patch_body.trim().to_owned();
         let donation_url = self.donation_url.trim().to_owned();
+        let public_join_name = match &action {
+            Action::JoinPublicServer(id) => self
+                .public_servers
+                .iter()
+                .find(|server| server.id == *id)
+                .map(|server| server.name.clone())
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
         if matches!(action, Action::AdminCleanup) {
             self.cleanup_pending = true;
         }
@@ -5453,12 +5465,16 @@ impl App {
                         Ok(None)
                     }
                     Action::JoinPublicServer(id) => {
-                        let server: Server = api
+                        let joined: Value = api
                             .post(&format!("/public-servers/{id}/join"), &json!({}))
                             .await?
                             .json()
                             .await?;
-                        Ok(Some((server.id, server.name)))
+                        let server_id = joined
+                            .get("server_id")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(id);
+                        Ok(Some((server_id, public_join_name)))
                     }
 
                     Action::OpenServer(_) | Action::CreateInvite(_) => Ok(None),
@@ -6076,6 +6092,11 @@ impl App {
             }
             Update::Event(Event::VoiceRoster(roster)) => return self.relay(roster),
             Update::Event(Event::VoicePresence(presence)) => {
+                for channel in &mut self.channels {
+                    if channel.id == presence.conversation_id {
+                        channel.voice_members = presence.members.clone();
+                    }
+                }
                 let own = self.mine().unwrap_or(0);
                 let mut rtc_roster = None;
                 let mut matched = false;
@@ -6184,6 +6205,17 @@ impl App {
                         }
                         if let Some(user) = call
                             .roster
+                            .iter_mut()
+                            .find(|user| user.user_id == event.user_id)
+                        {
+                            user.speaking = event.speaking;
+                        }
+                    }
+                }
+                for channel in &mut self.channels {
+                    if channel.id == event.conversation_id {
+                        if let Some(user) = channel
+                            .voice_members
                             .iter_mut()
                             .find(|user| user.user_id == event.user_id)
                         {

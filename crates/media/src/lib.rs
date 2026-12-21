@@ -898,8 +898,6 @@ impl Relay {
                     };
                     let now = Instant::now();
                     if now.duration_since(frame.received) >= MAX_AGE { continue; }
-                    let recipients = self.recipients.borrow().clone();
-                    if recipients.is_empty() { continue; }
                     if kind == 0 {
                         let gated = self.controls.microphone_blocked();
                         let peak = if gated {
@@ -907,7 +905,7 @@ impl Relay {
                         } else {
                             frame.samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0)
                         };
-                        if peak > 1800 { last_loud = Some(now); }
+                        if peak > 1000 { last_loud = Some(now); }
                         if peak > 300 { last_sound = Some(now); }
                         let speaking_now = !gated
                             && last_loud.is_some_and(|t| now.duration_since(t) < Duration::from_millis(350));
@@ -919,6 +917,8 @@ impl Relay {
                             });
                         }
                         if gated { continue; }
+                        let recipients = self.recipients.borrow().clone();
+                        if recipients.is_empty() { continue; }
                         let active = last_sound
                             .is_some_and(|t| now.duration_since(t) < Duration::from_millis(250));
                         let samples = if active {
@@ -936,6 +936,8 @@ impl Relay {
                         if !self.controls.screen_audio.load(Ordering::Relaxed) {
                             continue;
                         }
+                        let recipients = self.recipients.borrow().clone();
+                        if recipients.is_empty() { continue; }
                         if last_screen_audio.is_some_and(|t| now.duration_since(t) < Duration::from_millis(18)) {
                             continue;
                         }

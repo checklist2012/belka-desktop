@@ -35,18 +35,22 @@ fn main() -> iced::Result {
             decorations: false,
             ..Default::default()
         });
-    // Fonts are always embedded so Linux, Windows and macOS render the same
-    // website-matched UI family regardless of system fonts or environment.
-    let app = [
+    // UI text fonts are embedded so all platforms match the website family.
+    // Color emoji comes from the platform font where one is guaranteed to exist
+    // (Apple Color Emoji on macOS, Segoe UI Emoji on Windows); Linux embeds the
+    // Noto Color Emoji fallback because not every distribution ships it.
+    let mut fonts: Vec<&'static [u8]> = vec![
         include_bytes!("../../../assets/fonts/NotoSans-Regular.ttf").as_slice(),
         include_bytes!("../../../assets/fonts/NotoSans-Bold.ttf").as_slice(),
         include_bytes!("../../../assets/fonts/NotoSansDevanagari-Regular.ttf").as_slice(),
         include_bytes!("../../../assets/fonts/NotoSansDevanagari-Bold.ttf").as_slice(),
         include_bytes!("../../../assets/fonts/NotoSansCJK-Regular.ttc").as_slice(),
-        include_bytes!("../../../assets/fonts/NotoColorEmoji.ttf").as_slice(),
-    ]
-    .into_iter()
-    .fold(app, |app, bytes| app.font(bytes.to_vec()));
+    ];
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    fonts.push(include_bytes!("../../../assets/fonts/NotoColorEmoji.ttf").as_slice());
+    let app = fonts
+        .into_iter()
+        .fold(app, |app, bytes| app.font(bytes.to_vec()));
     app.run_with(|| {
         let (app, startup) = state::App::new();
         let window_id = iced::window::get_latest().map(state::Ui::WindowId);

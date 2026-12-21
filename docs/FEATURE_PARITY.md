@@ -302,3 +302,30 @@ When `/rtc-config` reports `mediaTransport: "webrtc"`, the desktop client:
 - Added undecorated custom title bar with drag and Discord-style custom
   minimize/maximize/close controls.
 - Removed repository junk and kept canonical website SVGs.
+
+## v0.9.6 runtime/parity fixes
+
+- Message bubbles keep website 14px radius/surface/border; the translucent
+  non-own border is pre-blended to the CSS composite (`#272220`) instead of
+  linear-space bright gray, and a subtle same-surface outer feather smooths
+  Retina corners.
+- Webcam/screen capture matched to website limits: 640×360 camera (15 fps) /
+  854×480 screen (11 fps), single fit-within downscale, 50→30 JPEG quality with
+  40 KB frame budget, eliminating camera-thread backlog and preview stutter.
+- `voice_presence` now syncs `channels[].voice_members`, so voice-channel
+  participant counts and sidebar member list update immediately on join/leave.
+- Speaking activity (`voice_activity`) is sent even when alone in a voice
+  channel, uses the website-equivalent loudness threshold, and
+  `voice_speaking` updates call tiles plus sidebar member rings including self.
+- Account panel link/icon hover uses website accent-mixed `--bg-hover`/`--border`
+  tokens and `--text` ink instead of red; pressed/muted uses `--danger`.
+- Removed duplicate header Leave voice action while viewing another conversation
+  from an active voice channel.
+- Custom title bar controls use inline SVG minimize/maximize/restore/close icons;
+  stage collapse button and camera expand badge polished.
+- Emoji uses system `Apple Color Emoji` on macOS and `Segoe UI Emoji` on
+  Windows; embedded `Noto Color Emoji` remains Linux-only.
+- Public server join parses `{ok, server_id}` correctly and clears pending join
+  state on error, removing the spurious HTTP error after joining.
+- Language `pick_list` uses advanced shaping so 中文/हिन्दी render without tofu.
+- Left server rail no longer wraps buttons in custom hover tooltips.

@@ -40,7 +40,18 @@ fn heading<'a>(value: impl iced::widget::text::IntoFragment<'a>) -> iced::widget
 }
 
 fn emoji_font() -> iced::Font {
-    iced::Font::with_name("Noto Color Emoji")
+    #[cfg(target_os = "macos")]
+    {
+        iced::Font::with_name("Apple Color Emoji")
+    }
+    #[cfg(target_os = "windows")]
+    {
+        iced::Font::with_name("Segoe UI Emoji")
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        iced::Font::with_name("Noto Color Emoji")
+    }
 }
 
 fn emoji_text<'a>(value: impl iced::widget::text::IntoFragment<'a>) -> iced::widget::Text<'a> {
@@ -841,6 +852,8 @@ fn select_choice<'a>(
     pick_list(options, selected, on_select)
         .padding([6, 8])
         .text_size(12)
+        .font(ui_font(Weight::Normal))
+        .text_shaping(iced::widget::text::Shaping::Advanced)
         .style(move |_, status| pick_list::Style {
             text_color: c.text,
             placeholder_color: c.muted,
@@ -1226,31 +1239,46 @@ fn profile_badge_pills<'a>(
     Some(row.wrap().into())
 }
 
+const WINDOW_MINIMIZE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 12h14"/></svg>"##;
+const WINDOW_MAXIMIZE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="5.5" y="5.5" width="13" height="13" rx="2"/></svg>"##;
+const WINDOW_RESTORE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><rect x="4.5" y="8.5" width="11" height="11" rx="1.8"/><path d="M8.5 8.5V6.3A1.8 1.8 0 0 1 10.3 4.5h7.2a1.8 1.8 0 0 1 1.8 1.8v7.2a1.8 1.8 0 0 1-1.8 1.8h-2.2"/></svg>"##;
+const WINDOW_CLOSE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>"##;
+
 fn window_control_button<'a>(
     app: &'a App,
-    glyph: &'static str,
+    bytes: &'static [u8],
     event: Ui,
     close: bool,
 ) -> Element<'a, Ui> {
     let c = Colors::from(app);
+    let ink = if close {
+        Color { a: 0.88, ..c.text }
+    } else {
+        Color { a: 0.82, ..c.text }
+    };
     button(
-        container(text(glyph).size(13).line_height(1.0).color(c.muted))
+        container(icon(bytes, 14, ink))
             .width(Length::Fill)
             .height(Length::Fill)
             .center_x(Length::Fill)
             .center_y(Length::Fill),
     )
-    .width(34)
+    .width(36)
     .height(24)
     .padding(0)
     .on_press(event)
     .style(move |_, status| {
         let hovered = status == button::Status::Hovered;
+        let pressed = status == button::Status::Pressed;
         button::Style {
             background: Some(Background::Color(if close && hovered {
-                rgb(0xed4245)
+                rgb(0xe5484d)
+            } else if close && pressed {
+                rgb(0xc93d42)
             } else if hovered {
                 c.bg_hover
+            } else if pressed {
+                mix(c.bg_hover, c.bg, 0.2)
             } else {
                 Color::TRANSPARENT
             })),
@@ -1258,7 +1286,7 @@ fn window_control_button<'a>(
             border: Border {
                 color: Color::TRANSPARENT,
                 width: 0.0,
-                radius: c.radius(6.0).into(),
+                radius: c.radius(7.0).into(),
             },
             shadow: Shadow::default(),
         }
@@ -1274,10 +1302,15 @@ fn titlebar_layer(app: &App) -> Element<'_, Ui> {
             .height(Length::Fill),
     )
     .on_press(Ui::WindowDrag);
+    let maximize_icon = if app.window_maximized {
+        WINDOW_RESTORE_SVG
+    } else {
+        WINDOW_MAXIMIZE_SVG
+    };
     let controls = row![
-        window_control_button(app, "—", Ui::WindowMinimize, false),
-        window_control_button(app, "□", Ui::WindowMaximize, false),
-        window_control_button(app, "×", Ui::WindowClose, true),
+        window_control_button(app, WINDOW_MINIMIZE_SVG, Ui::WindowMinimize, false),
+        window_control_button(app, maximize_icon, Ui::WindowMaximize, false),
+        window_control_button(app, WINDOW_CLOSE_SVG, Ui::WindowClose, true),
     ]
     .spacing(2)
     .align_y(Alignment::Center);
@@ -2569,7 +2602,7 @@ fn profile_loading_popover<'a>(app: &'a App) -> Element<'a, Ui> {
 fn rail_icon<'a>(
     app: &'a App,
     bytes: &'static [u8],
-    label: &'static str,
+    _label: &'static str,
     event: Ui,
     selected: bool,
     glyph: u16,
@@ -2595,18 +2628,13 @@ fn rail_icon<'a>(
     .padding(0)
     .on_press(event)
     .style(server_icon_style(c, selected));
-    tooltip(
-        button,
-        text(app.language.get(label)).size(12),
-        tooltip::Position::Right,
-    )
-    .into()
+    button.into()
 }
 
 fn rail_text<'a>(
     app: &'a App,
     glyph: &'static str,
-    label: &'static str,
+    _label: &'static str,
     event: Ui,
     selected: bool,
 ) -> Element<'a, Ui> {
@@ -2627,12 +2655,7 @@ fn rail_text<'a>(
     .padding(0)
     .on_press(event)
     .style(server_icon_style(c, selected));
-    tooltip(
-        button,
-        text(app.language.get(label)).size(12),
-        tooltip::Position::Right,
-    )
-    .into()
+    button.into()
 }
 
 fn server_icon_style(
@@ -2674,33 +2697,38 @@ fn server_icon_style(
     }
 }
 
+fn account_hover_bg(c: Colors) -> Color {
+    mix(c.bg_hover, c.accent, 0.14)
+}
+
+fn account_hover_border(c: Colors) -> Color {
+    mix(c.border, c.accent, 0.30)
+}
+
 fn link_button<'a>(app: &'a App, label: String, event: Ui) -> button::Button<'a, Ui> {
     let c = Colors::from(app);
     button(text(label).size(12))
         .padding([2, 5])
         .on_press(event)
-        .style(move |_, status| button::Style {
-            background: if status == button::Status::Hovered {
-                Some(Background::Color(Color::from_rgba(
-                    255.0 / 255.0,
-                    101.0 / 255.0,
-                    122.0 / 255.0,
-                    0.10,
-                )))
-            } else {
-                None
-            },
-            text_color: if status == button::Status::Hovered {
-                rgb(0xff8491)
-            } else {
-                c.muted
-            },
-            border: Border {
-                color: Color::TRANSPARENT,
-                width: 1.0,
-                radius: c.radius.into(),
-            },
-            shadow: Shadow::default(),
+        .style(move |_, status| {
+            let hovered = matches!(
+                status,
+                button::Status::Hovered | button::Status::Pressed
+            );
+            button::Style {
+                background: hovered.then(|| Background::Color(account_hover_bg(c))),
+                text_color: if hovered { c.text } else { c.muted },
+                border: Border {
+                    color: if hovered {
+                        account_hover_border(c)
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                    width: 1.0,
+                    radius: c.radius.into(),
+                },
+                shadow: Shadow::default(),
+            }
         })
 }
 
@@ -2712,7 +2740,7 @@ fn account_icon_button<'a>(
     danger_state: bool,
 ) -> Element<'a, Ui> {
     let c = Colors::from(app);
-    let ink = if danger_state { rgb(0xff8491) } else { c.muted };
+    let ink = if danger_state { c.danger } else { c.muted };
     let button = button(
         container(icon(bytes, 18, ink))
             .width(Length::Fill)
@@ -2725,26 +2753,25 @@ fn account_icon_button<'a>(
     .padding(0)
     .on_press(event)
     .style(move |_, status| {
-        let (fill, text_color) = if danger_state {
-            (Some(Background::Color(c.bg_hover)), rgb(0xff8491))
-        } else if status == button::Status::Hovered {
+        let hovered = matches!(
+            status,
+            button::Status::Hovered | button::Status::Pressed
+        );
+        let (fill, border_color) = if hovered {
             (
-                Some(Background::Color(Color::from_rgba(
-                    255.0 / 255.0,
-                    101.0 / 255.0,
-                    122.0 / 255.0,
-                    0.10,
-                ))),
-                rgb(0xff8491),
+                Some(Background::Color(account_hover_bg(c))),
+                account_hover_border(c),
             )
+        } else if danger_state {
+            (Some(Background::Color(c.bg_hover)), Color::TRANSPARENT)
         } else {
-            (None, c.muted)
+            (None, Color::TRANSPARENT)
         };
         button::Style {
             background: fill,
-            text_color,
+            text_color: if danger_state { c.danger } else { c.muted },
             border: Border {
-                color: Color::TRANSPARENT,
+                color: border_color,
                 width: 1.0,
                 radius: c.radius.into(),
             },
@@ -2800,11 +2827,7 @@ fn rail(app: &App) -> Element<'_, Ui> {
             .padding(0)
             .on_press(Ui::Server(server.id))
             .style(server_icon_style(c, selected));
-            servers = servers.push(tooltip(
-                button,
-                text(server.name.clone()).size(12),
-                tooltip::Position::Right,
-            ));
+            servers = servers.push(button);
         }
         servers = servers.push(border_px(c, false));
         rail = rail.push(
@@ -4302,7 +4325,10 @@ fn chat<'a>(app: &'a App) -> Element<'a, Ui> {
                     .clip(true),
             );
         }
-        if !voice_room && (is_dm || is_group || app.call.is_some()) {
+        let in_other_voice = app.call.as_ref().is_some_and(|call| {
+            call.phase == CallPhase::Active && !call.direct && call.room != *id
+        });
+        if !voice_room && !in_other_voice && (is_dm || is_group || app.call.is_some()) {
             tools = tools.push(header_call_button(app, *id, title.clone(), active_kind));
         }
         if is_group && !voice_room {
@@ -5209,7 +5235,10 @@ fn bubble<'a>(
     } else if mine {
         mix(c.border, c.accent, 0.45)
     } else {
-        Color::from_rgba(1.0, 1.0, 1.0, 0.055)
+        // Website uses rgba(255,255,255,.055) over the surface; pre-blend it
+        // to an opaque colour so iced's linear-space alpha blending does not
+        // turn this subtle outline into a bright hard ring.
+        mix(c.surface, Color::WHITE, 0.055)
     };
 
     let show_invite_bubble = !item.invite_only
@@ -5291,6 +5320,15 @@ fn bubble<'a>(
                         color: bubble_border,
                         width: 1.0,
                         radius: c.radius(14.0).into(),
+                    },
+                    shadow: if c.square {
+                        Shadow::default()
+                    } else {
+                        Shadow {
+                            color: Color { a: 0.30, ..bubble_bg },
+                            offset: iced::Vector::new(0.0, 0.0),
+                            blur_radius: 2.5,
+                        }
                     },
                     ..Default::default()
                 });
@@ -5860,18 +5898,30 @@ fn voice_tile<'a>(
     if call.hover_tile == Some((user_id, video_kind)) && video_kind == 1 && handle.is_some() {
         layers.push(
             container(
-                container(text("⤢").size(22).color(Color::WHITE))
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill),
+                container(
+                    container(text("⤢").size(14).line_height(1.0).color(Color::WHITE))
+                        .width(30)
+                        .height(30)
+                        .center_x(Length::Fill)
+                        .center_y(Length::Fill)
+                        .style(move |_| container::Style {
+                            background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.55).into()),
+                            border: Border {
+                                color: Color::from_rgba(1.0, 1.0, 1.0, 0.22),
+                                width: 1.0,
+                                radius: c.radius(10.0).into(),
+                            },
+                            ..Default::default()
+                        }),
+                )
+                .padding(10)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::End)
+                .align_y(Alignment::Start),
             )
             .width(Length::Fill)
             .height(Length::Fill)
-            .style(|_| container::Style {
-                background: Some(Color::from_rgba(1.0, 1.0, 1.0, 0.12).into()),
-                ..Default::default()
-            })
             .into(),
         );
     }
@@ -6596,17 +6646,49 @@ fn call<'a>(app: &'a App) -> Element<'a, Ui> {
             container(
                 container(tooltip(
                     button(
-                        container(icon(svg_bytes!("grid"), 19, rgb(0x8be5ba)))
+                        container(icon(svg_bytes!("grid"), 18, rgb(0x8be5ba)))
                             .width(Length::Fill)
                             .height(Length::Fill)
                             .center_x(Length::Fill)
                             .center_y(Length::Fill),
                     )
-                    .width(33)
-                    .height(38)
+                    .width(36)
+                    .height(36)
                     .padding(0)
                     .on_press(event)
-                    .style(toolbar_style(c, false)),
+                    .style(move |_, status| {
+                        let (fill, border, ink) = match status {
+                            button::Status::Hovered => (
+                                Color::from_rgba(66.0 / 255.0, 211.0 / 255.0, 146.0 / 255.0, 0.18),
+                                Color::from_rgba(66.0 / 255.0, 211.0 / 255.0, 146.0 / 255.0, 0.46),
+                                rgb(0x9cf0c6),
+                            ),
+                            button::Status::Pressed => (
+                                Color::from_rgba(66.0 / 255.0, 211.0 / 255.0, 146.0 / 255.0, 0.24),
+                                Color::from_rgba(66.0 / 255.0, 211.0 / 255.0, 146.0 / 255.0, 0.46),
+                                rgb(0x8be5ba),
+                            ),
+                            _ => (
+                                Color::from_rgba(66.0 / 255.0, 211.0 / 255.0, 146.0 / 255.0, 0.12),
+                                Color::from_rgba(66.0 / 255.0, 211.0 / 255.0, 146.0 / 255.0, 0.28),
+                                rgb(0x8be5ba),
+                            ),
+                        };
+                        button::Style {
+                            background: Some(Background::Color(fill)),
+                            text_color: ink,
+                            border: Border {
+                                color: border,
+                                width: 1.0,
+                                radius: if c.square { 0.0.into() } else { 12.0.into() },
+                            },
+                            shadow: Shadow {
+                                color: Color::from_rgba(0.0, 0.0, 0.0, 0.25),
+                                offset: iced::Vector::new(0.0, 2.0),
+                                blur_radius: 6.0,
+                            },
+                        }
+                    }),
                     text(t.get(label_key)).size(12),
                     tooltip::Position::Bottom,
                 ))
@@ -7094,6 +7176,8 @@ fn settings_select<'a>(
     pick_list(options, selected, on_select)
         .padding([9, 11])
         .text_size(15)
+        .font(ui_font(Weight::Normal))
+        .text_shaping(iced::widget::text::Shaping::Advanced)
         .style(move |_, status| pick_list::Style {
             text_color: c.text,
             placeholder_color: c.muted,

@@ -19,6 +19,7 @@ use nokhwa::{
 use tokio::sync::mpsc;
 
 const CAP: usize = 52_000;
+const FRAME_LIMIT: usize = 40 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Source {
@@ -36,9 +37,16 @@ impl Source {
 
     fn interval(self) -> Duration {
         Duration::from_millis(match self {
-            Self::Camera => 33,
-            Self::Screen => 33,
+            Self::Camera => 66,
+            Self::Screen => 90,
         })
+    }
+
+    fn max_size(self) -> (u32, u32) {
+        match self {
+            Self::Camera => (640, 360),
+            Self::Screen => (854, 480),
+        }
     }
 }
 
@@ -174,7 +182,7 @@ impl Sender {
         if !self.active() {
             return;
         }
-        let Some(jpeg) = compress(input) else {
+        let Some(jpeg) = compress(input, self.source) else {
             return;
         };
         // Timestamp after encoding: relay drops frames older than MAX_FRAME_AGE.
@@ -222,7 +230,7 @@ fn camera(
         FrameFormat::NV12,
         FrameFormat::GRAY,
     ] {
-        let wanted = CameraFormat::new(Resolution::new(1280, 720), format, 30);
+        let wanted = CameraFormat::new(Resolution::new(640, 360), format, 30);
         let request = RequestedFormat::new::<RgbFormat>(RequestedFormatType::Closest(wanted));
         match Camera::new(index.clone(), request) {
             Ok(mut camera) => {
@@ -311,41 +319,47 @@ fn screen(
     Ok(())
 }
 
-fn compress(input: DynamicImage) -> Option<Vec<u8>> {
-    let (width, height) = (input.width(), input.height());
-    let scaled = if width > 1280 || height > 720 {
-        // Retina/4K screen frames must stay well below the relay's 150 ms
-        // freshness window; nearest-neighbor downscale is fast and bounded.
-        input.resize(1280, 720, FilterType::Nearest)
-    } else {
-        input
-    };
-    let image = scaled.into_rgb8();
-    let mut buffer = Vec::new();
-    for (width, height, quality) in [
-        (1280, 720, 64),
-        (960, 540, 54),
-        (640, 360, 44),
-        (480, 270, 36),
-        (320, 180, 28),
-    ] {
-        buffer.clear();
-        if image.width() <= width && image.height() <= height {
-            JpegEncoder::new_with_quality(&mut buffer, quality)
-                .encode_image(&image)
-                .ok()?;
-        } else {
-            let scaled = DynamicImage::ImageRgb8(image.clone())
-                .resize(width, height, FilterType::Nearest);
-            JpegEncoder::new_with_quality(&mut buffer, quality)
-                .encode_image(&scaled)
-                .ok()?;
-        }
-        if buffer.len() <= CAP {
-            return Some(buffer);
-        }
+fn fit_within(image: RgbImage, max_width: u32, max_height: u32) -> RgbImage {
+    let (width, height) = image.dimensions();
+    if width <= max_width && height <= max_height {
+        return image;
     }
-    None
+    let scale = (f64::from(max_width) / f64::from(width))
+        .min(f64::from(max_height) / f64::from(height));
+    let scaled_width = ((f64::from(width) * scale).round() as u32).max(1);
+    let scaled_height = ((f64::from(height) * scale).round() as u32).max(1);
+    image::imageops::resize(
+        &image,
+        scaled_width,
+        scaled_height,
+        FilterType::Nearest,
+    )
+}
+
+fn encode_jpeg(image: &RgbImage, quality: u8) -> Option<Vec<u8>> {
+    let mut buffer = Vec::new();
+    JpegEncoder::new_with_quality(&mut buffer, quality)
+        .encode_image(image)
+        .ok()?;
+    Some(buffer)
+}
+
+fn compress(input: DynamicImage, source: Source) -> Option<Vec<u8>> {
+    let (max_width, max_height) = source.max_size();
+    let mut image = fit_within(input.into_rgb8(), max_width, max_height);
+    let mut jpeg = encode_jpeg(&image, 50)?;
+    if jpeg.len() > FRAME_LIMIT {
+        jpeg = encode_jpeg(&image, 30)?;
+    }
+    let mut attempts = 0;
+    while jpeg.len() > FRAME_LIMIT && attempts < 3 {
+        attempts += 1;
+        let width = ((image.width() as f32 * 0.66).round() as u32).max(1);
+        let height = ((image.height() as f32 * 0.66).round() as u32).max(1);
+        image = image::imageops::resize(&image, width, height, FilterType::Nearest);
+        jpeg = encode_jpeg(&image, 30)?;
+    }
+    (jpeg.len() <= CAP).then_some(jpeg)
 }
 
 pub fn decode(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
@@ -373,11 +387,16 @@ mod tests {
         let input = RgbImage::from_fn(width, height, |x, y| {
             image::Rgb([(x * y) as u8, (x ^ y) as u8, ((x + y) * 57) as u8])
         });
-        let encoded = compress(DynamicImage::ImageRgb8(input)).unwrap();
+        let encoded = compress(DynamicImage::ImageRgb8(input), Source::Camera).unwrap();
         assert!(encoded.len() <= CAP);
         let (width, height, pixels) = decode(&encoded).unwrap();
-        assert!(width <= 1280 && height <= 720);
+        assert!(width <= 640 && height <= 360);
         assert_eq!(pixels.len(), (width * height * 4) as usize);
+        let screen = compress(DynamicImage::ImageRgb8(RgbImage::new(1920, 1080)), Source::Screen)
+            .unwrap();
+        assert!(screen.len() <= CAP);
+        let (width, height, _) = decode(&screen).unwrap();
+        assert!(width <= 854 && height <= 480);
     }
 
     #[test]
