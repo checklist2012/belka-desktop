@@ -32,6 +32,7 @@ fn main() -> iced::Result {
             size: Size::new(1200.0, 780.0),
             min_size: Some(Size::new(880.0, 600.0)),
             icon: iced::window::icon::from_file_data(include_bytes!("../../../assets/logo.png"), None).ok(),
+            decorations: false,
             ..Default::default()
         });
     // Fonts are always embedded so Linux, Windows and macOS render the same
@@ -48,15 +49,16 @@ fn main() -> iced::Result {
     .fold(app, |app, bytes| app.font(bytes.to_vec()));
     app.run_with(|| {
         let (app, startup) = state::App::new();
+        let window_id = iced::window::get_latest().map(state::Ui::WindowId);
         if std::env::var_os("BELKA_SMOKE_TEST").is_some() {
             let close = iced::Task::future(async {
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             })
             .then(|_| iced::window::get_latest())
             .and_then(iced::window::close);
-            (app, iced::Task::batch([startup, close]))
+            (app, iced::Task::batch([startup, window_id, close]))
         } else {
-            (app, startup)
+            (app, iced::Task::batch([startup, window_id]))
         }
     })
 }

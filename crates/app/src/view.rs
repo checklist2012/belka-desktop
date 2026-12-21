@@ -39,6 +39,14 @@ fn heading<'a>(value: impl iced::widget::text::IntoFragment<'a>) -> iced::widget
     text(value).font(ui_font(Weight::Medium))
 }
 
+fn emoji_font() -> iced::Font {
+    iced::Font::with_name("Noto Color Emoji")
+}
+
+fn emoji_text<'a>(value: impl iced::widget::text::IntoFragment<'a>) -> iced::widget::Text<'a> {
+    iced::widget::text(value).font(emoji_font()).line_height(1.25)
+}
+
 fn eyebrow<'a>(value: impl iced::widget::text::IntoFragment<'a>) -> iced::widget::Text<'a> {
     text(value)
         .size(9)
@@ -855,6 +863,17 @@ fn select_choice<'a>(
                 radius: c.radius.into(),
             },
         })
+        .menu_style(move |_| iced::overlay::menu::Style {
+            background: c.surface.into(),
+            border: Border {
+                color: c.border,
+                width: 1.0,
+                radius: c.radius.into(),
+            },
+            text_color: c.text,
+            selected_text_color: c.text,
+            selected_background: c.bg_hover.into(),
+        })
 }
 
 fn check<'a>(
@@ -1179,13 +1198,18 @@ fn profile_badge_pills<'a>(
         };
         let color = if tester { c.green } else { c.accent };
         let background = mix(c.surface, c.accent, 0.14);
-        let label = format!("{icon} {}", app.language.get(kind)).to_uppercase();
+        let label = app.language.get(kind).to_uppercase();
         let pill = container(
-            text(label)
-                .size(10)
-                .font(ui_font(Weight::Medium))
-                .color(color)
-                .line_height(1.0),
+            row![
+                emoji_text(icon).size(11),
+                text(label)
+                    .size(10)
+                    .font(ui_font(Weight::Medium))
+                    .color(color)
+                    .line_height(1.0),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
         )
         .padding([7, 10])
         .style(move |_| container::Style {
@@ -1202,6 +1226,77 @@ fn profile_badge_pills<'a>(
     Some(row.wrap().into())
 }
 
+fn window_control_button<'a>(
+    app: &'a App,
+    glyph: &'static str,
+    event: Ui,
+    close: bool,
+) -> Element<'a, Ui> {
+    let c = Colors::from(app);
+    button(
+        container(text(glyph).size(13).line_height(1.0).color(c.muted))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+    )
+    .width(34)
+    .height(24)
+    .padding(0)
+    .on_press(event)
+    .style(move |_, status| {
+        let hovered = status == button::Status::Hovered;
+        button::Style {
+            background: Some(Background::Color(if close && hovered {
+                rgb(0xed4245)
+            } else if hovered {
+                c.bg_hover
+            } else {
+                Color::TRANSPARENT
+            })),
+            text_color: if close && hovered { Color::WHITE } else { c.text },
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: c.radius(6.0).into(),
+            },
+            shadow: Shadow::default(),
+        }
+    })
+    .into()
+}
+
+fn titlebar_layer(app: &App) -> Element<'_, Ui> {
+    let c = Colors::from(app);
+    let drag = mouse_area(
+        container(Space::new(Length::Fill, Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
+    .on_press(Ui::WindowDrag);
+    let controls = row![
+        window_control_button(app, "—", Ui::WindowMinimize, false),
+        window_control_button(app, "□", Ui::WindowMaximize, false),
+        window_control_button(app, "×", Ui::WindowClose, true),
+    ]
+    .spacing(2)
+    .align_y(Alignment::Center);
+    let bar = row![
+        container(drag).width(Length::Fill).height(Length::Fill),
+        controls,
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .width(Length::Fill)
+    .height(Length::Fill);
+    container(bar)
+        .width(Length::Fill)
+        .height(28)
+        .padding([0, 6])
+        .style(flat(c, c.bg))
+        .into()
+}
+
 pub fn view(app: &App) -> Element<'_, Ui> {
     let workspace: Element<'_, Ui> = if let Some(picker) = &app.picker {
         instances(app, picker)
@@ -1214,6 +1309,16 @@ pub fn view(app: &App) -> Element<'_, Ui> {
     } else {
         desktop(app)
     };
+    let workspace: Element<'_, Ui> = container(workspace)
+        .padding(iced::Padding {
+            top: 28.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        })
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into();
     let mut layers: Vec<Element<'_, Ui>> = vec![workspace];
 
     if app.online.is_some() {
@@ -1360,6 +1465,7 @@ pub fn view(app: &App) -> Element<'_, Ui> {
         }
     }
 
+    layers.push(titlebar_layer(app));
     let mut root = iced::widget::Stack::new()
         .width(Length::Fill)
         .height(Length::Fill);
@@ -2147,7 +2253,7 @@ fn profile_popover<'a>(app: &'a App, profile: &'a belka_protocol::Profile) -> El
     let has_artist_link =
         profile.badge_url.starts_with("https://") || profile.badge_url.starts_with("http://");
 
-    let avatar_box = container(text(avatar_for(&profile.avatar_emoji, "👤")).size(24))
+    let avatar_box = container(emoji_text(avatar_for(&profile.avatar_emoji, "👤")).size(24))
         .width(48)
         .height(48)
         .align_x(Alignment::Center)
@@ -2418,14 +2524,15 @@ fn profile_layer<'a>(
     let width = (app.window_width - 24.0).clamp(220.0, 340.0);
     let max_height = (app.window_height - 24.0).max(180.0);
     let estimated_height = estimated_height.min(max_height);
-    let left = (app.cursor_x - 16.0).clamp(12.0, (app.window_width - width - 12.0).max(12.0));
-    let mut top = app.cursor_y + 8.0;
+    let (anchor_x, anchor_y) = app.profile_anchor_pos;
+    let left = (anchor_x - 16.0).clamp(12.0, (app.window_width - width - 12.0).max(12.0));
+    let mut top = anchor_y + 8.0;
     if top + estimated_height > app.window_height - 12.0 {
-        top = (app.cursor_y - estimated_height - 8.0).max(12.0);
+        top = (anchor_y - estimated_height - 8.0).max(12.0);
     }
     top = top.clamp(
-        12.0,
-        (app.window_height - estimated_height - 12.0).max(12.0),
+        34.0,
+        (app.window_height - estimated_height - 12.0).max(34.0),
     );
     container(card)
         .padding(iced::Padding {
@@ -2798,7 +2905,12 @@ fn list_item_style(c: Colors, active: bool) -> impl Fn(&Theme, button::Status) -
 
 fn list_avatar<'a>(app: &App, value: String) -> Element<'a, Ui> {
     let c = Colors::from(app);
-    container(text(value).size(12).color(c.text))
+    let label: Element<'a, Ui> = if value == "#" || value == "@" {
+        text(value).size(12).color(c.text).into()
+    } else {
+        emoji_text(value).size(14).into()
+    };
+    container(label)
         .width(30)
         .height(30)
         .align_x(Alignment::Center)
@@ -3059,7 +3171,7 @@ fn sidebar(app: &App) -> Element<'_, Ui> {
                 for member in &channel.voice_members {
                     let speaking = member.speaking;
                     let avatar_box =
-                        container(text(avatar_for(&member.avatar_emoji, "👤")).size(12))
+                        container(emoji_text(avatar_for(&member.avatar_emoji, "👤")).size(12))
                             .width(24)
                             .height(24)
                             .align_x(Alignment::Center)
@@ -3694,20 +3806,20 @@ fn sidebar(app: &App) -> Element<'_, Ui> {
         own_raw
     };
     let profile = app.lists.profile.as_ref();
-    let identity_label = profile.map_or_else(
+    let identity_name = profile.map_or_else(
         || t.get("Profile").to_owned(),
         |profile| {
-            format!(
-                "{} {}",
-                identity_avatar(&profile.avatar_emoji),
-                if profile.display_name.is_empty() {
-                    profile.username.clone()
-                } else {
-                    profile.display_name.clone()
-                }
-            )
+            if profile.display_name.is_empty() {
+                profile.username.clone()
+            } else {
+                profile.display_name.clone()
+            }
         },
     );
+    let identity_emoji = profile
+        .map(|profile| identity_avatar(&profile.avatar_emoji))
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "👤".to_owned());
     let identity_event = profile.map_or(Ui::Noop, |profile| {
         Ui::Profile(profile.id, ProfileAnchor::Sidebar)
     });
@@ -3716,16 +3828,23 @@ fn sidebar(app: &App) -> Element<'_, Ui> {
         || app.controls.admin_muted.load(Ordering::Relaxed);
     let deafened = app.controls.deafened.load(Ordering::Relaxed);
     let identity_button = button(
-        container(
-            text(identity_label)
-                .size(13)
-                .font(ui_font(Weight::Bold))
-                .wrapping(iced::widget::text::Wrapping::None),
-        )
-        .width(Length::Fill)
-        .clip(true),
+        row![
+            emoji_text(identity_emoji).size(13),
+            container(
+                text(identity_name)
+                    .size(13)
+                    .font(ui_font(Weight::Bold))
+                    .wrapping(iced::widget::text::Wrapping::None),
+            )
+            .width(Length::Fill)
+            .clip(true),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center)
+        .width(Length::Fill),
     )
     .padding(0)
+    .width(Length::Fill)
     .on_press(identity_event)
     .style(move |_, _| button::Style {
         background: None,
@@ -3749,14 +3868,17 @@ fn sidebar(app: &App) -> Element<'_, Ui> {
         tooltip::Position::Top,
     );
     let identity_row = container(
-        row![current_user, dot(app, own_status)]
-            .spacing(6)
-            .align_y(Alignment::Center),
+        row![
+            container(current_user).width(Length::Fill).clip(true),
+            dot(app, own_status)
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .width(Length::Fill),
     )
     .width(Length::Fill)
     .clip(true);
-    let controls = row![
-        identity_row,
+    let mut controls = row![
         account_icon_button(app, svg_bytes!("mic"), "Microphone", Ui::Mic, mic_muted),
         account_icon_button(
             app,
@@ -3779,11 +3901,6 @@ fn sidebar(app: &App) -> Element<'_, Ui> {
             Ui::Panel(Panel::Settings),
             app.panel == Panel::Settings,
         ),
-    ]
-    .spacing(4)
-    .align_y(Alignment::Center)
-    .width(Length::Fill);
-    let mut links = row![
         link_button(app, "2FA".to_owned(), Ui::TotpSettings),
         link_button(
             app,
@@ -3791,19 +3908,19 @@ fn sidebar(app: &App) -> Element<'_, Ui> {
             Ui::OpenDialog(Dialog::PatchNotes)
         ),
     ]
-    .spacing(2)
+    .spacing(4)
     .align_y(Alignment::Center);
     if profile.is_some_and(|profile| profile.is_admin) {
-        links = links.push(link_button(
+        controls = controls.push(link_button(
             app,
             t.get("Badge requests").to_owned(),
             Ui::OpenDialog(Dialog::BadgeRequests),
         ));
     }
-    links = links.push(link_button(app, t.get("Log out").to_owned(), Ui::Logout));
+    controls = controls.push(link_button(app, t.get("Log out").to_owned(), Ui::Logout));
     let bottom = container(
         container(
-            column![controls, links.wrap()]
+            column![identity_row, controls.wrap()]
                 .spacing(4)
                 .width(Length::Fill),
         )
@@ -4337,26 +4454,6 @@ fn chat<'a>(app: &'a App) -> Element<'a, Ui> {
         return main.into();
     }
 
-    // Older messages control sits above the scroll box, outside #messages.
-    if app.older_available && !app.messages.is_empty() {
-        let older = invite_bubble_button(
-            app,
-            "Load previous messages",
-            (!app.loading).then_some(Ui::More),
-            false,
-        );
-        main = main.push(
-            container(older)
-                .padding(iced::Padding {
-                    top: 2.0,
-                    right: hpad,
-                    bottom: 2.817,
-                    left: hpad,
-                })
-                .width(Length::Fill),
-        );
-    }
-
     let messages_area: Element<'a, Ui> = if app.loading && app.messages.is_empty() {
         let dots = |phase: f32| -> Element<'a, Ui> {
             let alpha = 0.35 + 0.65 * ((app.anim * 0.9 + phase).sin() + 1.0) / 2.0;
@@ -4435,6 +4532,7 @@ fn chat<'a>(app: &'a App) -> Element<'a, Ui> {
                 })
                 .width(Length::Fill),
         )
+        .on_scroll(|viewport| Ui::MessagesScrolled(viewport.relative_offset().y))
         .id(scrollable::Id::new("messages"))
         .height(Length::Fill)
         .width(Length::Fill);
@@ -4741,9 +4839,7 @@ fn group_call_preview<'a>(app: &'a App, id: i64, title: String) -> Element<'a, U
     for member in &members {
         let speaking = member.speaking;
         let avatar_box = container(
-            text(avatar_for(&member.avatar_emoji, "👤"))
-                .size(24)
-                .color(c.text),
+            emoji_text(avatar_for(&member.avatar_emoji, "👤")).size(24),
         )
         .width(48)
         .height(48)
@@ -4914,7 +5010,8 @@ fn voice_waveform<'a>(app: &App, voice_id: i64) -> Element<'a, Ui> {
 
 fn reaction_chip<'a>(
     app: &App,
-    label: String,
+    emoji: String,
+    count: u64,
     event: Option<Ui>,
     mine: bool,
 ) -> button::Button<'a, Ui> {
@@ -4930,10 +5027,15 @@ fn reaction_chip<'a>(
         c.border
     };
     button(
-        text(label)
-            .size(12)
-            .font(ui_font(Weight::Medium))
-            .color(c.text),
+        row![
+            emoji_text(emoji).size(13),
+            text(count)
+                .size(12)
+                .font(ui_font(Weight::Medium))
+                .color(c.text),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
     )
     .height(30)
     .padding([4, 10])
@@ -5286,7 +5388,8 @@ fn bubble<'a>(
             let pending = app.reaction_pending_id() == Some(item.wire.id);
             reactions = reactions.push(reaction_chip(
                 app,
-                format!("{} {}", reaction.emoji, reaction.count),
+                reaction.emoji.clone(),
+                reaction.count,
                 (!pending).then_some(Ui::Run(Action::Reaction(
                     item.wire.id,
                     reaction.emoji.clone(),
@@ -5309,7 +5412,7 @@ fn bubble<'a>(
     let avatar_node: Element<'_, Ui> = if stacked {
         Space::new(32.0, 32.0).into()
     } else {
-        container(text(avatar_emoji).size(13).line_height(1.0).color(c.text))
+        container(emoji_text(avatar_emoji).size(13))
             .width(32)
             .height(32)
             .align_x(Alignment::Center)
@@ -5405,10 +5508,15 @@ fn roster(app: &App) -> Element<'_, Ui> {
             member.display_name.clone()
         };
         let member_link = button(
-            text(format!("{} {}", avatar(&member.avatar_emoji), name))
-                .size(13)
-                .color(name_color)
-                .wrapping(iced::widget::text::Wrapping::None),
+            row![
+                emoji_text(avatar(&member.avatar_emoji)).size(13),
+                text(name)
+                    .size(13)
+                    .color(name_color)
+                    .wrapping(iced::widget::text::Wrapping::None),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
         )
         .padding(0)
         .on_press(Ui::Profile(member.user_id, ProfileAnchor::Roster))
@@ -5580,19 +5688,30 @@ fn voice_tile<'a>(
     } else {
         Color::TRANSPARENT
     };
-    let avatar_box = container(
-        text(if is_screen {
-            "▣".to_owned()
-        } else {
-            avatar_emoji.clone()
-        })
-        .size((avatar_size * 0.62).clamp(16.0, 27.0))
-        .color(if reconnecting {
-            Color { a: 0.35, ..c.text }
-        } else {
-            c.text
-        }),
-    )
+    let avatar_glyph_size = (avatar_size * 0.62).clamp(16.0, 27.0);
+    let avatar_content: Element<'a, Ui> = if is_screen {
+        text("▣")
+            .size(avatar_glyph_size)
+            .color(if reconnecting {
+                Color { a: 0.35, ..c.text }
+            } else {
+                c.text
+            })
+            .into()
+    } else {
+        let emoji = emoji_text(avatar_emoji.clone()).size(avatar_glyph_size);
+        container(emoji)
+            .style(move |_| container::Style {
+                text_color: Some(if reconnecting {
+                    Color { a: 0.35, ..c.text }
+                } else {
+                    c.text
+                }),
+                ..Default::default()
+            })
+            .into()
+    };
+    let avatar_box = container(avatar_content)
     .width(avatar_size)
     .height(avatar_size)
     .align_x(Alignment::Center)
@@ -5873,6 +5992,11 @@ fn call<'a>(app: &'a App) -> Element<'a, Ui> {
     let t = app.language;
     let own = app.mine().unwrap_or(0);
     let compact = call.direct;
+    let panel_height = if compact {
+        (app.window_height * 0.43).clamp(115.0, 6000.0)
+    } else {
+        (app.window_height - 132.0).max(160.0)
+    };
     let current = call_participants(call, own, app);
     let has_roster = |id: i64, kind: u8| -> bool {
         if id == own && id != 0 {
@@ -6097,9 +6221,7 @@ fn call<'a>(app: &'a App) -> Element<'a, Ui> {
             } else {
                 let speaking = stage_member.speaking || call.speaking.contains(&target);
                 let avatar = container(
-                    text(avatar_for(&stage_member.avatar_emoji, "👤"))
-                        .size(27)
-                        .color(c.text),
+                    emoji_text(avatar_for(&stage_member.avatar_emoji, "👤")).size(27),
                 )
                 .width(54)
                 .height(54)
@@ -6192,14 +6314,44 @@ fn call<'a>(app: &'a App) -> Element<'a, Ui> {
             })
             .into()
     } else {
-        let mut tiles = row![].spacing(12);
-        for tile in tile_elements {
-            tiles = tiles.push(tile);
+        let tile_count = tile_elements.len();
+        let panel_width = (app.window_width - 324.0).max(240.0);
+        let columns = (((panel_width - 28.0 + 12.0) / (base_width + 12.0)).floor() as usize).max(1);
+        let rows = tile_count.div_ceil(columns).max(1);
+        let tile_height_est = if compact {
+            base_width
+        } else {
+            base_width * 9.0 / 16.0
+        };
+        let grid_height = rows as f32 * tile_height_est + rows.saturating_sub(1) as f32 * 12.0;
+        let top_pad = ((panel_height - grid_height - 28.0) / 2.0).max(14.0);
+        let mut iter = tile_elements.into_iter();
+        let mut grid = column![].spacing(12).width(Length::Fill).align_x(Alignment::Center);
+        loop {
+            let mut line = row![].spacing(12).align_y(Alignment::Center);
+            let mut count = 0usize;
+            for _ in 0..columns {
+                if let Some(tile) = iter.next() {
+                    line = line.push(tile);
+                    count += 1;
+                } else {
+                    break;
+                }
+            }
+            if count == 0 {
+                break;
+            }
+            grid = grid.push(container(line).width(Length::Fill).align_x(Alignment::Center));
+            if count < columns {
+                break;
+            }
         }
-        let grid = container(tiles.wrap())
-            .width(Length::Fill)
-            .align_x(Alignment::Center);
-        let content = container(grid).width(Length::Fill).padding([14, 14]);
+        let content = container(grid).width(Length::Fill).padding(iced::Padding {
+            top: top_pad,
+            right: 14.0,
+            bottom: 14.0,
+            left: 14.0,
+        });
         container(
             clean_scrollable(content)
                 .width(Length::Fill)
@@ -6508,6 +6660,38 @@ fn call<'a>(app: &'a App) -> Element<'a, Ui> {
             .into(),
         )
     };
+    let voice_status = voice_status_text(app);
+    let call_status_layer: Option<Element<'a, Ui>> = if voice_status.is_empty() {
+        None
+    } else {
+        Some(
+            container(
+                container(
+                    text(voice_status)
+                        .size(11)
+                        .font(ui_font(Weight::Medium))
+                        .color(c.text),
+                )
+                .padding([5, 9])
+                .style(move |_| container::Style {
+                    background: Some(c.surface.into()),
+                    border: Border::default().rounded(c.radius(12.0)),
+                    ..Default::default()
+                }),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Start)
+            .align_y(Alignment::Start)
+            .padding(iced::Padding {
+                top: 8.0,
+                right: 12.0,
+                bottom: 0.0,
+                left: 12.0,
+            })
+            .into(),
+        )
+    };
     let retry_layer: Option<Element<'a, Ui>> = if call.media_failed {
         Some(
             container(
@@ -6535,6 +6719,9 @@ fn call<'a>(app: &'a App) -> Element<'a, Ui> {
         .height(Length::Fill)
         .padding(14)];
     layers = layers.push(reactions_layer);
+    if let Some(signal) = call_status_layer {
+        layers = layers.push(signal);
+    }
     if let Some(retry) = retry_layer {
         layers = layers.push(retry);
     }
@@ -6928,6 +7115,17 @@ fn settings_select<'a>(
                 radius: c.radius.into(),
             },
         })
+        .menu_style(move |_| iced::overlay::menu::Style {
+            background: c.surface.into(),
+            border: Border {
+                color: c.border,
+                width: 1.0,
+                radius: c.radius.into(),
+            },
+            text_color: c.text,
+            selected_text_color: c.text,
+            selected_background: c.bg_hover.into(),
+        })
 }
 
 fn settings(app: &App) -> Element<'_, Ui> {
@@ -7003,7 +7201,7 @@ fn settings(app: &App) -> Element<'_, Ui> {
     if let Some(profile) = profile {
         profile_children.push(
             row![
-                text(avatar(&profile.avatar_emoji)).size(15).color(c.text),
+                emoji_text(avatar(&profile.avatar_emoji)).size(15),
                 text(if profile.display_name.is_empty() {
                     profile.username.clone()
                 } else {
@@ -9915,7 +10113,7 @@ fn modal<'a>(app: &'a App, dialog: &'a Dialog) -> (Element<'a, Ui>, f32) {
                 for emoji in chunk {
                     row = row.push(
                         button(
-                            container(text(*emoji).size(27).line_height(1.0))
+                            container(emoji_text(*emoji).size(27))
                                 .width(Length::Fill)
                                 .height(Length::Fill)
                                 .center_x(Length::Fill)
@@ -10385,9 +10583,15 @@ fn modal<'a>(app: &'a App, dialog: &'a Dialog) -> (Element<'a, Ui>, f32) {
                                 .and_then(hex_color)
                                 .unwrap_or(c.text);
                             let name_btn = button(
-                                text(format!("{} {}", avatar(&member.avatar_emoji), name))
-                                    .size(14)
-                                    .color(name_color),
+                                row![
+                                    emoji_text(avatar(&member.avatar_emoji)).size(14),
+                                    text(name.clone())
+                                        .size(14)
+                                        .color(name_color)
+                                        .wrapping(iced::widget::text::Wrapping::None),
+                                ]
+                                .spacing(4)
+                                .align_y(Alignment::Center),
                             )
                             .padding(0)
                             .on_press(Ui::Profile(member.user_id, ProfileAnchor::Chat))

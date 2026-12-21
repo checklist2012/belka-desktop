@@ -174,10 +174,11 @@ impl Sender {
         if !self.active() {
             return;
         }
-        let now = Instant::now();
         let Some(jpeg) = compress(input) else {
             return;
         };
+        // Timestamp after encoding: relay drops frames older than MAX_FRAME_AGE.
+        let now = Instant::now();
         if !self.active()
             || self.previous == jpeg
                 && self
@@ -311,7 +312,15 @@ fn screen(
 }
 
 fn compress(input: DynamicImage) -> Option<Vec<u8>> {
-    let image = input.resize(1280, 720, FilterType::Triangle).into_rgb8();
+    let (width, height) = (input.width(), input.height());
+    let scaled = if width > 1280 || height > 720 {
+        // Retina/4K screen frames must stay well below the relay's 150 ms
+        // freshness window; nearest-neighbor downscale is fast and bounded.
+        input.resize(1280, 720, FilterType::Nearest)
+    } else {
+        input
+    };
+    let image = scaled.into_rgb8();
     let mut buffer = Vec::new();
     for (width, height, quality) in [
         (1280, 720, 64),
@@ -326,8 +335,8 @@ fn compress(input: DynamicImage) -> Option<Vec<u8>> {
                 .encode_image(&image)
                 .ok()?;
         } else {
-            let scaled =
-                DynamicImage::ImageRgb8(image.clone()).resize(width, height, FilterType::Triangle);
+            let scaled = DynamicImage::ImageRgb8(image.clone())
+                .resize(width, height, FilterType::Nearest);
             JpegEncoder::new_with_quality(&mut buffer, quality)
                 .encode_image(&scaled)
                 .ok()?;

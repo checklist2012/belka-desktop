@@ -611,6 +611,12 @@ pub enum Ui {
     Rejoin(u64, u64),
     Tick,
     RetryMedia,
+    MessagesScrolled(f32),
+    WindowId(Option<window::Id>),
+    WindowDrag,
+    WindowMinimize,
+    WindowMaximize,
+    WindowClose,
     OpenDialog(Dialog),
     DeleteAccount,
     PatchNotes,
@@ -815,6 +821,7 @@ pub struct App {
     pub show_roster: bool,
     pub show_profile: Option<Profile>,
     pub profile_anchor: ProfileAnchor,
+    pub profile_anchor_pos: (f32, f32),
     pub call_notice: Option<(String, Instant)>,
     pub draft: String,
     pub reply: Option<Reply>,
@@ -924,6 +931,9 @@ pub struct App {
     pub window_height: f32,
     pub cursor_x: f32,
     pub cursor_y: f32,
+    pub messages_scrolled_armed: bool,
+    pub window_id: Option<window::Id>,
+    pub window_maximized: bool,
     pub join_preview_pending: bool,
     pub message_status: String,
     pub media_status: String,
@@ -1131,6 +1141,7 @@ impl App {
             show_roster: false,
             show_profile: None,
             profile_anchor: ProfileAnchor::Sidebar,
+            profile_anchor_pos: (360.0, 160.0),
             call_notice: None,
             draft: String::new(),
             reply: None,
@@ -1239,6 +1250,9 @@ impl App {
             window_height: 800.0,
             cursor_x: 360.0,
             cursor_y: 160.0,
+            messages_scrolled_armed: false,
+            window_id: None,
+            window_maximized: false,
             join_preview_pending: false,
             message_status: String::new(),
             media_status: String::new(),
@@ -1937,6 +1951,44 @@ impl App {
                     return self.load_chat(id, true);
                 }
             }
+            Ui::MessagesScrolled(relative_y) => {
+                if relative_y > 0.04 {
+                    self.messages_scrolled_armed = true;
+                } else if relative_y <= 0.015
+                    && self.messages_scrolled_armed
+                    && self.older_available
+                    && !self.loading
+                    && !self.messages.is_empty()
+                {
+                    self.messages_scrolled_armed = false;
+                    return self.update(Ui::More);
+                }
+            }
+            Ui::WindowId(id) => {
+                self.window_id = id;
+            }
+            Ui::WindowDrag => {
+                if let Some(id) = self.window_id {
+                    return iced::window::drag(id);
+                }
+            }
+            Ui::WindowMinimize => {
+                if let Some(id) = self.window_id {
+                    return iced::window::minimize(id, true);
+                }
+            }
+            Ui::WindowMaximize => {
+                if let Some(id) = self.window_id {
+                    let maximized = !self.window_maximized;
+                    self.window_maximized = maximized;
+                    return iced::window::maximize(id, maximized);
+                }
+            }
+            Ui::WindowClose => {
+                if let Some(id) = self.window_id {
+                    return iced::window::close(id);
+                }
+            }
             Ui::Send => {
                 self.message_status.clear();
                 return self.send();
@@ -2369,6 +2421,7 @@ impl App {
                 }
                 if self.online.is_some() {
                     self.profile_anchor = anchor;
+                    self.profile_anchor_pos = (self.cursor_x, self.cursor_y);
                     self.profile_requested = Some(id);
                     self.show_profile = None;
                     return self.load_profile(id);
@@ -3448,6 +3501,8 @@ impl App {
                 self.audio_inputs = belka_media::input_devices();
                 self.media_status.clear();
                 let gen = self.generation;
+                let _ = &mut dialog;
+                self.dialogs.push(dialog);
                 return Task::perform(
                     async move { belka_media::video::list_cameras() },
                     move |devices| Ui::CameraDevices(gen, devices),
@@ -4670,6 +4725,7 @@ impl App {
         self.uploading = false;
         self.upload_progress = 0.0;
         self.pending_upload_path = None;
+        self.messages_scrolled_armed = false;
         self.older_available = false;
         self.history_floor = 0;
         self.weekly_history = false;

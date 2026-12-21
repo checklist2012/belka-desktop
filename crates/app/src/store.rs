@@ -99,11 +99,13 @@ fn device_slot(network: Network, origin: &str) -> Option<keyring::Entry> {
     .ok()
 }
 
+#[cfg(not(target_os = "macos"))]
 pub fn device_session(network: Network, origin: &str) -> Option<belka_api::SavedSession> {
     let _guard = VAULT.lock().ok()?;
     read_slot(&device_slot(network, origin)?)
 }
 
+#[cfg(not(target_os = "macos"))]
 pub fn forget_device_session(network: Network, origin: &str, active: Option<&belka_api::Api>) {
     let Ok(_guard) = VAULT.lock() else { return };
     if let Some(entry) = device_slot(network, origin) {
@@ -113,6 +115,93 @@ pub fn forget_device_session(network: Network, origin: &str, active: Option<&bel
             let _ = entry.delete_credential();
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn mac_device_service() -> &'static str {
+    "Belka Desktop Device Sessions"
+}
+
+/// On macOS, ad-hoc signed builds get a new code identity on every update, so
+/// the default keychain ACL prompts "Allow" on each launch. Store the same
+/// device-session item with an any-application ACL (`-A`) via the system
+/// `security` tool: it remains in the login keychain but restores silently.
+#[cfg(target_os = "macos")]
+fn mac_device_read(network: Network, origin: &str) -> Option<belka_api::SavedSession> {
+    let slot = instance_key(network, origin);
+    let output = std::process::Command::new("/usr/bin/security")
+        .args([
+            "find-generic-password",
+            "-s",
+            mac_device_service(),
+            "-a",
+            &slot,
+            "-w",
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let data = Zeroizing::new(output.stdout.trim_ascii().to_vec());
+    serde_json::from_slice(&data).ok()
+}
+
+#[cfg(target_os = "macos")]
+pub fn device_session(network: Network, origin: &str) -> Option<belka_api::SavedSession> {
+    let _guard = VAULT.lock().ok()?;
+    mac_device_read(network, origin)
+}
+
+#[cfg(target_os = "macos")]
+pub fn store_device_session(
+    network: Network,
+    origin: &str,
+    saved: &belka_api::SavedSession,
+) -> Option<()> {
+    let _guard = VAULT.lock().ok()?;
+    let slot = instance_key(network, origin);
+    let data = Zeroizing::new(serde_json::to_string(saved).ok()?);
+    let status = std::process::Command::new("/usr/bin/security")
+        .args([
+            "add-generic-password",
+            "-U",
+            "-A",
+            "-s",
+            mac_device_service(),
+            "-a",
+            &slot,
+            "-w",
+            data.as_str(),
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .ok()?;
+    status.success().then_some(())
+}
+
+#[cfg(target_os = "macos")]
+pub fn forget_device_session(network: Network, origin: &str, active: Option<&belka_api::Api>) {
+    let Ok(_guard) = VAULT.lock() else { return };
+    if active.is_some_and(|api| {
+        mac_device_read(network, origin)
+            .is_some_and(|saved| !api.matches_session(&saved))
+    }) {
+        return;
+    }
+    let slot = instance_key(network, origin);
+    let _ = std::process::Command::new("/usr/bin/security")
+        .args([
+            "delete-generic-password",
+            "-s",
+            mac_device_service(),
+            "-a",
+            &slot,
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
 }
 
 fn read_slot(entry: &keyring::Entry) -> Option<belka_api::SavedSession> {
@@ -129,6 +218,7 @@ pub fn stored_session(
     read_slot(&session_slot(network, origin, user)?)
 }
 
+#[cfg(not(target_os = "macos"))]
 pub fn store_device_session(
     network: Network,
     origin: &str,

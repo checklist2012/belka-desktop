@@ -280,3 +280,25 @@ When `/rtc-config` reports `mediaTransport: "webrtc"`, the desktop client:
   longer trigger `scrollable content must not fill its vertical scrolling axis`.
 - Added `docs/SUPER_PROMPT_SELF_REGRESSION_090.md` with root-cause analysis and
   acceptance checklist.
+
+## v0.9.5 runtime/parity fixes
+
+- Fixed macOS capture frame staleness (post-encode timestamps, no upscaling,
+  fast bounded Retina/4K downscale) and added camera/microphone Info.plist
+  descriptions; screen share and webcam previews now produce frames.
+- Anchored profile popover to stored click coordinates so it no longer follows
+  the cursor.
+- Added Noto Color Emoji font helper for emoji-only UI (reaction picker/chips,
+  avatars, tiles, badges, account identity).
+- Removed obsolete “Load previous messages” button and auto-load older history
+  when scrolling to the top.
+- Added in-panel call status pill and centered explicit-row call tile grid.
+- Fixed MediaSettings dialog early-return bug so call toolbar Sound and video
+  opens the dialog.
+- Styled pick_list dropdown menus with runtime website tokens.
+- Restructured account panel: single-line nickname row, all buttons below.
+- macOS remembered device session uses login keychain item with any-app ACL to
+  restore without the per-launch Allow prompt.
+- Added undecorated custom title bar with drag and Discord-style custom
+  minimize/maximize/close controls.
+- Removed repository junk and kept canonical website SVGs.
