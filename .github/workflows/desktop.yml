@@ -157,15 +157,14 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: '1'
           ICED_BACKEND: tiny-skia
         run: |
-          Xvfb :99 -screen 0 1360x860x24 &
-          xvfb=$!
-          export DISPLAY=:99
-          sleep 1
-          ./dist/Belka-x86_64.AppImage &
-          app=$!
-          sleep 7
-          import -window root dist/belka-desktop.png
-          kill "$app" "$xvfb" 2>/dev/null || true
+          xvfb-run -a -s "-screen 0 1360x860x24" sh -c '
+            ./dist/Belka-x86_64.AppImage &
+            app=$!
+            sleep 7
+            import -window root dist/belka-desktop.png
+            kill "$app" 2>/dev/null || true
+            wait "$app" 2>/dev/null || true
+          '
           python3 scripts/validate_screenshots.py dist/belka-desktop.png
 
   native:
