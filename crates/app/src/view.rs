@@ -1635,7 +1635,7 @@ fn call_overlay_layers<'a>(app: &'a App) -> Vec<Element<'a, Ui>> {
         .style(move |_| container::Style {
             background: Some(c.bg_hover.into()),
             border: Border {
-                color: Color::from_rgba(1.0, 1.0, 1.0, ring_alpha),
+                color: mix(c.bg_hover, Color::WHITE, ring_alpha),
                 width: 1.0,
                 radius: c.radius(18.0).into(),
             },
@@ -1857,6 +1857,18 @@ fn login(app: &App) -> Element<'_, Ui> {
                 login_input(app, "Code 2FA", &app.totp, Field::Totp)
                     .id(text_input::Id::new("login-totp"))
                     .on_submit_maybe(submit.clone()),
+            )
+            .width(Length::Fill)
+            .padding(iced::Padding::default().bottom(13)),
+        );
+    }
+    if app.needs_bootstrap {
+        fields = fields.push(
+            container(
+                login_input(app, "First admin code", &app.bootstrap_code, Field::Bootstrap)
+                    .secure(true)
+                    .id(text_input::Id::new("login-bootstrap"))
+                    .on_submit_maybe((!app.busy).then_some(Ui::Authenticate(true))),
             )
             .width(Length::Fill)
             .padding(iced::Padding::default().bottom(13)),
@@ -3023,9 +3035,12 @@ fn action_square<'a>(
             background: Some(Background::Color(fill)),
             text_color: ink,
             border: Border {
-                color: Color::from_rgba(1.0, 1.0, 1.0, 0.07),
+                // iced/wgpu blends translucent borders in linear light, which
+                // made a 7% white ring look like a bright jagged outline around
+                // round buttons. Pre-blend in sRGB to match the website's CSS.
+                color: mix(fill, Color::WHITE, 0.07),
                 width: 1.0,
-                radius: c.radius.into(),
+                radius: c.radius(13.5).into(),
             },
             shadow: Shadow::default(),
         }
@@ -5245,7 +5260,7 @@ fn voice_card<'a>(
         .style(move |_| container::Style {
             background: Some(background.into()),
             border: Border {
-                color: Color::from_rgba(1.0, 1.0, 1.0, 0.055),
+                color: mix(background, Color::WHITE, 0.055),
                 width: 1.0,
                 radius: c.radius(14.0).into(),
             },
@@ -10550,7 +10565,7 @@ fn modal<'a>(app: &'a App, dialog: &'a Dialog) -> (Element<'a, Ui>, f32) {
                 .messages
                 .iter()
                 .find(|item| item.wire.id == *id)
-                .map(|item| item.body.clone())
+                .map(|item| item.display_text(app.language))
                 .unwrap_or_default();
             let body = column![
                 text(t.get("Choose a reaction")).size(16).font(ui_font(Weight::Medium)),

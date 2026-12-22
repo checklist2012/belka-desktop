@@ -169,6 +169,8 @@ pub enum Error {
     RateLimited,
     #[error("Enter your two-factor authentication code")]
     Totp,
+    #[error("{0}")]
+    BootstrapRequired(String),
     #[error("The server returned HTTP {0}")]
     Http(StatusCode),
     #[error("Could not complete the HTTP request")]
@@ -595,6 +597,7 @@ impl Api {
         password: Zeroizing<String>,
         register: bool,
         totp_code: Zeroizing<String>,
+        bootstrap_code: Zeroizing<String>,
     ) -> Result<(Self, Arc<Session>, SavedSession), Error> {
         // Start authentication without any stale cookie from a reused builder.
         self.jar = Arc::new(Jar::default());
@@ -613,18 +616,25 @@ impl Api {
             .map_err(|_| Error::Worker)??
         };
         if let Some(identity) = login.1.as_ref() {
-            account = self
-                .post(
-                    "/register",
-                    &Registration {
+            let response = self
+                .send(
+                    self.request(Method::POST, "/register").json(&Registration {
                         username: &username,
                         login_secret: &login.0,
+                        bootstrap_code: (!bootstrap_code.is_empty())
+                            .then_some(bootstrap_code.as_str()),
                         identity,
-                    },
+                    }),
                 )
-                .await?
-                .json()
                 .await?;
+            if response.status() == StatusCode::FORBIDDEN {
+                let text = response.text().await.unwrap_or_default();
+                if let Some(message) = text.strip_prefix("bootstrap_required:") {
+                    return Err(Error::BootstrapRequired(message.trim().to_owned()));
+                }
+                return Err(Error::Forbidden);
+            }
+            account = check(response)?.json().await?;
         } else {
             account = self
                 .post(
@@ -714,10 +724,16 @@ impl Api {
             id: i64,
         }
         let duration = duration.clamp(1, 30);
+        if ogg.is_empty() || ogg.len() > 1_000_000 {
+            return Err(Error::Http(StatusCode::PAYLOAD_TOO_LARGE));
+        }
+        // Belka 2.60+ stores voice blobs encrypted end-to-end. The key is sent
+        // only inside the E2E-encrypted chat marker; the server sees ciphertext.
+        let (key, packet) = belka_crypto::seal_blob("voice", &ogg)?;
         let mut headers = HeaderMap::new();
         headers.insert(
             "content-type",
-            reqwest::header::HeaderValue::from_static("audio/ogg; codecs=opus"),
+            reqwest::header::HeaderValue::from_static("application/vnd.belka.encrypted"),
         );
         headers.insert(
             "x-conversation-id",
@@ -728,12 +744,19 @@ impl Api {
             reqwest::header::HeaderValue::from(duration),
         );
         let Uploaded { id } = self
-            .upload("/voice-messages", headers, ogg)
+            .upload("/voice-messages", headers, packet)
             .await?
             .json()
             .await?;
-        let marker = serde_json::to_string(&VoiceMessage { id, dur: duration })
-            .map_err(|_| belka_crypto::Error::Encoding)?;
+        let marker = Zeroizing::new(
+            serde_json::to_string(&VoiceMessage {
+                id,
+                dur: duration,
+                key: Some((*key).clone()),
+                mime: Some("audio/ogg".to_owned()),
+            })
+            .map_err(|_| belka_crypto::Error::Encoding)?,
+        );
         let sent = self
             .post_encrypted(session, pins, room, &marker, Some(id))
             .await;

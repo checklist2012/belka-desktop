@@ -1,8 +1,8 @@
-# Belka 2.59 / Desktop 1.11.0 feature parity matrix
+# Belka 2.60.1 / Desktop 1.12.0 feature parity matrix
 
 This matrix describes the observable behavior of the native Rust desktop client
 relative to the web client (belka-clearnet static assets) and the Android
-reference client at version 2.59. It is kept truthful: items that are still
+reference client at version 2.60.1. It is kept truthful: items that are still
 limited or platform-dependent are marked as such.
 
 Legend: **Yes** — implemented in the client; **Limited** — implemented with a
@@ -16,6 +16,7 @@ documented platform or library limitation; **No** — not implemented.
 | Cookie session plus Bearer support | Yes | Yes | Yes |
 | P-256 ECDH, PBKDF2 600000, HKDF pair keys | Yes | Yes | Yes |
 | AES-256-GCM messages and media AAD | Yes | Yes | Yes |
+| AES-256-GCM voice blobs (`blob-v1`, key in E2E marker, Belka 2.60+) | Yes | Yes | Yes |
 | Key pinning by user id + explicit reset | Yes | Yes | Yes (E2E keys dialog) |
 | Primary media relay `/voice-media/{room}` | Yes | Yes | Yes |
 | Optional bidirectional WebRTC audio via `voice_signal` (`send + recv`) | Yes | No | Yes |
@@ -398,6 +399,20 @@ When `/rtc-config` reports `mediaTransport: "webrtc"`, the desktop client:
   string cloning.
 - See `docs/SUPER_PROMPT_SELF_REGRESSION_100.md` for the full vulnerability
   register, fixes, residual risks and future roadmap.
+
+## Desktop 1.12.0 — Belka 2.60.1 contract, voice E2EE, smooth controls
+
+- New voice notes are encrypted end to end as `application/vnd.belka.encrypted`
+  (12-byte nonce || AES-256-GCM, AAD `["Belka v1", "blob-v1", "voice"]`); the
+  raw key is carried only in the E2E-encrypted chat marker and wiped from the
+  rendered message body. Legacy plaintext voice messages remain playable.
+  File attachments stay on GoFile (attachment E2EE in 2.60 was reverted in
+  2.60.1), matching web and Android.
+- Registration prompts for the first administrator code when the server
+  returns `bootstrap_required:`.
+- Translucent 1 px rounded borders are pre-blended in sRGB before drawing, so
+  circular buttons and cards no longer show a bright stair-stepped outline;
+  MSAA remains enabled.
 
 ## Desktop 1.11.0 — 30 fps, adaptive traffic budget, horizontal toolbars
 

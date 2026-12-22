@@ -117,6 +117,29 @@ fn open(key: &[u8; 32], iv: &[u8; 12], bytes: &[u8], fields: &[Value]) -> Result
         .map_err(|_| Error::Cipher)
 }
 
+/// Belka 2.60 voice/file blob envelope: 12-byte nonce || AES-256-GCM ciphertext,
+/// AAD = ["Belka v1", "blob-v1", kind]. The raw 32-byte key travels inside the
+/// E2E-encrypted chat marker, so the server only stores opaque bytes.
+pub fn seal_blob(kind: &str, bytes: &[u8]) -> Result<(Zeroizing<String>, Vec<u8>), Error> {
+    let key = Zeroizing::new(random::<32>()?);
+    let nonce = random::<12>()?;
+    let ciphertext = seal(&key, &nonce, bytes, &[json!("blob-v1"), json!(kind)])?;
+    let mut packet = Vec::with_capacity(12 + ciphertext.len());
+    packet.extend_from_slice(&nonce);
+    packet.extend_from_slice(&ciphertext);
+    Ok((Zeroizing::new(B64.encode(&*key)), packet))
+}
+
+pub fn open_blob(kind: &str, encoded_key: &str, packet: &[u8]) -> Result<Vec<u8>, Error> {
+    if packet.len() < 28 {
+        return Err(Error::Payload);
+    }
+    let raw = Zeroizing::new(decode(encoded_key)?);
+    let key: &[u8; 32] = raw.as_slice().try_into().map_err(|_| Error::Key)?;
+    let nonce: &[u8; 12] = packet[..12].try_into().map_err(|_| Error::Payload)?;
+    open(key, nonce, &packet[12..], &[json!("blob-v1"), json!(kind)])
+}
+
 pub fn login_secret(username: &str, password: &str) -> Result<Zeroizing<String>, Error> {
     Ok(Zeroizing::new(B64.encode(*key_material(
         password,
@@ -382,4 +405,34 @@ pub fn open_media(
         ],
     )?;
     Ok((from, kind, data))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn voice_blob_matches_web_crypto_aad() {
+        // Vector produced by Belka WebCrypto (`crypto.js` sealBlob with
+        // AAD ["Belka v1", "blob-v1", "voice"]) for fixed key/iv/plaintext.
+        let key = B64.encode((1u8..=32).collect::<Vec<_>>());
+        let hex = "101112131415161718191a1bfd8cdd4ba60f79d63f150bdac1ef0518744d522ff616562291";
+        let packet: Vec<u8> = hex
+            .as_bytes()
+            .chunks_exact(2)
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect();
+        assert_eq!(
+            open_blob("voice", &key, &packet).unwrap(),
+            b"OggS-test".to_vec()
+        );
+        assert!(open_blob("file", &key, &packet).is_err());
+    }
+
+    #[test]
+    fn voice_blob_roundtrip() {
+        let (key, packet) = seal_blob("voice", b"OggS opus").unwrap();
+        assert_eq!(packet.len(), 12 + 9 + 16);
+        assert_eq!(open_blob("voice", &key, &packet).unwrap(), b"OggS opus");
+    }
 }

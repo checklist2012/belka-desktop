@@ -90,6 +90,7 @@ async fn accounts_messages_and_voice_relay() {
             Zeroizing::new(PASSWORD.into()),
             true,
             Zeroizing::default(),
+            Zeroizing::new("reference-bootstrap".into()),
         )
     };
     let (alice, alice_crypto, mut saved) = make("alice").await.unwrap();
@@ -204,7 +205,12 @@ async fn accounts_messages_and_voice_relay() {
     let cleartext = bob_crypto.decrypt(&TestPins, &received).unwrap();
     let voice: belka_protocol::VoiceMessage = serde_json::from_str(&cleartext).unwrap();
     let path = format!("/voice-messages/{}", voice.id);
-    assert_eq!(bob.get_bytes(&path).await.unwrap(), clip);
+    let voice_bytes = bob.get_bytes(&path).await.unwrap();
+    let voice_bytes = match voice.key.as_deref() {
+        Some(key) => belka_crypto::open_blob("voice", key, &voice_bytes).unwrap(),
+        None => voice_bytes,
+    };
+    assert_eq!(voice_bytes, clip);
     post_empty(&bob, &format!("{path}/listened")).await.unwrap();
     assert!(bob.get_bytes(&path).await.is_err());
 

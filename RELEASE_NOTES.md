@@ -1,4 +1,20 @@
-# Belka Desktop 1.11.1
+# Belka Desktop 1.12.0
+
+- **Belka 2.60.1 server contract.** New voice messages are encrypted end to
+  end before upload (`application/vnd.belka.encrypted`, AES-256-GCM with AAD
+  `["Belka v1", "blob-v1", "voice"]`); the raw 32-byte key travels only inside
+  the E2E-encrypted chat marker, matching website 2.60.1 and Android 2.60.1.
+  Legacy unencrypted voice messages remain playable. File attachments stay on
+  GoFile as on server 2.60.1 (attachment encryption was reverted).
+- **First administrator code.** Registration shows a dedicated code field when
+  the server replies `bootstrap_required:`, matching web and Android.
+- **Smooth rounded controls.** Circular and rounded button borders are
+  pre-blended in sRGB instead of relying on translucent linear-light compositing,
+  eliminating the bright stair-stepped outline on round buttons and cards;
+  MSAA stays enabled.
+
+## Belka Desktop 1.11.1
+
 
 - Сглаженные скругления интерфейса: включён MSAA в iced/wgpu, радиусы кнопок, аватарок и карточек больше не выглядят ступенчатыми.
 - Исправлены пустые длинные диалоги: история показывается сразу, а превью приглашений догружаются отдельными задачами и больше не блокируют загрузку переписки.

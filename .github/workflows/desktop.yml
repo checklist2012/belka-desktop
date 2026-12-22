@@ -14,7 +14,7 @@ env:
   CMAKE_POLICY_VERSION_MINIMUM: '3.5'
   MACOSX_DEPLOYMENT_TARGET: '11.0'
   YGGSTACK_REV: dd5b2b2356da8dd8330ccdf6e9f6a83eef24ff63
-  BELKA_VERSION: '1.11.1'
+  BELKA_VERSION: '1.12.0'
 
 jobs:
   check:
@@ -58,7 +58,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: checklist2012/belka-clearnet
-          ref: 60d4cded80a72a5d503bda48f9d4b5bda0a41930
+          ref: ec31e9fdc6e799c86acea32ca9ef88e46c40ff63
           path: reference
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
@@ -77,6 +77,7 @@ jobs:
           export BELKA_ADDR=127.0.0.1:19843 BELKA_SECURE_COOKIE=0
           export BELKA_INSTANCES_URL=http://127.0.0.1:1
           export BELKA_WEB_CRYPTO_JS="$PWD/reference/belka-0.1.0/static/crypto.js"
+          export BELKA_BOOTSTRAP_CODE=reference-bootstrap
           mkdir -p "$BELKA_DATA_DIR"
           reference/belka-0.1.0/target/debug/belka &
           server=$!

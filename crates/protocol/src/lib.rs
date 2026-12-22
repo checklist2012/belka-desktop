@@ -43,6 +43,8 @@ pub struct Login<'a> {
 pub struct Registration<'a> {
     pub username: &'a str,
     pub login_secret: &'a str,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bootstrap_code: Option<&'a str>,
     #[serde(flatten)]
     pub identity: &'a WrappedIdentity,
 }
@@ -214,6 +216,12 @@ pub struct VoiceMessage {
     #[serde(rename = "belka-voice")]
     pub id: i64,
     pub dur: u64,
+    /// Raw AES-256 key (base64) for encrypted voice blobs on Belka 2.60+.
+    /// Absent in legacy plain voice messages, which stay playable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime: Option<String>,
 }
 
 #[derive(Clone, Deserialize)]

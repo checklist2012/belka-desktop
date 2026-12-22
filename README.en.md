@@ -22,10 +22,10 @@
 > **Can't install it manually?** Ask your AI agent to follow this README step by step.
 
 Belka Desktop is a native Rust + iced client with no Electron and no WebView,
-built for Belka 2.59 servers (compatible with 2.58/2.57). It supports Clearnet
+built for Belka 2.60.1 servers (compatible with 2.60; legacy unencrypted voice remains playable). It supports Clearnet
 and Yggdrasil, per-instance accounts, E2E chats, servers with channels and
 roles, calls, screen sharing with system audio and voice messages. Current
-version: **1.11.0**. Downloads for every platform: <https://checklist2012.github.io/belka-yggdrasil/>.
+version: **1.12.0**. Downloads for every platform: <https://checklist2012.github.io/belka-yggdrasil/>.
 
 ## Features
 
@@ -48,7 +48,7 @@ version: **1.11.0**. Downloads for every platform: <https://checklist2012.github
   again. The Media settings dialog has buttons that open the Camera and Screen
   Recording privacy panes, with RU/EN/ZH/HI guidance.
 - **End-to-end encryption.** ECDH P-256, PBKDF2-SHA-256 (600,000 iterations),
-  AES-256-GCM for messages and media, per-user key pins with explicit reset.
+  AES-256-GCM for messages, media and new voice notes (Belka 2.60+, key carried in the E2E marker), per-user key pins with explicit reset.
 - **Servers, roles, friends, groups.** Text/voice channels, roles with
   permissions and colors, invites, public servers, server console, artist and
   sponsor badges, badge requests, moderation.
@@ -66,7 +66,7 @@ version: **1.11.0**. Downloads for every platform: <https://checklist2012.github
   byte-budgeted encoding, compact decrypted messages, precomputed timestamps,
   history shrinking and borrowed strings in the UI.
 
-- **People search.** By nickname/name, emoji avatar (“панда”/“panda” → 🐼) and registration number `#1`, `#2`…, matching web, Android and server 2.59.
+- **People search.** By nickname/name, emoji avatar (“панда”/“panda” → 🐼) and registration number `#1`, `#2`…, matching web, Android and server 2.60.1.
 
 ## Screenshots
 

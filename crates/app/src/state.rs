@@ -263,6 +263,12 @@ impl ChatMessage {
                 message.belka_reply_v1
             });
         let voice = serde_json::from_str::<VoiceMessage>(&body).ok();
+        // The voice marker contains the raw blob key; keep it only in `voice`
+        // and never expose it as message text (search, quotes, previews).
+        if voice.is_some() {
+            use zeroize::Zeroize as _;
+            body.zeroize();
+        }
         let file = if voice.is_none() {
             file_card(&body)
         } else {
@@ -287,7 +293,7 @@ impl ChatMessage {
             stamp,
         }
     }
-    fn display_text(&self, language: crate::text::Language) -> String {
+    pub(crate) fn display_text(&self, language: crate::text::Language) -> String {
         if let Some(system) = &self.system {
             let missed = system.status == "missed";
             return language
@@ -444,6 +450,7 @@ pub enum Field {
     Username,
     Password,
     Totp,
+    Bootstrap,
     Draft,
     Search,
     Nickname,
@@ -753,6 +760,7 @@ impl std::fmt::Debug for Ui {
 #[derive(Clone)]
 pub enum AuthFailure {
     Totp(Zeroizing<String>),
+    Bootstrap(String),
     Other(String),
 }
 
@@ -890,6 +898,8 @@ pub struct App {
     pub password: Zeroizing<String>,
     pub totp: Zeroizing<String>,
     pub needs_totp: bool,
+    pub bootstrap_code: Zeroizing<String>,
+    pub needs_bootstrap: bool,
     pub totp_busy: bool,
     pub busy: bool,
     pub status: String,
@@ -1209,6 +1219,8 @@ impl App {
             password: Zeroizing::default(),
             totp: Zeroizing::default(),
             needs_totp: false,
+            bootstrap_code: Zeroizing::default(),
+            needs_bootstrap: false,
             totp_busy: false,
             busy: false,
             status: String::new(),
@@ -1560,6 +1572,9 @@ impl App {
                             .take(6)
                             .collect::<String>(),
                     )
+                }
+                Field::Bootstrap => {
+                    self.bootstrap_code = Zeroizing::new(value.chars().take(128).collect())
                 }
                 Field::Nickname => self.nickname = value.chars().take(32).collect(),
                 Field::RoleColor => {
@@ -4522,6 +4537,7 @@ impl App {
         let name = self.username.trim().to_owned();
         let password = std::mem::take(&mut self.password);
         let totp = std::mem::take(&mut self.totp);
+        let bootstrap = std::mem::take(&mut self.bootstrap_code);
         Task::perform(
             async move {
                 let pins = Arc::new(InstancePins::new(store, settings.network, api.origin()));
@@ -4538,11 +4554,13 @@ impl App {
                     }
                 }
                 let (api, session, mut record) = api
-                    .authenticate(name, password.clone(), register, totp)
+                    .authenticate(name, password.clone(), register, totp, bootstrap)
                     .await
                     .map_err(|e| {
                         if matches!(e, belka_api::Error::Totp) {
                             AuthFailure::Totp(password)
+                        } else if let belka_api::Error::BootstrapRequired(message) = e {
+                            AuthFailure::Bootstrap(message)
                         } else {
                             AuthFailure::Other(e.to_string())
                         }
@@ -4580,12 +4598,21 @@ impl App {
                     "login-totp",
                 ));
             }
+            Err(AuthFailure::Bootstrap(message)) => {
+                self.needs_bootstrap = true;
+                self.status = message;
+                return iced::widget::text_input::focus(iced::widget::text_input::Id::new(
+                    "login-bootstrap",
+                ));
+            }
             Err(AuthFailure::Other(message)) => {
                 self.status = message;
                 return Task::none();
             }
         };
         self.needs_totp = false;
+        self.needs_bootstrap = false;
+        self.bootstrap_code = Zeroizing::default();
         self.settings.endpoint = online.api.origin().to_owned();
         if let Some(store) = &self.store {
             store.allow_restoration(self.settings.network, online.api.origin(), online.saved);
@@ -4642,6 +4669,8 @@ impl App {
         self.busy = false;
         self.totp_busy = false;
         self.needs_totp = false;
+        self.needs_bootstrap = false;
+        self.bootstrap_code = Zeroizing::default();
         self.password = Zeroizing::default();
         self.totp = Zeroizing::default();
         self.stop_call();
@@ -5787,15 +5816,29 @@ impl App {
             return Task::none();
         };
         let api = online.api.clone();
+        let voice = self
+            .messages
+            .iter()
+            .find_map(|item| item.voice.as_ref().filter(|voice| voice.id == id))
+            .cloned();
         let (gen, sequence) = (self.generation, self.playback_sequence);
         self.playing = None;
         self.voice_loading = Some(id);
         self.voice_errors.remove(&id);
         Task::perform(
             async move {
-                api.get_bytes(&format!("/voice-messages/{id}"))
+                let mut bytes = api
+                    .get_bytes(&format!("/voice-messages/{id}"))
                     .await
-                    .map_err(error)
+                    .map_err(error)?;
+                if let Some(key) = voice.as_ref().and_then(|voice| voice.key.as_deref()) {
+                    if bytes.len() > 1_000_028 {
+                        return Err("Invalid encrypted voice message".to_owned());
+                    }
+                    bytes = belka_crypto::open_blob("voice", key, &bytes)
+                        .map_err(error)?;
+                }
+                Ok(bytes)
             },
             move |bytes| Ui::VoiceClip(gen, sequence, id, bytes),
         )
