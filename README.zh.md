@@ -20,7 +20,7 @@
 <p align="center"><a href="README.md">Русский</a> · <a href="README.en.md">English</a> · <strong>中文</strong> · <a href="README.hi.md">हिन्दी</a></p>
 
 Belka Desktop 是用 Rust + iced 编写的原生客户端，不使用 Electron 或 WebView，
-适配 Belka 2.59 服务器（兼容 2.58/2.57）。当前版本 **1.11.0**。
+适配 Belka 2.60.1 服务器。当前版本 **1.11.1**。
 所有平台的下载地址：<https://checklist2012.github.io/belka-yggdrasil/>。
 
 ## 功能
@@ -53,7 +53,7 @@ Belka Desktop 是用 Rust + iced 编写的原生客户端，不使用 Electron �
 - **资源效率**：复用 RGB/JPEG 缓冲、9×16 帧签名、字节预算编码、精简消息
   载荷、预计算时间戳、历史压缩与 UI 字符串借用。
 
-- **用户搜索。** 支持昵称/姓名、表情头像（“панда”/“panda” → 🐼）和注册编号 `#1`、`#2`…，与网页、Android 和 2.59 服务器一致。
+- **用户搜索。**支持昵称/姓名、表情头像别名和注册编号 `#1`、`#2`…；🐼头像支持俄语别名“панда”和英语别名“panda”。
 
 ## 截图
 
