@@ -245,6 +245,48 @@ fn surface(c: Colors, color: Color, rounded: bool) -> impl Fn(&Theme) -> contain
     }
 }
 
+/// 1 px rounded outline built from two filled rounded shapes instead of a
+/// stroked border: iced's 1 px border stroke along small circular corners
+/// rasterizes as a visible staircase ("лесенки"), while filled rounds antialias
+/// cleanly on both wgpu/MSAA and tiny-skia.
+fn ring_box<'a>(
+    c: Colors,
+    size: f32,
+    radius: f32,
+    ring: Color,
+    fill: Color,
+    content: impl Into<Element<'a, Ui>>,
+) -> Element<'a, Ui> {
+    let r = c.radius(radius);
+    container(
+        container(content)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .style(move |_| container::Style {
+                background: Some(fill.into()),
+                border: Border {
+                    radius: (r - 1.0).max(0.0).into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+    )
+    .width(size)
+    .height(size)
+    .padding(1)
+    .style(move |_| container::Style {
+        background: Some(ring.into()),
+        border: Border {
+            radius: r.into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .into()
+}
+
 fn plain_container(c: Colors, color: Color) -> impl Fn(&Theme) -> container::Style {
     flat(c, color)
 }
@@ -2324,20 +2366,14 @@ fn profile_popover<'a>(app: &'a App, profile: &'a belka_protocol::Profile) -> El
     let has_artist_link =
         profile.badge_url.starts_with("https://") || profile.badge_url.starts_with("http://");
 
-    let avatar_box = container(emoji_text(avatar_for(&profile.avatar_emoji, "👤")).size(24))
-        .width(48)
-        .height(48)
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .style(move |_| container::Style {
-            background: Some(c.bg_hover.into()),
-            border: Border {
-                color: c.border,
-                width: 1.0,
-                radius: c.radius(12.0).into(),
-            },
-            ..Default::default()
-        });
+    let avatar_box = ring_box(
+        c,
+        48.0,
+        12.0,
+        c.border,
+        c.bg_hover,
+        emoji_text(avatar_for(&profile.avatar_emoji, "👤")).size(24),
+    );
     let display = if profile.display_name.is_empty() {
         profile.username.clone()
     } else {
@@ -2659,16 +2695,33 @@ fn rail_icon<'a>(
     } else {
         c.text
     };
+    let fill = if selected {
+        mix(c.surface, c.accent, 0.74)
+    } else {
+        c.surface
+    };
     let button = button(
-        container(icon(bytes, glyph, ink))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .center_x(Length::Fill)
-            .center_y(Length::Fill),
+        container(
+            container(icon(bytes, glyph, ink))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(fill.into()),
+            border: Border {
+                radius: c.radius(11.0).into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
     )
     .width(42)
     .height(42)
-    .padding(0)
+    .padding(1)
     .on_press(event)
     .style(server_icon_style(c, selected));
     button.into()
@@ -2682,20 +2735,37 @@ fn rail_text<'a>(
     selected: bool,
 ) -> Element<'a, Ui> {
     let c = Colors::from(app);
+    let fill = if selected {
+        mix(c.surface, c.accent, 0.74)
+    } else {
+        c.surface
+    };
     let button = button(
         container(
-            text(glyph)
-                .size(19)
-                .color(if selected { c.ink } else { c.text }),
+            container(
+                text(glyph)
+                    .size(19)
+                    .color(if selected { c.ink } else { c.text }),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
         )
         .width(Length::Fill)
         .height(Length::Fill)
-        .center_x(Length::Fill)
-        .center_y(Length::Fill),
+        .style(move |_| container::Style {
+            background: Some(fill.into()),
+            border: Border {
+                radius: c.radius(11.0).into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
     )
     .width(42)
     .height(42)
-    .padding(0)
+    .padding(1)
     .on_press(event)
     .style(server_icon_style(c, selected));
     button.into()
@@ -2711,29 +2781,18 @@ fn server_icon_style(
         } else {
             c.surface
         };
-        let fill = match status {
-            button::Status::Hovered => {
-                if selected {
-                    mix(c.surface, c.accent, 0.84)
-                } else {
-                    c.bg_hover
-                }
-            }
-            button::Status::Pressed => mix(base, c.bg, 0.15),
-            button::Status::Disabled => mix(base, c.bg, 0.55),
-            _ => base,
+        let ring = if status == button::Status::Hovered && !selected {
+            c.accent
+        } else {
+            c.border
         };
         button::Style {
-            background: Some(Background::Color(fill)),
+            background: Some(Background::Color(ring)),
             text_color: if selected { c.ink } else { c.text },
             border: Border {
-                color: if status == button::Status::Hovered && !selected {
-                    c.accent
-                } else {
-                    c.border
-                },
-                width: 1.0,
+                width: 0.0,
                 radius: c.radius(12.0).into(),
+                ..Default::default()
             },
             shadow: Shadow::default(),
         }
@@ -2980,13 +3039,7 @@ fn list_avatar<'a>(app: &App, value: &'a str) -> Element<'a, Ui> {
     } else {
         emoji_text(value).size(14).into()
     };
-    container(label)
-        .width(30)
-        .height(30)
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .style(bordered_box(c, c.bg, c.border, 12.0))
-        .into()
+    ring_box(c, 30.0, 12.0, c.border, c.bg, label)
 }
 
 fn action_square<'a>(
@@ -3002,49 +3055,37 @@ fn action_square<'a>(
     } else {
         (c.surface, c.text)
     };
-    let button = button(
-        container(
-            container(text(glyph).size(15).line_height(1.0).color(ink))
-                .center_x(Length::Fill)
-                .center_y(Length::Fill)
-                .padding(iced::Padding {
-                    top: 0.0,
-                    right: 0.0,
-                    bottom: 2.0,
-                    left: 0.0,
-                }),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
+    let ring_color = mix(base_bg, Color::WHITE, 0.07);
+    let glyph: Element<'a, Ui> = container(text(glyph).size(15).line_height(1.0).color(ink))
         .center_x(Length::Fill)
-        .center_y(Length::Fill),
-    )
-    .width(27)
-    .height(27)
-    .padding(0)
-    .on_press(event)
-    .style(move |_, status| {
-        let fill = if status == button::Status::Hovered && accept {
-            c.accent
-        } else if status == button::Status::Hovered {
-            c.bg_hover
-        } else {
-            base_bg
-        };
-        button::Style {
-            background: Some(Background::Color(fill)),
+        .center_y(Length::Fill)
+        .padding(iced::Padding {
+            top: 0.0,
+            right: 0.0,
+            bottom: 2.0,
+            left: 0.0,
+        })
+        .into();
+    let inner = ring_box(c, 25.0, 12.5, Color::TRANSPARENT, base_bg, glyph);
+    let button = button(inner)
+        .width(27)
+        .height(27)
+        .padding(1)
+        .on_press(event)
+        .style(move |_, status| button::Style {
+            background: Some(Background::Color(match status {
+                button::Status::Hovered if accept => c.accent,
+                button::Status::Hovered => c.bg_hover,
+                _ => ring_color,
+            })),
             text_color: ink,
             border: Border {
-                // iced/wgpu blends translucent borders in linear light, which
-                // made a 7% white ring look like a bright jagged outline around
-                // round buttons. Pre-blend in sRGB to match the website's CSS.
-                color: mix(fill, Color::WHITE, 0.07),
-                width: 1.0,
+                width: 0.0,
                 radius: c.radius(13.5).into(),
+                ..Default::default()
             },
             shadow: Shadow::default(),
-        }
-    });
+        });
     tooltip(
         button,
         text(app.language.get(label)).size(12),
@@ -5635,21 +5676,7 @@ fn bubble<'a>(
     let avatar_node: Element<'_, Ui> = if stacked {
         Space::new(32.0, 32.0).into()
     } else {
-        container(emoji_text(avatar_emoji).size(13))
-            .width(32)
-            .height(32)
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center)
-            .style(move |_| container::Style {
-                background: Some(c.surface.into()),
-                border: Border {
-                    color: c.border,
-                    width: 1.0,
-                    radius: c.radius(11.0).into(),
-                },
-                ..Default::default()
-            })
-            .into()
+        ring_box(c, 32.0, 11.0, c.border, c.surface, emoji_text(avatar_emoji).size(13))
     };
     let row = if mine {
         row![msg_body, avatar_node]
@@ -5930,30 +5957,15 @@ fn voice_tile<'a>(
             })
             .into()
     };
-    let avatar_box = container(avatar_content)
-        .width(avatar_size)
-        .height(avatar_size)
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .style(move |_| container::Style {
-            background: Some(
-                if reconnecting {
-                    Color {
-                        a: 0.35,
-                        ..c.bg_hover
-                    }
-                } else {
-                    c.bg_hover
-                }
-                .into(),
-            ),
-            border: Border {
-                color: speaking_border,
-                width: 2.0,
-                radius: c.radius(12.0).into(),
-            },
-            ..Default::default()
-        });
+    let avatar_fill = if reconnecting {
+        Color {
+            a: 0.35,
+            ..c.bg_hover
+        }
+    } else {
+        c.bg_hover
+    };
+    let avatar_box = ring_box(c, avatar_size, 12.0, speaking_border, avatar_fill, avatar_content);
 
     let media_layer: Element<'a, Ui> = if let Some(handle) = handle {
         if is_screen {

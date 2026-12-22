@@ -1,4 +1,4 @@
-# Belka 2.60.1 / Desktop 1.12.0 feature parity matrix
+# Belka 2.60.1 / Desktop 1.12.2 feature parity matrix
 
 This matrix describes the observable behavior of the native Rust desktop client
 relative to the web client (belka-clearnet static assets) and the Android
@@ -400,7 +400,7 @@ When `/rtc-config` reports `mediaTransport: "webrtc"`, the desktop client:
 - See `docs/SUPER_PROMPT_SELF_REGRESSION_100.md` for the full vulnerability
   register, fixes, residual risks and future roadmap.
 
-## Desktop 1.12.0 — Belka 2.60.1 contract, voice E2EE, smooth controls
+## Desktop 1.12.2 — Belka 2.60.1 contract, voice E2EE, smooth controls
 
 - New voice notes are encrypted end to end as `application/vnd.belka.encrypted`
   (12-byte nonce || AES-256-GCM, AAD `["Belka v1", "blob-v1", "voice"]`); the

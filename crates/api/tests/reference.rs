@@ -159,6 +159,21 @@ async fn accounts_messages_and_voice_relay() {
     })
     .await;
     assert_eq!(bob_crypto.decrypt(&TestPins, &message).unwrap(), sent);
+    let (history, history_headers) = bob
+        .get_with_headers::<Vec<Message>>(&format!("/conversations/{dm}/messages"))
+        .await
+        .unwrap();
+    assert!(!history.is_empty(), "conversation history must not be empty");
+    assert!(history.iter().any(|item| {
+        item.id == message.id
+            && bob_crypto.decrypt(&TestPins, item).ok().as_deref() == Some(sent)
+    }));
+    assert_eq!(
+        history_headers
+            .get("x-belka-weekly-history")
+            .and_then(|v| v.to_str().ok()),
+        Some("1")
+    );
     assert!(
         bob.get::<Vec<Conversation>>("/conversations")
             .await

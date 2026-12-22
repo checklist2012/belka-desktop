@@ -268,6 +268,7 @@ impl ChatMessage {
         if voice.is_some() {
             use zeroize::Zeroize as _;
             body.zeroize();
+            body.clear();
         }
         let file = if voice.is_none() {
             file_card(&body)
@@ -581,13 +582,8 @@ pub enum Ui {
     Lists(u64, Arc<Lists>),
     GetConfig,
     Configure(u64, Option<RtcConfig>),
-    Loaded(
-        u64,
-        u64,
-        i64,
-        bool,
-        Result<(Vec<ChatMessage>, Vec<Member>, i64, bool), String>,
-    ),
+    Loaded(u64, u64, i64, bool, Result<(Vec<ChatMessage>, i64, bool), String>),
+    Members(u64, i64, Result<Vec<Member>, String>),
     More,
     Send,
     SentDraft(u64, i64, String, Option<i64>, Result<(), String>),
@@ -2028,7 +2024,7 @@ impl App {
             {
                 self.loading = false;
                 match result {
-                    Ok((messages, members, floor, weekly)) => {
+                    Ok((messages, floor, weekly)) => {
                         if !older {
                             let previous_first = self.messages.first().map(|m| m.wire.id);
                             if floor > self.history_floor {
@@ -2038,12 +2034,20 @@ impl App {
                                 self.history_floor = floor;
                             }
                             self.weekly_history = weekly;
-                            self.members = members;
                             self.older_available = weekly && messages.len() == 100;
                         } else {
                             self.older_available = messages.len() == 100;
                         }
-                        let floor = self.history_floor;
+                        let mut floor = self.history_floor;
+                        // A stale local/weekly floor must never blank a chat
+                        // whose server still returns readable messages.
+                        if !older
+                            && !messages.is_empty()
+                            && messages.iter().all(|item| item.wire.id < floor)
+                        {
+                            self.history_floor = 0;
+                            floor = 0;
+                        }
                         let mut preview_tasks = Vec::new();
                         for item in messages {
                             if item.wire.id < floor {
@@ -2072,6 +2076,13 @@ impl App {
                         return Task::batch(tasks);
                     }
                     Err(e) => self.message_status = e,
+                }
+            }
+            Ui::Members(gen, id, result)
+                if gen == self.generation && self.room() == Some(id) =>
+            {
+                if let Ok(members) = result {
+                    self.members = members;
                 }
             }
             Ui::More => {
@@ -4917,14 +4928,17 @@ impl App {
         self.panel = Panel::Chat;
         self.active = Some((id, label));
         self.status.clear();
-        Task::batch([self.load_chat(id, false), self.mark_read()])
+        Task::batch([
+            self.load_chat(id, false),
+            self.load_members(id),
+            self.mark_read(),
+        ])
     }
 
     fn load_chat(&mut self, id: i64, older: bool) -> Task<Ui> {
         let Some(online) = self.online.clone() else {
             return Task::none();
         };
-        let server_id = self.server;
         let mut path = format!("/conversations/{id}/messages");
         if older {
             if self.loading {
@@ -4940,20 +4954,11 @@ impl App {
         let (gen, rev) = (self.generation, self.revision);
         Task::perform(
             async move {
-                let (messages, members) =
-                    tokio::join!(online.api.get_with_headers::<Vec<Message>>(&path), async {
-                        if older {
-                            Ok(Vec::new())
-                        } else if let Some(server) = server_id {
-                            online.api.get(&format!("/servers/{server}/members")).await
-                        } else {
-                            online
-                                .api
-                                .get(&format!("/conversations/{id}/members"))
-                                .await
-                        }
-                    });
-                let (messages, headers) = messages.map_err(error)?;
+                let (messages, headers) = online
+                    .api
+                    .get_with_headers::<Vec<Message>>(&path)
+                    .await
+                    .map_err(error)?;
                 let floor = headers
                     .get("x-belka-history-floor")
                     .and_then(|value| value.to_str().ok())
@@ -4967,9 +4972,30 @@ impl App {
                     .into_iter()
                     .map(|m| ChatMessage::new(&m, &online))
                     .collect();
-                Ok((messages, members.unwrap_or_default(), floor, weekly))
+                Ok((messages, floor, weekly))
             },
             move |result| Ui::Loaded(gen, rev, id, older, result),
+        )
+    }
+
+    /// Участники загружаются отдельно от истории: медленный/отказавший
+    /// `/members` не задерживает и не прячет сообщения открытого чата.
+    fn load_members(&self, id: i64) -> Task<Ui> {
+        let Some(online) = self.online.clone() else {
+            return Task::none();
+        };
+        let server_id = self.server;
+        let gen = self.generation;
+        Task::perform(
+            async move {
+                if let Some(server) = server_id {
+                    online.api.get(&format!("/servers/{server}/members")).await
+                } else {
+                    online.api.get(&format!("/conversations/{id}/members")).await
+                }
+                .map_err(error)
+            },
+            move |result| Ui::Members(gen, id, result),
         )
     }
 
@@ -5859,6 +5885,7 @@ impl App {
                         self.refresh(),
                         self.directory(),
                         self.load_chat(room, false),
+                        self.load_members(room),
                     ];
                     if let Some(server) = self.server {
                         tasks.push(self.load_roles(server));
@@ -5931,6 +5958,9 @@ impl App {
                             message_scroll(),
                             scrollable::RelativeOffset::END,
                         ));
+                    }
+                    if self.messages.is_empty() && !self.loading {
+                        tasks.push(self.load_chat(message.conversation_id, false));
                     }
                 }
                 if notify_other {
