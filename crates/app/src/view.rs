@@ -11903,7 +11903,7 @@ mod history_layout_tests {
                 role_select_choice(&app, vec![choice.clone()], Some(choice), |_| Ui::Noop);
             let member = console_row(&app, row![text("Test"), control].into());
             assert!(!member.as_widget().size_hint().height.is_fill());
-            let _ = clean_scrollable(column![member].width(Length::Fill));
+            let _ = clean_scrollable(iced::widget::column![member].width(Length::Fill));
         }
     }
 }
