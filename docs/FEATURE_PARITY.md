@@ -1,4 +1,4 @@
-# Belka 2.60.1 / Desktop 1.12.2 feature parity matrix
+# Belka 2.60.1 / Desktop 1.12.3 feature parity matrix
 
 This matrix describes the observable behavior of the native Rust desktop client
 relative to the web client (belka-clearnet static assets) and the Android
@@ -440,3 +440,22 @@ When `/rtc-config` reports `mediaTransport: "webrtc"`, the desktop client:
   through `/call-invites` and open the channel on accept, DM/group additions
   through `call_add` and `call_moved`. Invites are cross-client compatible
   (PC/web ↔ Android).
+
+
+## Desktop 1.12.3 — history layout and role controls
+
+- Call history cards retain their fixed 38 px icon size so they cannot make
+  an unbounded vertical message scrollable expand to Fill height.
+- Loading an additional history page no longer replaces the visible list with
+  a stack overlay; the header indicates loading while existing history stays
+  visible and interactive.
+- Server console rows use two filled rounded rectangles rather than stroked
+  borders. Role selection keeps the native picker with stroke-free rendering.
+- All hover hints use a shared passive iced widget with a 500 ms delay, an
+  adaptive system appearance, edge-aware placement outside the hovered control,
+  and dismissal on click/scroll. KDE reads its tooltip palette; other platforms
+  use system light/dark preferences with appropriate fonts, padding and colors.
+  Appearance is initialized at application launch; hints are not native OS windows.
+- Added layout regression tests using mixed history and the console role picker,
+  and hover-state, placement, and KDE palette parsing tests.
+- Server 2.60.1 / E2EE protocol, target platforms and release assets are unchanged.

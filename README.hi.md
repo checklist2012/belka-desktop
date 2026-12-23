@@ -20,7 +20,7 @@
 <p align="center"><a href="README.md">Русский</a> · <a href="README.en.md">English</a> · <a href="README.zh.md">中文</a> · <strong>हिन्दी</strong></p>
 
 Belka Desktop Rust + iced में लिखा नेटिव क्लाइंट है (Electron/WebView नहीं),
-Belka 2.60.1 सर्वर (2.60 संगत) के लिए। वर्तमान संस्करण **1.12.2**।
+Belka 2.60.1 सर्वर (2.60 संगत) के लिए। वर्तमान संस्करण **1.12.3**।
 सभी प्लेटफ़ॉर्म डाउनलोड: <https://checklist2012.github.io/belka-yggdrasil/>।
 
 ## विशेषताएँ

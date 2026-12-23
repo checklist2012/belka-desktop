@@ -1193,6 +1193,11 @@ impl App {
         Self::with_store(Store::open().ok().map(Arc::new))
     }
 
+    #[cfg(test)]
+    pub(crate) fn for_view_test() -> Self {
+        Self::with_store(None).0
+    }
+
     fn with_store(store: Option<Arc<Store>>) -> (Self, Task<Ui>) {
         let mut settings = store
             .as_ref()

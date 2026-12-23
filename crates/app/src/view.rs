@@ -6,13 +6,14 @@ use iced::{
     font::Weight,
     widget::{
         button, checkbox, column, container, horizontal_space, image, mouse_area, pick_list, row,
-        scrollable, slider, stack, svg, text_input, tooltip, Space,
+        scrollable, slider, stack, svg, text_input, Space,
     },
     Alignment, Background, Border, Color, ContentFit, Element, Length, Shadow, Theme,
 };
 
 use crate::{
     connection::{default_endpoint, network_name},
+    hint::{hint, Position as HintPosition},
     state::{
         effective_presence, Action, App, Call, CallPhase, ChatMessage, ConsoleTab, Dialog, Field,
         Panel, ProfileAnchor, PromptAction, PromptState, Startup, TotpAction, Ui,
@@ -762,10 +763,10 @@ fn icon_button<'a>(
     .padding(0)
     .on_press_maybe(event)
     .style(button_style(c, kind));
-    tooltip(
+    hint(
         button,
-        text(app.language.get(label)).size(12),
-        tooltip::Position::Top,
+        app.language.get(label),
+        HintPosition::Top,
     )
     .into()
 }
@@ -800,10 +801,10 @@ fn glyph_button<'a>(
         .padding(0)
         .on_press_maybe(event)
         .style(button_style(c, kind));
-    tooltip(
+    hint(
         button,
-        text(app.language.get(label)).size(12),
-        tooltip::Position::Top,
+        app.language.get(label),
+        HintPosition::Top,
     )
     .into()
 }
@@ -826,10 +827,10 @@ fn call_control<'a>(
         .padding([8, 13])
         .on_press_maybe(event)
         .style(call_control_style(c, kind));
-    tooltip(
+    hint(
         button,
-        text(app.language.get(label)).size(12),
-        tooltip::Position::Top,
+        app.language.get(label),
+        HintPosition::Top,
     )
     .into()
 }
@@ -956,6 +957,50 @@ fn select_choice<'a>(
             selected_text_color: c.text,
             selected_background: c.bg_hover.into(),
         })
+}
+
+/// Keep the native picker and its keyboard/mouse handling, but avoid the
+/// rounded stroke in both the role field and its popup.
+fn role_select_choice<'a>(
+    app: &App,
+    options: Vec<Choice>,
+    selected: Option<Choice>,
+    on_select: impl Fn(Choice) -> Ui + 'a,
+) -> Element<'a, Ui> {
+    let c = Colors::from(app);
+    let radius = c.radius;
+    let picker = select_choice(app, options, selected, on_select)
+        .width(Length::Fill)
+        .style(move |_, status| pick_list::Style {
+            text_color: c.text,
+            placeholder_color: c.muted,
+            handle_color: c.muted,
+            background: if matches!(
+                status,
+                pick_list::Status::Hovered | pick_list::Status::Opened
+            ) {
+                mix(c.bg, c.accent, 0.12).into()
+            } else {
+                c.bg.into()
+            },
+            border: Border::default().rounded((radius - 1.0).max(0.0)),
+        })
+        .menu_style(move |_| iced::overlay::menu::Style {
+            background: c.raised.into(),
+            border: Border::default().rounded(radius),
+            text_color: c.text,
+            selected_text_color: c.text,
+            selected_background: c.bg_hover.into(),
+        });
+    container(picker)
+        .width(190)
+        .padding(1)
+        .style(move |_| container::Style {
+            background: Some(c.border.into()),
+            border: Border::default().rounded(radius),
+            ..Default::default()
+        })
+        .into()
 }
 
 fn check<'a>(
@@ -1170,10 +1215,10 @@ fn dot<'a>(app: &App, presence: &str) -> Element<'a, Ui> {
         "online" => "Online",
         _ => "Offline",
     };
-    tooltip(
+    hint(
         mark,
-        text(app.language.get(key)).size(12),
-        tooltip::Position::Top,
+        app.language.get(key),
+        HintPosition::Right,
     )
     .into()
 }
@@ -2243,10 +2288,10 @@ fn return_to_call_layer(app: &App) -> Option<Element<'_, Ui>> {
         shadow: Shadow::default(),
     });
     Some(
-        container(tooltip(
+        container(hint(
             button,
-            text(app.language.get("Return to call")).size(12),
-            tooltip::Position::Left,
+            app.language.get("Return to call"),
+            HintPosition::Left,
         ))
         .width(Length::Fill)
         .height(Length::Fill)
@@ -2879,10 +2924,10 @@ fn account_icon_button<'a>(
             shadow: Shadow::default(),
         }
     });
-    tooltip(
+    hint(
         button,
-        text(app.language.get(label)).size(12),
-        tooltip::Position::Top,
+        app.language.get(label),
+        HintPosition::Bottom,
     )
     .into()
 }
@@ -3086,10 +3131,10 @@ fn action_square<'a>(
             },
             shadow: Shadow::default(),
         });
-    tooltip(
+    hint(
         button,
-        text(app.language.get(label)).size(12),
-        tooltip::Position::Top,
+        app.language.get(label),
+        HintPosition::Right,
     )
     .into()
 }
@@ -3170,10 +3215,10 @@ fn sidebar(app: &App) -> Element<'_, Ui> {
                 }))),
                 false,
             );
-            head = head.push(horizontal_space()).push(tooltip(
+            head = head.push(horizontal_space()).push(hint(
                 plus,
-                text(t.get("Create text channel")).size(12),
-                tooltip::Position::Top,
+                t.get("Create text channel"),
+                HintPosition::Top,
             ));
         }
         content = content.push(
@@ -3985,10 +4030,10 @@ fn sidebar(app: &App) -> Element<'_, Ui> {
             }
         })
         .unwrap_or_else(|| t.get("Open profile").to_owned());
-    let current_user = tooltip(
+    let current_user = hint(
         identity_button,
-        text(identity_tip).size(12),
-        tooltip::Position::Top,
+        identity_tip,
+        HintPosition::Right,
     );
     let identity_row = container(
         row![
@@ -4327,12 +4372,56 @@ fn composer_icon<'a>(
             ButtonKind::Plain
         },
     ));
-    tooltip(
+    hint(
         container(button).padding(iced::Padding::default().left(6)),
-        text(app.language.get(label)).size(12),
-        tooltip::Position::Top,
+        app.language.get(label),
+        HintPosition::Top,
     )
     .into()
+}
+
+/// Keep the same scrollable widget (and its state) when refreshing an
+/// already populated conversation. Its contents must never request Fill height.
+fn message_history<'a>(
+    app: &'a App,
+    gap: f32,
+    hpad: f32,
+    max_message: f32,
+) -> scrollable::Scrollable<'a, Ui> {
+    let mut previous: Option<&ChatMessage> = None;
+    let mut messages = column![].spacing(0).width(Length::Fill);
+    let mut first = true;
+    for item in &app.messages {
+        let stacked = previous.is_some_and(|p| {
+            p.wire.id > 0
+                && item.wire.id > 0
+                && p.wire.sender.user_id > 0
+                && item.wire.sender.user_id > 0
+                && p.wire.sender.user_id == item.wire.sender.user_id
+                && item.reply.is_none()
+        });
+        if !first {
+            let spacer = if stacked { (gap - 6.0).max(0.0) } else { gap };
+            messages = messages.push(Space::new(0.0, spacer));
+        }
+        first = false;
+        messages = messages.push(bubble(app, item, stacked, max_message));
+        previous = Some(item);
+    }
+    chat_scrollable(
+        container(messages)
+            .padding(iced::Padding {
+                top: 24.0,
+                right: hpad,
+                bottom: 24.0,
+                left: hpad,
+            })
+            .width(Length::Fill),
+    )
+    .on_scroll(|viewport| Ui::MessagesScrolled(viewport.relative_offset().y))
+    .id(scrollable::Id::new("messages"))
+    .height(Length::Fill)
+    .width(Length::Fill)
 }
 
 fn chat<'a>(app: &'a App) -> Element<'a, Ui> {
@@ -4382,7 +4471,13 @@ fn chat<'a>(app: &'a App) -> Element<'a, Ui> {
         t.get("End-to-end encryption").to_owned()
     };
     if app.loading && active.is_some() {
-        subtitle.clear();
+        if app.messages.is_empty() {
+            subtitle.clear();
+        } else {
+            // Keep the existing history interactive while a page is fetched.
+            subtitle.push_str(" · ");
+            subtitle.push_str(t.get("Loading…"));
+        }
     }
 
     let mut tools = row![].spacing(12).align_y(Alignment::Center);
@@ -4628,87 +4723,7 @@ fn chat<'a>(app: &'a App) -> Element<'a, Ui> {
         .style(flat(c, c.bg))
         .into()
     } else {
-        let mut previous: Option<&ChatMessage> = None;
-        let mut messages = column![].spacing(0).width(Length::Fill);
-        let mut first = true;
-        for item in &app.messages {
-            let stacked = previous.is_some_and(|p| {
-                p.wire.id > 0
-                    && item.wire.id > 0
-                    && p.wire.sender.user_id > 0
-                    && item.wire.sender.user_id > 0
-                    && p.wire.sender.user_id == item.wire.sender.user_id
-                    && item.reply.is_none()
-            });
-            if !first {
-                let spacer = if stacked { (gap - 6.0).max(0.0) } else { gap };
-                messages = messages.push(Space::new(0.0, spacer));
-            }
-            first = false;
-            messages = messages.push(bubble(app, item, stacked, max_message));
-            previous = Some(item);
-        }
-        let list = chat_scrollable(
-            container(messages)
-                .padding(iced::Padding {
-                    top: 24.0,
-                    right: hpad,
-                    bottom: 24.0,
-                    left: hpad,
-                })
-                .width(Length::Fill),
-        )
-        .on_scroll(|viewport| Ui::MessagesScrolled(viewport.relative_offset().y))
-        .id(scrollable::Id::new("messages"))
-        .height(Length::Fill)
-        .width(Length::Fill);
-        if app.loading {
-            let dots = |phase: f32| -> Element<'a, Ui> {
-                let alpha = 0.35 + 0.65 * ((app.anim * 0.9 + phase).sin() + 1.0) / 2.0;
-                container(Space::new(9.0, 9.0))
-                    .style(move |_| container::Style {
-                        background: Some(
-                            Color {
-                                a: alpha,
-                                ..c.accent
-                            }
-                            .into(),
-                        ),
-                        border: Border::default().rounded(c.radius(9.0)),
-                        ..Default::default()
-                    })
-                    .into()
-            };
-            let overlay: Element<'a, Ui> = container(
-                container(
-                    column![row![dots(0.0), dots(1.1), dots(2.2)]
-                        .spacing(7)
-                        .align_y(Alignment::Center),]
-                    .align_x(Alignment::Center),
-                )
-                .padding([12, 16])
-                .style(move |_| container::Style {
-                    background: Some(Color { a: 0.55, ..c.bg }.into()),
-                    border: Border {
-                        color: c.border,
-                        width: 1.0,
-                        radius: c.radius(12.0).into(),
-                    },
-                    ..Default::default()
-                }),
-            )
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
-            .into();
-            stack![list, overlay]
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into()
-        } else {
-            list.into()
-        }
+        message_history(app, gap, hpad, max_message).into()
     };
     main = main.push(messages_area);
 
@@ -5367,11 +5382,13 @@ fn call_embed_card<'a>(
     } else {
         mix(c.border, c.accent, 0.32)
     };
+    // center_y(Fill) replaces the fixed height, then Row/Column propagate
+    // Fill into the unbounded history scrollable. Keep call cards intrinsic.
     let icon_box = container(icon(svg_bytes!("phone"), 20, tint))
         .width(38)
         .height(38)
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
         .style(move |_| container::Style {
             background: Some(mix(c.surface, tint, 0.14).into()),
             border: Border {
@@ -5893,10 +5910,10 @@ fn toolbar_button<'a>(
     .padding(0)
     .on_press_maybe(event)
     .style(toolbar_style(c, pressed));
-    tooltip(
+    hint(
         button,
-        text(app.language.get(label)).size(12),
-        tooltip::Position::Top,
+        app.language.get(label),
+        HintPosition::Top,
     )
     .into()
 }
@@ -6060,10 +6077,10 @@ fn voice_tile<'a>(
         } else {
             (svg_bytes!("mic_off"), "Muted for you", rgb(0xff9aa7))
         };
-        name_row = name_row.push(tooltip(
+        name_row = name_row.push(hint(
             icon(bytes, 15, tint),
-            text(t.get(title_key)).size(12),
-            tooltip::Position::Top,
+            t.get(title_key),
+            HintPosition::Bottom,
         ));
     }
     let name_pill =
@@ -6678,10 +6695,10 @@ fn call<'a>(app: &'a App) -> Element<'a, Ui> {
             .on_press(Ui::Ptt(true))
             .on_release(Ui::Ptt(false))
             .on_exit(Ui::Ptt(false));
-            buttons = buttons.push(tooltip(
+            buttons = buttons.push(hint(
                 ptt,
-                text(t.get("Hold to talk")).size(12),
-                tooltip::Position::Top,
+                t.get("Hold to talk"),
+                HintPosition::Top,
             ));
         }
         let can_capture = call.video_ready();
@@ -6770,7 +6787,7 @@ fn call<'a>(app: &'a App) -> Element<'a, Ui> {
         };
         Some(
             container(
-                container(tooltip(
+                container(hint(
                     button(
                         container(icon(svg_bytes!("grid"), 18, rgb(0x8be5ba)))
                             .width(Length::Fill)
@@ -6815,8 +6832,8 @@ fn call<'a>(app: &'a App) -> Element<'a, Ui> {
                             },
                         }
                     }),
-                    text(t.get(label_key)).size(12),
-                    tooltip::Position::Bottom,
+                    t.get(label_key),
+                    HintPosition::Bottom,
                 ))
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -7398,7 +7415,7 @@ fn settings(app: &App) -> Element<'_, Ui> {
     };
     let drawer_width = (app.window_width * 0.92).min(400.0).max(300.0);
 
-    let close = tooltip(
+    let close = hint(
         button(
             container(text("×").size(22).line_height(1.0).color(c.text))
                 .width(38)
@@ -7428,8 +7445,8 @@ fn settings(app: &App) -> Element<'_, Ui> {
             },
             shadow: Shadow::default(),
         }),
-        text(t.get("Close")).size(12),
-        tooltip::Position::Bottom,
+        t.get("Close"),
+        HintPosition::Bottom,
     );
     let header = container(
         row![
@@ -7656,10 +7673,10 @@ fn settings(app: &App) -> Element<'_, Ui> {
                 },
                 shadow: Shadow::default(),
             });
-        swatches = swatches.push(tooltip(
+        swatches = swatches.push(hint(
             swatch,
-            text(t.get(title)).size(12),
-            tooltip::Position::Top,
+            t.get(title),
+            HintPosition::Top,
         ));
     }
     sections = sections.push(settings_section(
@@ -8109,19 +8126,28 @@ fn settings(app: &App) -> Element<'_, Ui> {
 
 fn console_row<'a>(app: &App, content: Element<'a, Ui>) -> Element<'a, Ui> {
     let c = Colors::from(app);
-    container(content)
-        .padding([8, 10])
-        .width(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(Color::from_rgba(1.0, 1.0, 1.0, 0.02).into()),
-            border: Border {
-                color: c.border,
-                width: 1.0,
-                radius: c.radius(14.0).into(),
-            },
-            ..Default::default()
-        })
-        .into()
+    let radius = c.radius(14.0);
+    // The member/role list was still using iced's stroked 1px rounded border.
+    // Use two opaque filled quads, like ring_box, but with intrinsic height.
+    // Reserve the original total padding (8px vertical, 10px horizontal).
+    container(
+        container(content)
+            .padding([7, 9])
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(c.raised.into()),
+                border: Border::default().rounded((radius - 1.0).max(0.0)),
+                ..Default::default()
+            }),
+    )
+    .padding(1)
+    .width(Length::Fill)
+    .style(move |_| container::Style {
+        background: Some(c.border.into()),
+        border: Border::default().rounded(radius),
+        ..Default::default()
+    })
+    .into()
 }
 
 fn console_status_line<'a>(app: &'a App, message: &'a str, error: bool) -> Element<'a, Ui> {
@@ -11173,15 +11199,14 @@ fn modal<'a>(app: &'a App, dialog: &'a Dialog) -> (Element<'a, Ui>, f32) {
                                     );
                                 } else {
                                     actions = actions.push(
-                                        select_choice(app, options, selected, move |choice| {
+                                        role_select_choice(app, options, selected, move |choice| {
                                             let role_id = choice.value.parse::<i64>().ok();
                                             Ui::Run(Action::AssignRole(
                                                 server.id,
                                                 member.user_id,
                                                 role_id,
                                             ))
-                                        })
-                                        .width(190),
+                                        }),
                                     );
                                 }
                             } else if let Some(role_name) = &member.role_name {
@@ -11734,5 +11759,151 @@ fn kind_label(kind: &str) -> &'static str {
         "sponsor" => "Sponsor",
         "tester" => "Tester",
         _ => "Artist",
+    }
+}
+
+#[cfg(test)]
+mod history_layout_tests {
+    use super::*;
+    use belka_protocol::{
+        InvitePreview, Message, Payload, Peer, Reaction, Reply, SystemMessage, VoiceMessage,
+    };
+
+    fn sample(id: i64) -> ChatMessage {
+        ChatMessage {
+            wire: Message {
+                id,
+                conversation_id: 1,
+                sender: Peer {
+                    user_id: 2,
+                    username: "test".into(),
+                    crypto_public_key: String::new(),
+                    avatar_emoji: "🐼".into(),
+                },
+                display_name: "Test".into(),
+                avatar_emoji: "🐼".into(),
+                payload: Payload {
+                    version: 0,
+                    iv: String::new(),
+                    ciphertext: String::new(),
+                    envelopes: vec![],
+                },
+                created_at: 1,
+                reactions: vec![],
+                role_color: None,
+                badge: None,
+                system: None,
+            },
+            body: "A normal chat message".into(),
+            reply: None,
+            voice: None,
+            file: None,
+            invite_codes: vec![],
+            invite_only: false,
+            error: false,
+            system: None,
+            stamp: "12:00".into(),
+        }
+    }
+
+    fn call_message(id: i64, status: &str) -> ChatMessage {
+        let mut item = sample(id);
+        item.body.clear();
+        let system = SystemMessage {
+            kind: "call".into(),
+            status: status.into(),
+            duration: 42,
+            caller_id: 2,
+            caller_name: "Test".into(),
+            group: false,
+        };
+        item.wire.system = Some(system.clone());
+        item.system = Some(system);
+        item
+    }
+
+    #[test]
+    fn mixed_history_never_fills_the_unbounded_scroll_axis() {
+        let mut app = App::for_view_test();
+        app.active = Some((1, "Test".into()));
+        let mut reply = sample(3);
+        reply.reply = Some(Reply {
+            id: 1,
+            author: "Test".into(),
+            text: "Quoted message".into(),
+        });
+        reply.wire.reactions.push(Reaction {
+            emoji: "👍".into(),
+            count: 1,
+            selected: true,
+        });
+        let mut voice = sample(5);
+        voice.voice = Some(VoiceMessage {
+            id: 5,
+            dur: 10,
+            key: None,
+            mime: None,
+        });
+        let mut file = sample(6);
+        file.file = Some(crate::state::FileCard {
+            name: "test.txt".into(),
+            size: "1 KB".into(),
+            url: "https://example.com/test.txt".into(),
+            previewable: true,
+        });
+        let mut invite = sample(7);
+        invite.invite_only = true;
+        invite.invite_codes.push("test-code".into());
+        app.invite_previews.insert(
+            "test-code".into(),
+            InvitePreview {
+                server_name: "Test server".into(),
+                member_count: 2,
+                ..Default::default()
+            },
+        );
+        app.messages = vec![
+            sample(1),
+            call_message(2, "missed"),
+            reply,
+            call_message(4, "ended"),
+            voice,
+            file,
+            invite,
+            sample(8),
+        ];
+
+        for square in [false, true] {
+            app.settings.square = square;
+            for (index, item) in app.messages.iter().enumerate() {
+                let element = bubble(&app, item, false, 480.0);
+                assert!(
+                    !element.as_widget().size_hint().height.is_fill(),
+                    "message {index} requested Fill height"
+                );
+            }
+            // Scrollable::new itself asserts this contract in debug builds.
+            let _ = message_history(&app, 10.0, 24.0, 480.0);
+            // Rendering a populated chat during a refresh uses the same
+            // scrollable hierarchy as rendering it after loading completes.
+            for loading in [true, false] {
+                app.loading = loading;
+                let _ = chat(&app);
+            }
+        }
+    }
+
+    #[test]
+    fn role_controls_keep_intrinsic_height_in_console_scrollables() {
+        let mut app = App::for_view_test();
+        for square in [false, true] {
+            app.settings.square = square;
+            let choice = Choice::new("Member", "1");
+            let control =
+                role_select_choice(&app, vec![choice.clone()], Some(choice), |_| Ui::Noop);
+            let member = console_row(&app, row![text("Test"), control].into());
+            assert!(!member.as_widget().size_hint().height.is_fill());
+            let _ = clean_scrollable(column![member].width(Length::Fill));
+        }
     }
 }

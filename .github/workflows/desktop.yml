@@ -14,7 +14,7 @@ env:
   CMAKE_POLICY_VERSION_MINIMUM: '3.5'
   MACOSX_DEPLOYMENT_TARGET: '11.0'
   YGGSTACK_REV: dd5b2b2356da8dd8330ccdf6e9f6a83eef24ff63
-  BELKA_VERSION: '1.12.2'
+  BELKA_VERSION: '1.12.3'
 
 jobs:
   check:
@@ -315,5 +315,14 @@ jobs:
         run: |
           cp docs/FEATURE_PARITY.md dist/FEATURE_PARITY.md
           (cd dist && sha256sum Belka-* > ALL_SHA256SUMS)
+          # Never publish an incomplete multi-platform release.
+          for asset in \
+            ALL_SHA256SUMS Belka-macos-arm64.zip Belka-macos-x64.zip \
+            Belka-Windows-x86_64.msi Belka-Windows-x86_64.wixpdb \
+            Belka-Windows-x86_64.zip Belka-x86_64.AppImage \
+            FEATURE_PARITY.md SHA256SUMS THIRD_PARTY_NOTICES \
+            yggstack-source-dd5b2b2.tar.gz yggstack.LICENSE; do
+            test -s "dist/$asset" || { echo "Missing or empty release asset: $asset"; exit 1; }
+          done
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "Belka Desktop $GITHUB_REF_NAME" \
             --notes-file RELEASE_NOTES.md dist/*

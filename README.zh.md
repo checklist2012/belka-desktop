@@ -20,7 +20,7 @@
 <p align="center"><a href="README.md">Русский</a> · <a href="README.en.md">English</a> · <strong>中文</strong> · <a href="README.hi.md">हिन्दी</a></p>
 
 Belka Desktop 是用 Rust + iced 编写的原生客户端，不使用 Electron 或 WebView，
-适配 Belka 2.60.1 服务器。当前版本 **1.12.2**。
+适配 Belka 2.60.1 服务器。当前版本 **1.12.3**。
 所有平台的下载地址：<https://checklist2012.github.io/belka-yggdrasil/>。
 
 ## 功能

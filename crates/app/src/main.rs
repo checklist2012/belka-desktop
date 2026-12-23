@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod connection;
+mod hint;
 mod state;
 mod store;
 mod text;
@@ -23,6 +24,7 @@ fn main() -> iced::Result {
                 .unwrap_or_else(|_| "belka_ws=warn".into()),
         )
         .init();
+    hint::initialize();
     let app = application("Belka", state::App::update, view::view)
         // MSAA для скруглённых форм: без него радиусы кнопок и аватарок
         // на ПК выглядят ступенчатыми.
