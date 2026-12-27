@@ -1,3 +1,8 @@
+# Belka Desktop 1.12.5
+
+- Fix WebRTC signal ownership compilation error.
+- Includes audio and notification fixes from 1.12.4.
+
 # Belka Desktop 1.12.4
 
 - Initialize macOS notifications with the packaged Belka bundle identifier.
