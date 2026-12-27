@@ -12,7 +12,7 @@ use belka_media::{video, Controls, Notice, Relay};
 use belka_protocol::{
     AdminSettings, CallEvent, Channel, Command, Conversation, Event, Friend, Instance, Invitation,
     Member, Message, Network, Peer, Presence, Profile, PublicStats, Reply, ReplyMessage, RtcConfig,
-    Server, ServerPermissions, SystemMessage, UpdateCheck, VoiceMessage, VoiceRoster,
+    Server, ServerPermissions, SystemMessage, UpdateCheck, VoiceMessage, VoiceRoster, VoiceSignal,
 };
 use iced::{event, keyboard, widget::scrollable, window, Subscription, Task};
 use serde_json::{json, Value};
@@ -425,6 +425,7 @@ pub struct Call {
     pub screen_monitor: u32,
     pub playback: belka_media::Playback,
     rtc_users: Vec<i64>,
+    rtc_pending_signals: Vec<VoiceSignal>,
     media_state_sent: HashMap<i64, (bool, bool)>,
     screen_watch_sent: HashSet<i64>,
     pub admin_muted: bool,
@@ -6453,8 +6454,19 @@ impl App {
                         }
                     }
                 } else if signal.signal.get("rtc").is_some() {
-                    if let Some(rtc) = &self.rtc {
-                        let _ = rtc.send(belka_webrtc::Input::Signal(signal.clone()));
+                    if let Some(call) = &mut self.call {
+                        if call.room == signal.conversation_id {
+                            if let Some(rtc) = &self.rtc {
+                                if rtc.send(belka_webrtc::Input::Signal(signal.clone())).is_ok() {
+                                    return Task::none();
+                                }
+                            }
+                            // The other client can send its SDP before the media
+                            // ticket / RTC configuration reaches this client.
+                            if call.rtc_pending_signals.len() < 256 {
+                                call.rtc_pending_signals.push(signal);
+                            }
+                        }
                     }
                 }
             }
@@ -7053,10 +7065,13 @@ impl App {
         let capture = call.rtc_capture.subscribe();
         let controls = self.controls.clone();
         let _ = tx.send(belka_webrtc::Input::Roster(call.rtc_users.clone()));
-        self.rtc = Some(tx);
         if let Some(call) = &mut self.call {
             call.rtc_enabled = true;
+            for signal in call.rtc_pending_signals.drain(..) {
+                let _ = tx.send(belka_webrtc::Input::Signal(signal));
+            }
         }
+        self.rtc = Some(tx);
         self.rtc_audio = Some(tokio::spawn(async move {
             while let Some(frame) = audio.recv().await {
                 playback.rtc(frame.peer, frame.received, frame.samples);
@@ -7069,8 +7084,11 @@ impl App {
                 samples: capture,
                 enabled,
             };
-            let _ =
-                belka_webrtc::send_receive(room, id, servers, rx, control, samples, local).await;
+            if let Err(error) =
+                belka_webrtc::send_receive(room, id, servers, rx, control, samples, local).await
+            {
+                eprintln!("Belka RTC session failed: {error}");
+            }
         });
     }
 
@@ -7851,6 +7869,7 @@ impl Call {
             screen_monitor: u32::MAX,
             playback: belka_media::Playback::default(),
             rtc_users: Vec::new(),
+            rtc_pending_signals: Vec::new(),
             media_state_sent: HashMap::new(),
             screen_watch_sent: HashSet::new(),
             admin_muted: false,

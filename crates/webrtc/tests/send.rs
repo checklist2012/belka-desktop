@@ -104,6 +104,7 @@ async fn send_receive_advertises_send_caps_and_transmits_local_audio() {
                         assert_eq!(sdp.sdp_type, RTCSdpType::Offer);
                         assert!(!sdp.sdp.contains("a=recvonly"));
                         assert!(sdp.sdp.contains("a=sendrecv"));
+                        assert!(sdp.sdp.contains("opus/48000/2"));
                         remote.set_remote_description(sdp).await.unwrap();
                         for ice in pending_ice.drain(..) {
                             let _ = remote.add_ice_candidate(ice).await;

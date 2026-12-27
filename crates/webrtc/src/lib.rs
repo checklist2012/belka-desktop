@@ -174,8 +174,8 @@ async fn run(
             input = inbound.recv() => match input {
                 Some(Input::Roster(roster)) => receiver.roster(&roster).await,
                 Some(Input::Signal(signal)) => {
-                    if receiver.signal(signal).await.is_err() {
-                        tracing::debug!(target: "belka_rtc", room, "RTC signaling rejected; relay remains available");
+                    if let Err(error) = receiver.signal(signal).await {
+                        tracing::warn!(target: "belka_rtc", room, %error, "RTC signaling rejected; relay remains available");
                     }
                 }
                 None => break,
@@ -328,21 +328,24 @@ impl Receiver {
             // remote answerer receives the mirrored stream and its own audio
             // arrives on the mirrored receiver.
             let track = Arc::new(TrackLocalStaticSample::new(
-                RTCRtpCodecCapability {
-                    mime_type: "audio/opus".into(),
-                    clock_rate: 48_000,
-                    channels: 1,
-                    ..Default::default()
-                },
+                microphone_codec(),
                 "belka-audio".into(),
                 format!("peer-{id}"),
             ));
-            connection.add_track(track.clone()).await?;
-            Some(tokio::spawn(encode(
-                track,
-                local.samples.resubscribe(),
-                local.enabled.clone(),
-            )))
+            let sender = connection.add_track(track.clone()).await?;
+            // Drain RTCP for the lifetime of the sender (reports/NACK).
+            let rtcp_task = tokio::spawn(async move {
+                let mut buffer = [0u8; 1500];
+                while sender.read(&mut buffer).await.is_ok() {}
+            });
+            Some((
+                rtcp_task,
+                tokio::spawn(encode(
+                    track,
+                    local.samples.resubscribe(),
+                    local.enabled.clone(),
+                )),
+            ))
         } else {
             connection
                 .add_transceiver_from_kind(
@@ -368,8 +371,9 @@ impl Receiver {
         }));
         let audio = self.audio.clone();
         let decode_tasks = Arc::new(Mutex::new(Vec::new()));
-        if let Some(handle) = encode_task {
+        if let Some((rtcp_task, handle)) = encode_task {
             if let Ok(mut tasks) = decode_tasks.lock() {
+                tasks.push(rtcp_task);
                 tasks.push(handle);
             }
         }
@@ -466,6 +470,17 @@ impl Receiver {
     }
 }
 
+/// RFC 7587 describes Opus as opus/48000/2 even for mono microphone frames.
+fn microphone_codec() -> RTCRtpCodecCapability {
+    RTCRtpCodecCapability {
+        mime_type: "audio/opus".into(),
+        clock_rate: 48_000,
+        channels: 2,
+        sdp_fmtp_line: "minptime=10;useinbandfec=1".into(),
+        ..Default::default()
+    }
+}
+
 fn send_signal(
     sender: &mpsc::UnboundedSender<Command>,
     room: i64,
@@ -494,20 +509,15 @@ async fn encode(
     else {
         return;
     };
-    let mut clock = time::interval(Duration::from_millis(20));
-    clock.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
-    let mut pcm = [0i16; AUDIO_SAMPLES];
     let mut output = [0u8; 1024];
     loop {
-        clock.tick().await;
-        loop {
-            match source.try_recv() {
-                Ok(frame) => pcm = frame,
-                Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
-                Err(broadcast::error::TryRecvError::Empty) => break,
-                Err(broadcast::error::TryRecvError::Closed) => return,
-            }
-        }
+        // Capture provides a 20 ms frame clock. A second independent timer
+        // drifts against the device and periodically drops/repeats samples.
+        let mut pcm = match source.recv().await {
+            Ok(frame) => frame,
+            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(broadcast::error::RecvError::Closed) => return,
+        };
         if !enabled() {
             pcm.fill(0);
         }
@@ -539,7 +549,9 @@ async fn decode(track: Arc<TrackRemote>, peer: i64, sink: mpsc::Sender<Frame>) {
     loop {
         let packet = match timeout(Duration::from_secs(30), track.read_rtp()).await {
             Ok(Ok((packet, _))) => packet,
-            _ => return,
+            Ok(Err(_)) => return,
+            Err(_) if sink.is_closed() => return,
+            Err(_) => continue, // Opus DTX can remain quiet for an extended period.
         };
         if sink.is_closed() {
             return;
@@ -577,5 +589,48 @@ async fn decode(track: Arc<TrackRemote>, peer: i64, sink: mpsc::Sender<Frame>) {
                 filled = 0;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn microphone_offer_matches_browser_opus_sdp() {
+        let mut engine = MediaEngine::default();
+        engine.register_default_codecs().unwrap();
+        let api = APIBuilder::new().with_media_engine(engine).build();
+        let connection = api
+            .new_peer_connection(RTCConfiguration::default())
+            .await
+            .unwrap();
+        let track = Arc::new(TrackLocalStaticSample::new(
+            microphone_codec(),
+            "audio".into(),
+            "fixture".into(),
+        ));
+        connection.add_track(track).await.unwrap();
+        let offer = connection.create_offer(None).await.unwrap();
+        assert!(offer.sdp.contains("opus/48000/2"));
+        assert!(offer.sdp.contains("a=sendrecv"));
+        connection.close().await.unwrap();
+    }
+
+    #[test]
+    fn mono_opus_frames_are_decodable_at_native_rate() {
+        let mut encoder =
+            opus::Encoder::new(AUDIO_RATE, opus::Channels::Mono, opus::Application::Voip).unwrap();
+        let mut decoder = opus::Decoder::new(AUDIO_RATE, opus::Channels::Mono).unwrap();
+        let pcm: [i16; AUDIO_SAMPLES] =
+            std::array::from_fn(|i| ((i as f32 * 0.11).sin() * 5000.0) as i16);
+        let mut encoded = [0; 1024];
+        let mut decoded = [0; AUDIO_SAMPLES];
+        let len = encoder.encode(&pcm, &mut encoded).unwrap();
+        let samples = decoder
+            .decode(&encoded[..len], &mut decoded, false)
+            .unwrap();
+        assert_eq!(samples, AUDIO_SAMPLES);
+        assert!(decoded.iter().any(|sample| sample.unsigned_abs() > 100));
     }
 }

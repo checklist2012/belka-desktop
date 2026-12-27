@@ -1,3 +1,10 @@
+# Belka Desktop 1.12.4
+
+- Initialize macOS notifications with the packaged Belka bundle identifier.
+- Negotiate standard two-channel Opus SDP while encoding mono microphone audio.
+- Read RTCP sender feedback, pace audio using capture frames, and keep RTP receivers alive during silence.
+- Buffer early call signaling and fall back to default audio devices when a configured device cannot be opened.
+
 # Belka Desktop 1.12.3
 
 - Исправлена причина пустого списка сообщений после автопрокрутки: карточки пропущенного/завершённого звонка больше не растягивают историю на неограниченную высоту.

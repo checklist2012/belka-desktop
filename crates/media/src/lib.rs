@@ -576,11 +576,11 @@ fn tagged_microphone(
     noise: Arc<AtomicBool>,
     rtc_audio: Option<broadcast::Sender<Samples>>,
 ) -> Option<Stream> {
-    input_device(host, preferred).and_then(|device| {
+    let open = |device: Device| {
         let supported = device.default_input_config().ok()?;
         let config = supported.config();
         let tx = tx.clone();
-        let noise = Some(noise);
+        let noise = Some(noise.clone());
         let stream = match supported.sample_format() {
             SampleFormat::F32 => {
                 input::<f32>(&device, &config, noise, rtc_audio.clone(), move |frame| {
@@ -602,7 +602,16 @@ fn tagged_microphone(
         .ok()?;
         stream.play().ok()?;
         Some(stream)
-    })
+    };
+    input_device(host, preferred)
+        .and_then(&open)
+        .or_else(|| {
+            if preferred.is_empty() {
+                None
+            } else {
+                host.default_input_device().and_then(open)
+            }
+        })
 }
 
 fn monitor_device(host: &cpal::Host, preferred: &str) -> Option<Device> {
@@ -669,18 +678,20 @@ fn output_stream(
     } else {
         None
     };
-    let device = chosen.or(default)?;
-    let supported = device.default_output_config().ok()?;
-    let config = supported.config();
-    let stream = match supported.sample_format() {
-        SampleFormat::F32 => output::<f32>(&device, &config, mixer, controls),
-        SampleFormat::I16 => output::<i16>(&device, &config, mixer, controls),
-        SampleFormat::U16 => output::<u16>(&device, &config, mixer, controls),
-        _ => return None,
-    }
-    .ok()?;
-    stream.play().ok()?;
-    Some(stream)
+    let open = |device: Device| {
+        let supported = device.default_output_config().ok()?;
+        let config = supported.config();
+        let stream = match supported.sample_format() {
+            SampleFormat::F32 => output::<f32>(&device, &config, mixer.clone(), controls.clone()),
+            SampleFormat::I16 => output::<i16>(&device, &config, mixer.clone(), controls.clone()),
+            SampleFormat::U16 => output::<u16>(&device, &config, mixer.clone(), controls.clone()),
+            _ => return None,
+        }
+        .ok()?;
+        stream.play().ok()?;
+        Some(stream)
+    };
+    chosen.and_then(&open).or_else(|| default.and_then(open))
 }
 
 pub fn output_devices() -> Vec<String> {

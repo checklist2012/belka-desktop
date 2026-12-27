@@ -24,6 +24,12 @@ fn main() -> iced::Result {
                 .unwrap_or_else(|_| "belka_ws=warn".into()),
         )
         .init();
+    // mac-notification-sys otherwise looks up the literal name "use_default"
+    // through Launch Services, which can display an application chooser.
+    #[cfg(target_os = "macos")]
+    if let Err(error) = notify_rust::set_application("space.djparkour.belka.desktop") {
+        eprintln!("Could not initialize Belka notifications: {error}");
+    }
     hint::initialize();
     let app = application("Belka", state::App::update, view::view)
         // MSAA для скруглённых форм: без него радиусы кнопок и аватарок
