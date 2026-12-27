@@ -6464,7 +6464,7 @@ impl App {
                             // The other client can send its SDP before the media
                             // ticket / RTC configuration reaches this client.
                             if call.rtc_pending_signals.len() < 256 {
-                                call.rtc_pending_signals.push(signal);
+                                call.rtc_pending_signals.push(signal.clone());
                             }
                         }
                     }
