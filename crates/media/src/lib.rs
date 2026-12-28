@@ -399,6 +399,58 @@ impl ResampleOut {
     }
 }
 
+/// Continuous speech normalization for microphone frames only. The quiet
+/// noise floor cannot command makeup gain; peak limiting avoids PCM overload.
+struct VoiceLevel {
+    noise_gain: f32,
+    voice_gain: f32,
+    applied_gain: f32,
+    noise_floor: f32,
+    last_rms: f32,
+    stationary_frames: usize,
+}
+
+impl Default for VoiceLevel {
+    fn default() -> Self {
+        Self { noise_gain: 1.0, voice_gain: 1.0, applied_gain: 1.0, noise_floor: 30.0, last_rms: 0.0, stationary_frames: 0 }
+    }
+}
+
+impl VoiceLevel {
+    fn process(&mut self, samples: &mut Samples, suppress: bool) {
+        let rms = (samples.iter().map(|&v| (v as f32).powi(2)).sum::<f32>() / AUDIO_SAMPLES as f32).sqrt();
+        self.stationary_frames = if rms < 200.0 && (rms - self.last_rms).abs() < (rms * 0.1).max(12.0) {
+            (self.stationary_frames + 1).min(50)
+        } else { 0 };
+        self.last_rms = rms;
+        if rms < self.noise_floor * 1.8 || rms < 65.0 || self.stationary_frames >= 15 {
+            self.noise_floor += (rms.clamp(15.0, 140.0) - self.noise_floor) * 0.04;
+        }
+        let onset = (self.noise_floor * 2.5).max(75.0);
+        let t = ((rms - onset) / 140.0).clamp(0.0, 1.0);
+        let speech = t * t * (3.0 - 2.0 * t);
+        let wanted_noise = if suppress { (rms / 220.0).clamp(0.18, 1.0) } else { 1.0 };
+        let next_noise = self.noise_gain + (wanted_noise - self.noise_gain) * if wanted_noise > self.noise_gain { 0.4 } else { 0.04 };
+        let wanted = if speech > 0.0 { (2600.0 / rms.max(1.0)).clamp(0.35, 10.0) } else { 1.0 };
+        self.voice_gain += (wanted - self.voice_gain) * if wanted > self.voice_gain { 0.2 } else { 0.35 };
+        let next_gain = 1.0 + (self.voice_gain - 1.0) * speech;
+        for (i, sample) in samples.iter_mut().enumerate() {
+            let alpha = (i + 1) as f32 / AUDIO_SAMPLES as f32;
+            let noise = self.noise_gain + (next_noise - self.noise_gain) * alpha;
+            let boost = self.applied_gain + (next_gain - self.applied_gain) * alpha;
+            let mut value = *sample as f32 * noise * boost;
+            let magnitude = value.abs();
+            if magnitude > 24000.0 {
+                let excess = magnitude - 24000.0;
+                value = value.signum() * (24000.0 + 6000.0 * excess / (6000.0 + excess));
+            }
+            *sample = value.round() as i16;
+        }
+        self.noise_gain = next_noise;
+        self.applied_gain = next_gain;
+    }
+}
+
 fn input<T: Sample + SizedSample>(
     device: &Device,
     config: &StreamConfig,
@@ -417,7 +469,7 @@ where
     let mut resampler = ResampleIn::new(rate);
     let mut buffer = [0i16; AUDIO_SAMPLES];
     let mut index = 0usize;
-    let mut noise_gain = 1.0f32;
+    let mut voice_level = VoiceLevel::default();
     device
         .build_input_stream(
             config,
@@ -434,17 +486,11 @@ where
                         if index == AUDIO_SAMPLES {
                             index = 0;
                             let mut samples = buffer;
-                            // Slow, continuous attenuation rather than chopping 20 ms frames.
-                            let target = if noise_suppression.as_ref().is_some_and(|enabled| enabled.load(Ordering::Relaxed)) {
-                                let rms = (samples.iter().map(|&v| (v as f32).powi(2)).sum::<f32>() / AUDIO_SAMPLES as f32).sqrt();
-                                (rms / 220.0).clamp(0.18, 1.0)
-                            } else { 1.0 };
-                            let next = noise_gain + (target - noise_gain) * if target > noise_gain { 0.4 } else { 0.04 };
-                            for (i, sample) in samples.iter_mut().enumerate() {
-                                let gain = noise_gain + (next - noise_gain) * (i + 1) as f32 / AUDIO_SAMPLES as f32;
-                                *sample = (*sample as f32 * gain) as i16;
+                            // Some(noise) identifies the microphone. Screen audio
+                            // and voice notes retain their original amplitude.
+                            if let Some(enabled) = &noise_suppression {
+                                voice_level.process(&mut samples, enabled.load(Ordering::Relaxed));
                             }
-                            noise_gain = next;
                             if let Some(rtc) = &rtc_audio {
                                 let _ = rtc.send(samples);
                             }
@@ -1211,6 +1257,30 @@ fn decode_ogg_opus(bytes: &[u8]) -> Option<Vec<i16>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speech_leveler_boosts_voice_but_not_silence_and_limits_peaks() {
+        let mut level = VoiceLevel::default();
+        for _ in 0..50 {
+            let mut quiet = [20i16; AUDIO_SAMPLES];
+            level.process(&mut quiet, true);
+            assert!(quiet.iter().all(|sample| sample.abs() <= 20));
+        }
+        let mut last = [0i16; AUDIO_SAMPLES];
+        for _ in 0..50 {
+            last = std::array::from_fn(|i| if i % 2 == 0 { 350 } else { -350 });
+            level.process(&mut last, true);
+        }
+        assert!(last[100].abs() > 2100);
+        let mut peak = [32767; AUDIO_SAMPLES];
+        level.process(&mut peak, true);
+        assert!(peak.iter().all(|sample| sample.unsigned_abs() <= 30000));
+        for _ in 0..30 {
+            last = [20; AUDIO_SAMPLES];
+            level.process(&mut last, true);
+        }
+        assert!(last.iter().all(|sample| sample.abs() <= 20));
+    }
 
     #[test]
     fn microphone_gate_honours_mute_deafen_admin_and_push_to_talk() {
