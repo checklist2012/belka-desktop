@@ -58,3 +58,20 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod shared_wire_vector {
+    use super::*;
+    fn hash(bytes: impl IntoIterator<Item=u8>) -> u32 {
+        bytes.into_iter().fold(2166136261u32, |h,b| (h ^ u32::from(b)).wrapping_mul(16777619))
+    }
+    #[test]
+    fn web_android_vector() {
+        let pcm: Samples = std::array::from_fn(|i| ((i * 97) % 16000) as i16 - 8000);
+        for (kind,hq,encoded,decoded) in [(0,true,0xc84db429,0xfb8e4843),(0,false,0x048c134a,0xadac7bb6),(3,true,0xc84db429,0xfb8e4843)] {
+            let frame = encode(&pcm, kind, hq);
+            assert_eq!(hash(frame.iter().copied()), encoded);
+            assert_eq!(hash(decode(&frame,kind).unwrap().into_iter().flat_map(i16::to_le_bytes)), decoded);
+        }
+    }
+}

@@ -1,3 +1,11 @@
+# Belka Desktop 1.12.10
+
+- Always send the full 24 kHz compressed microphone frame, including before the media roster settles.
+- Keep drafts across chats and restore failed sends to the originating conversation.
+- Serialize Yggdrasil recovery and keep healthy sockets untouched; bound peer groups and use slower reconnect backoff.
+- Disable routine Yggdrasil file logging unless BELKA_DEBUG_YGG=1.
+- Verify common Android/web/desktop audio vectors in CI; fix package version.
+
 # Belka Desktop 1.12.7
 
 - Normalize quiet microphone speech with bounded smooth gain and peaks; keep noise attenuation and screen audio unchanged.
