@@ -131,6 +131,8 @@ pub struct SavedSession {
 }
 
 impl SavedSession {
+    pub fn username(&self) -> &str { &self.username }
+
     pub fn enable_device_restore(&mut self, session: &Session) -> Result<(), Error> {
         if self.user_id != session.id
             || self.username != session.username

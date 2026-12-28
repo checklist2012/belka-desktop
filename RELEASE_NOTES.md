@@ -1,3 +1,11 @@
+# Belka Desktop 1.12.6
+
+- Continuous PCM, soft noise attenuation and dropout fades; avoid dual WebRTC/relay playback in mixed calls.
+- Higher video budget and independent audio/video queues; macOS screen capture fallback.
+- Layout-independent editing shortcuts.
+- Bounded Yggdrasil startup, last successful peer group, shutdown cleanup.
+- macOS opt-in device sessions and Ygg identity use local private files without Keychain prompts (one-time sign-in after upgrade).
+
 # Belka Desktop 1.12.5
 
 - Fix WebRTC signal ownership compilation error.

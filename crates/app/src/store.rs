@@ -117,140 +117,54 @@ pub fn forget_device_session(network: Network, origin: &str, active: Option<&bel
     }
 }
 
+// On macOS ad-hoc builds can trigger repeated Keychain authorization prompts.
+// Keep the opt-in saved session in a user-private file instead; never read the
+// old Keychain automatically. A user upgrading from it signs in once again.
 #[cfg(target_os = "macos")]
-fn mac_device_service() -> &'static str {
-    "Belka Desktop Device Sessions"
-}
-
-#[cfg(target_os = "macos")]
-fn mac_device_service_v2() -> &'static str {
-    "Belka Desktop Device Sessions v2"
-}
-
-#[cfg(target_os = "macos")]
-fn mac_device_slot_v2(origin: &str, network: Network) -> Option<keyring::Entry> {
-    keyring::Entry::new(mac_device_service_v2(), &instance_key(network, origin)).ok()
-}
-
-/// Legacy `-A` item created by old ad-hoc builds. Read-only migration path:
-/// after a successful secure v2 write the old any-application item is deleted.
-#[cfg(target_os = "macos")]
-fn mac_device_read_legacy(network: Network, origin: &str) -> Option<belka_api::SavedSession> {
-    let slot = instance_key(network, origin);
-    let output = std::process::Command::new("/usr/bin/security")
-        .args([
-            "find-generic-password",
-            "-s",
-            mac_device_service(),
-            "-a",
-            &slot,
-            "-w",
-        ])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let data = Zeroizing::new(output.stdout.trim_ascii().to_vec());
-    serde_json::from_slice(&data).ok()
-}
-
-#[cfg(target_os = "macos")]
-fn mac_device_delete_legacy(network: Network, origin: &str) {
-    let slot = instance_key(network, origin);
-    let _ = std::process::Command::new("/usr/bin/security")
-        .args([
-            "delete-generic-password",
-            "-s",
-            mac_device_service(),
-            "-a",
-            &slot,
-        ])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
-}
-
-#[cfg(target_os = "macos")]
-fn mac_device_write_v2(network: Network, origin: &str, saved: &belka_api::SavedSession) -> bool {
-    let Some(entry) = mac_device_slot_v2(origin, network) else { return false };
-    let Ok(data) = serde_json::to_vec(saved) else { return false };
-    let data = Zeroizing::new(data);
-    if entry.set_secret(&data).is_err() {
-        return false;
-    }
-    // The item is now protected by the app's stable designated requirement;
-    // remove the legacy ACL `-A` copy so it cannot be read by other apps.
-    mac_device_delete_legacy(network, origin);
-    true
+fn mac_session_path(network: Network, origin: &str) -> Option<PathBuf> {
+    Some(directory()?.join("sessions").join(format!("{:x}.json", Sha256::digest(instance_key(network, origin).as_bytes()))))
 }
 
 #[cfg(target_os = "macos")]
 pub fn device_session(network: Network, origin: &str) -> Option<belka_api::SavedSession> {
     let _guard = VAULT.lock().ok()?;
-    if let Some(saved) = mac_device_slot_v2(origin, network).and_then(|entry| read_slot(&entry)) {
-        return Some(saved);
-    }
-    let legacy = mac_device_read_legacy(network, origin)?;
-    // Best-effort silent migration on launch; if the keyring is locked or
-    // unavailable the legacy read still restores the session.
-    let _ = mac_device_write_v2(network, origin, &legacy);
-    Some(legacy)
+    let data = Zeroizing::new(std::fs::read(mac_session_path(network, origin)?).ok()?);
+    serde_json::from_slice(&data).ok()
 }
 
 #[cfg(target_os = "macos")]
-pub fn store_device_session(
-    network: Network,
-    origin: &str,
-    saved: &belka_api::SavedSession,
-) -> Option<()> {
+pub fn store_device_session(network: Network, origin: &str, saved: &belka_api::SavedSession) -> Option<()> {
     let _guard = VAULT.lock().ok()?;
-    if mac_device_write_v2(network, origin, saved) {
-        return Some(());
-    }
-    // Fallback for locked/unsupported keychains: legacy stdin write without
-    // exposing the secret in argv.
-    let slot = instance_key(network, origin);
-    let data = Zeroizing::new(serde_json::to_string(saved).ok()?);
-    use std::io::Write;
-    let mut child = std::process::Command::new("/usr/bin/security")
-        .args([
-            "add-generic-password",
-            "-U",
-            "-A",
-            "-s",
-            mac_device_service(),
-            "-a",
-            &slot,
-            "-w",
-        ])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let line = format!("{}\n{}\n", data.as_str(), data.as_str());
-        let _ = stdin.write_all(line.as_bytes());
-    }
-    child.wait().ok()?.success().then_some(())
+    let path = mac_session_path(network, origin)?;
+    let data = Zeroizing::new(serde_json::to_vec(saved).ok()?);
+    write_private(&path, &data).ok()
 }
 
 #[cfg(target_os = "macos")]
 pub fn forget_device_session(network: Network, origin: &str, active: Option<&belka_api::Api>) {
     let Ok(_guard) = VAULT.lock() else { return };
-    let v2 = mac_device_slot_v2(origin, network).and_then(|entry| read_slot(&entry));
-    let legacy = mac_device_read_legacy(network, origin);
-    if active.is_some_and(|api| {
-        v2.as_ref().is_some_and(|saved| !api.matches_session(saved))
-            || legacy.as_ref().is_some_and(|saved| !api.matches_session(saved))
-    }) {
-        return;
+    let Some(path) = mac_session_path(network, origin) else { return };
+    if let Some(api) = active {
+        let saved = std::fs::read(&path).ok().and_then(|bytes| {
+            let bytes = Zeroizing::new(bytes);
+            serde_json::from_slice(&bytes).ok()
+        });
+        if !saved.as_ref().is_some_and(|saved| api.matches_session(saved)) { return; }
     }
-    if let Some(entry) = mac_device_slot_v2(origin, network) {
-        let _ = entry.delete_credential();
-    }
-    mac_device_delete_legacy(network, origin);
+    let _ = std::fs::remove_file(path);
+}
+
+#[cfg(target_os = "macos")]
+pub fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    use std::{io::Write, os::unix::fs::{OpenOptionsExt, PermissionsExt}};
+    let dir = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    std::fs::create_dir_all(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+    let result = file.write_all(data).and_then(|()| file.sync_all()).and_then(|()| std::fs::rename(&tmp, path));
+    if result.is_err() { let _ = std::fs::remove_file(&tmp); }
+    result
 }
 
 fn read_slot(entry: &keyring::Entry) -> Option<belka_api::SavedSession> {
@@ -258,6 +172,7 @@ fn read_slot(entry: &keyring::Entry) -> Option<belka_api::SavedSession> {
     serde_json::from_slice(&data).ok()
 }
 
+#[cfg(not(target_os = "macos"))]
 pub fn stored_session(
     network: Network,
     origin: &str,
@@ -265,6 +180,11 @@ pub fn stored_session(
 ) -> Option<belka_api::SavedSession> {
     let _guard = VAULT.lock().ok()?;
     read_slot(&session_slot(network, origin, user)?)
+}
+
+#[cfg(target_os = "macos")]
+pub fn stored_session(network: Network, origin: &str, user: &str) -> Option<belka_api::SavedSession> {
+    device_session(network, origin).filter(|saved| saved.username() == user)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -278,6 +198,7 @@ pub fn store_device_session(
     device_slot(network, origin)?.set_secret(&data).ok()
 }
 
+#[cfg(not(target_os = "macos"))]
 pub fn forget_session(network: Network, origin: &str, user: &str, active: Option<&belka_api::Api>) {
     let Ok(_guard) = VAULT.lock() else {
         return;
@@ -287,6 +208,13 @@ pub fn forget_session(network: Network, origin: &str, user: &str, active: Option
     };
     if active.is_none_or(|api| read_slot(&entry).is_some_and(|saved| api.matches_session(&saved))) {
         let _ = entry.delete_credential();
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn forget_session(network: Network, origin: &str, user: &str, active: Option<&belka_api::Api>) {
+    if stored_session(network, origin, user).is_some() {
+        forget_device_session(network, origin, active);
     }
 }
 

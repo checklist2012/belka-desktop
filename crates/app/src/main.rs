@@ -2,6 +2,7 @@
 
 mod connection;
 mod hint;
+mod shortcuts;
 mod state;
 mod store;
 mod text;
@@ -44,6 +45,7 @@ fn main() -> iced::Result {
             min_size: Some(Size::new(880.0, 600.0)),
             icon: iced::window::icon::from_file_data(include_bytes!("../../../assets/logo.png"), None).ok(),
             decorations: false,
+            exit_on_close_request: false,
             ..Default::default()
         });
     // UI text fonts are embedded so all platforms match the website family.
