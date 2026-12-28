@@ -7004,6 +7004,7 @@ impl App {
     fn join(&self, id: i64) {
         self.command(Command::VoiceJoin {
             conversation_id: id,
+            audio_hq: true,
             muted: self.controls.muted.load(Ordering::Relaxed),
             deafened: self.controls.deafened.load(Ordering::Relaxed),
         });

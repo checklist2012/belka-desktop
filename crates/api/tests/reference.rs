@@ -249,6 +249,7 @@ async fn accounts_messages_and_voice_relay() {
     .await;
     let join = |conversation_id| Command::VoiceJoin {
         conversation_id,
+        audio_hq: true,
         muted: false,
         deafened: false,
     };
@@ -270,7 +271,7 @@ async fn accounts_messages_and_voice_relay() {
     let alice_pair = alice_crypto
         .pair_key(&TestPins, peer(bob_crypto.id))
         .unwrap();
-    let samples = [1_u8; 960];
+    let samples = [1_u8; 244];
     let packet = seal_media(&alice_pair, dm, alice_crypto.id, bob_crypto.id, 0, &samples).unwrap();
     alice_media
         .send(tungstenite::Message::binary(packet))
@@ -281,6 +282,7 @@ async fn accounts_messages_and_voice_relay() {
             match bob_media.next().await.unwrap().unwrap() {
                 tungstenite::Message::Binary(bytes) => break bytes,
                 tungstenite::Message::Ping(_) => bob_media.flush().await.unwrap(),
+                tungstenite::Message::Text(text) if text.starts_with("peers:") => continue,
                 other => panic!("unexpected media frame: {other:?}"),
             }
         }
@@ -293,6 +295,25 @@ async fn accounts_messages_and_voice_relay() {
     assert_eq!(
         open_media(&bob_pair, dm, bob_crypto.id, &plaintext).unwrap(),
         (alice_crypto.id, 0, samples.to_vec())
+    );
+    // The acceptor's reverse direction must work as well.
+    let reverse = [2_u8; 244];
+    bob_media.send(tungstenite::Message::binary(
+        seal_media(&bob_pair, dm, bob_crypto.id, alice_crypto.id, 0, &reverse).unwrap()
+    )).await.unwrap();
+    let received = timeout(Duration::from_secs(4), async {
+        loop {
+            match alice_media.next().await.unwrap().unwrap() {
+                tungstenite::Message::Binary(bytes) => break bytes,
+                tungstenite::Message::Text(text) if text.starts_with("peers:") => continue,
+                tungstenite::Message::Ping(_) => alice_media.flush().await.unwrap(),
+                other => panic!("unexpected media frame: {other:?}"),
+            }
+        }
+    }).await.unwrap();
+    assert_eq!(
+        open_media(&alice_pair, dm, alice_crypto.id, &received).unwrap(),
+        (bob_crypto.id, 0, reverse.to_vec())
     );
     alice_tx
         .send(Command::CallEnd {
