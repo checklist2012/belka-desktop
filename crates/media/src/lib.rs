@@ -1155,12 +1155,11 @@ fn queue_audio(
     out_tx: &mpsc::Sender<Message>,
 ) -> Result<(), belka_api::Error> {
     let full = voice_codec::encode(samples, kind, true);
-    let narrow = if kind == 0 { voice_codec::encode(samples, kind, false) } else { Vec::new() };
-    for &(peer, hq) in recipients {
+    for &(peer, _) in recipients {
         let Some(key) = keys.get(&peer) else {
             continue;
         };
-        let packet = seal_media(key, room, own_id, peer, kind, if hq || kind != 0 { &full } else { &narrow })?;
+        let packet = seal_media(key, room, own_id, peer, kind, &full)?;
         send_or_drop(out_tx, Message::binary(packet))?;
     }
     Ok(())

@@ -56,6 +56,7 @@ pub fn log_path() -> Option<PathBuf> {
 }
 
 fn log(event: &str) {
+    if std::env::var("BELKA_DEBUG_YGG").ok().as_deref() != Some("1") { return; }
     let (Ok(_guard), Some(path)) = (LOG.lock(), log_path()) else {
         return;
     };
@@ -91,8 +92,14 @@ pub fn is_unreachable(error: &str) -> bool {
 }
 
 pub async fn probe(api: &Api) -> Result<(), &'static str> {
-    match time::timeout(PROBE, api.get::<Value>("/stats")).await {
-        Ok(Ok(value)) if value.get("users").is_some_and(Value::is_number) => Ok(()),
+    let attempt = async {
+        match api.get::<Value>("/health").await {
+            Err(Error::Http(code)) if code.as_u16() == 404 => api.get::<Value>("/stats").await,
+            result => result,
+        }
+    };
+    match time::timeout(PROBE, attempt).await {
+        Ok(Ok(value)) if value.get("belka").and_then(Value::as_bool) == Some(true) || value.get("users").is_some_and(Value::is_number) => Ok(()),
         Ok(Ok(_)) => Err("The server did not return Belka statistics"),
         Ok(Err(error)) if error.is_tls_verification_failure() => Err(TLS),
         _ => Err(UNREACHABLE),
@@ -152,6 +159,7 @@ pub async fn embedded(
         Duration::from_secs(14),
         Duration::from_secs(20),
         4,
+        true,
         progress,
     )
     .await
@@ -166,10 +174,11 @@ pub async fn embedded_fast(
     embedded_with(
         endpoint,
         ca,
-        Duration::from_secs(30),
-        Duration::from_secs(4),
-        Duration::from_secs(8),
-        8,
+        Duration::from_secs(60),
+        Duration::from_secs(12),
+        Duration::from_secs(18),
+        4,
+        false,
         |_, _| {},
     )
     .await
@@ -182,6 +191,7 @@ async fn embedded_with(
     initial_interval: Duration,
     max_interval: Duration,
     attempts: usize,
+    reuse_identity: bool,
     progress: impl Fn(&'static str, usize),
 ) -> Result<(Api, Option<Arc<Node>>), &'static str> {
     let deadline = Instant::now() + max_duration;
@@ -195,7 +205,7 @@ async fn embedded_with(
     if let Some(key) = config["PrivateKey"].as_str() {
         // Fast failover may run alongside the original node; use its freshly
         // generated identity rather than announcing the same key twice.
-        if max_duration > Duration::from_secs(30) {
+        if reuse_identity {
             let generated = Zeroizing::new(key.to_owned());
             let failure = "Could not initialize the Yggdrasil identity";
             let key = time::timeout(
@@ -213,6 +223,8 @@ async fn embedded_with(
     config["IfMTU"] = json!(65535);
     config["NodeInfoPrivacy"] = json!(true);
     config["MulticastInterfaces"] = json!([]);
+    config["Listen"] = json!([]);
+    config["InterfacePeers"] = json!({});
     config["AdminListen"] = json!("none");
     let result = time::timeout_at(deadline, async {
         let mut interval = initial_interval;
@@ -221,7 +233,7 @@ async fn embedded_with(
             log(&format!("starting peer group {attempt}"));
             // Six peers per attempt gives more independent branches than four
             // and converges faster when one peer/route is down.
-            let group_size = 12.min(peers.len());
+            let group_size = 8.min(peers.len());
             let offset = if attempt == 1 {
                 let saved = crate::store::directory().and_then(|dir| std::fs::read_to_string(dir.join("ygg-peer-offset")).ok())
                     .and_then(|text| text.trim().parse::<usize>().ok());

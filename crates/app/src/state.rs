@@ -934,6 +934,7 @@ pub struct App {
     pub profile_anchor_pos: (f32, f32),
     pub call_notice: Option<(String, Instant)>,
     pub draft: String,
+    drafts: HashMap<i64, (String, Option<Reply>)>,
     pub reply: Option<Reply>,
     pub highlight: Option<i64>,
     pub highlight_since: Option<Instant>,
@@ -1260,6 +1261,7 @@ impl App {
             profile_anchor_pos: (360.0, 160.0),
             call_notice: None,
             draft: String::new(),
+            drafts: HashMap::new(),
             reply: None,
             highlight: None,
             highlight_since: None,
@@ -2162,6 +2164,10 @@ impl App {
                     if self.room() == Some(id) {
                         self.draft = if self.draft.is_empty() { draft } else { format!("{}\n{}", draft, self.draft) };
                         if self.reply.is_none() { self.reply = reply; }
+                    } else {
+                        let (next, next_reply) = self.drafts.remove(&id).unwrap_or_default();
+                        let restored = if next.is_empty() { draft } else { format!("{}\n{}", draft, next) };
+                        self.drafts.insert(id, (restored, next_reply.or(reply)));
                     }
                     self.message_status = e.clone();
                     self.status = e;
@@ -4676,6 +4682,7 @@ impl App {
         let gen = self.generation;
         self.recovery_task.take();
         self.watchdog_pending = false;
+        self.alternate_pending = false;
         self.watchdog_due = Instant::now() + Duration::from_secs(30);
         self.socket_generation = self.socket_generation.wrapping_add(1);
         let socket = self.socket_generation;
@@ -4710,6 +4717,7 @@ impl App {
         self.totp = Zeroizing::default();
         self.stop_call();
         self.clear_chat();
+        self.drafts.clear();
         self.panel = Panel::Chat;
         self.conversations.clear();
         self.conversation_activity.clear();
@@ -4914,6 +4922,11 @@ impl App {
     }
 
     fn clear_chat(&mut self) {
+        if let Some(id) = self.room() {
+            if !self.draft.is_empty() || self.reply.is_some() {
+                self.drafts.insert(id, (std::mem::take(&mut self.draft), self.reply.take()));
+            }
+        }
         self.active = None;
         self.messages.clear();
         if self.messages.capacity() > 512 {
@@ -4948,6 +4961,7 @@ impl App {
     fn select(&mut self, id: i64, label: String) -> Task<Ui> {
         if self.room() != Some(id) {
             self.clear_chat();
+            if let Some((draft, reply)) = self.drafts.remove(&id) { self.draft = draft; self.reply = reply; }
         }
         self.panel = Panel::Chat;
         self.active = Some((id, label));
@@ -6644,10 +6658,13 @@ impl App {
         };
         if self.settings.network != Network::Ygg
             || self.online.is_none()
+            || self.connected
+            || self.recovery_task.is_some()
+            || self.watchdog_pending
             || self.alternate_pending
             || self
                 .last_alternate
-                .is_some_and(|last| last.elapsed() < Duration::from_secs(2))
+                .is_some_and(|last| last.elapsed() < Duration::from_secs(30))
         {
             return Task::none();
         }
@@ -6704,7 +6721,9 @@ impl App {
         let Some(prepared) = &self.prepared else {
             return Task::none();
         };
-        if prepared.node.is_none()
+        if self.connected
+            || self.alternate_pending
+            || prepared.node.is_none()
             || self.watchdog_pending
             || self.recovery_task.is_some()
             || !matches!(self.startup, Startup::Ready)
@@ -6713,7 +6732,7 @@ impl App {
         {
             return Task::none();
         }
-        self.watchdog_due = Instant::now() + Duration::from_secs(15);
+        self.watchdog_due = Instant::now() + Duration::from_secs(30);
         self.watchdog_pending = true;
         let api = prepared.api.anonymous();
         let (gen, socket) = (self.generation, self.socket_generation);
@@ -6723,6 +6742,7 @@ impl App {
     }
 
     fn recover_node(&mut self) -> Task<Ui> {
+        if self.connected || self.alternate_pending || self.recovery_task.is_some() { return Task::none(); }
         let Some(prepared) = self.prepared.clone() else {
             return Task::none();
         };

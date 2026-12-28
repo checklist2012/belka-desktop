@@ -14,7 +14,7 @@ env:
   CMAKE_POLICY_VERSION_MINIMUM: '3.5'
   MACOSX_DEPLOYMENT_TARGET: '11.0'
   YGGSTACK_REV: dd5b2b2356da8dd8330ccdf6e9f6a83eef24ff63
-  BELKA_VERSION: '1.12.5'
+  BELKA_VERSION: '1.12.10'
 
 jobs:
   check:
@@ -46,6 +46,7 @@ jobs:
             libasound2-dev libwayland-dev libxkbcommon-dev libdbus-1-dev libopus-dev \
             libpipewire-0.3-dev libxcb-randr0-dev libclang-dev libgbm-dev libegl-dev nasm
       - run: cargo check --workspace --locked --all-targets --target ${{ matrix.target }}
+      - run: cargo test --locked -p belka-media --lib voice_codec:: --target ${{ matrix.target }}
       - if: runner.os == 'Linux'
         run: cargo test --locked -p belka-media -p belka-desktop
       - if: runner.os == 'Linux'
@@ -58,7 +59,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: checklist2012/belka-clearnet
-          ref: ec31e9fdc6e799c86acea32ca9ef88e46c40ff63
+          ref: main
           path: reference
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
