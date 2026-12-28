@@ -4,7 +4,7 @@ resolver = "2"
 exclude = ["reference/belka-0.1.0"]
 
 [workspace.package]
-version = "1.12.7"
+version = "1.12.8"
 edition = "2024"
 license = "MIT"
 
