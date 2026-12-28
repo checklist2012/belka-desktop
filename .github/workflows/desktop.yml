@@ -46,7 +46,7 @@ jobs:
             libasound2-dev libwayland-dev libxkbcommon-dev libdbus-1-dev libopus-dev \
             libpipewire-0.3-dev libxcb-randr0-dev libclang-dev libgbm-dev libegl-dev nasm
       - run: cargo check --workspace --locked --all-targets --target ${{ matrix.target }}
-      - run: cargo test --locked -p belka-media --lib voice_codec:: --target ${{ matrix.target }}
+      - run: cargo test --locked -p belka-media --lib voice_codec --target ${{ matrix.target }}
       - if: runner.os == 'Linux'
         run: cargo test --locked -p belka-media -p belka-desktop
       - if: runner.os == 'Linux'
