@@ -137,6 +137,7 @@ struct Queue {
     /// Adaptive prebuffer target (in 20 ms frames): 60 ms on a clean network,
     /// rising up to ~320 ms when inter-arrival jitter is observed.
     target: usize,
+    stable_frames: u8,
     gain: f32,
     last_sample: f32,
 }
@@ -151,6 +152,7 @@ impl Default for Queue {
             last_frame: None,
             last_arrival: None,
             target: PRIME,
+            stable_frames: 0,
             gain: 0.0,
             last_sample: 0.0,
         }
@@ -166,12 +168,18 @@ impl Queue {
                 // Long outage / fresh stream: restart with the clean-network
                 // prebuffer target instead of treating the gap as jitter.
                 self.target = PRIME;
+                self.pending.clear();
+                self.playing = None;
+                self.primed = false;
+                self.stable_frames = 0;
             } else if gap_ms > 45 {
                 let needed = (gap_ms / 20 + 2).clamp(PRIME, MAX_QUEUE - 2);
                 self.target = self.target.max(needed);
-            } else if gap_ms <= 26 && self.target > PRIME {
-                self.target -= 1;
-            }
+                self.stable_frames = 0;
+            } else if gap_ms <= 28 {
+                self.stable_frames = self.stable_frames.saturating_add(1);
+                if self.stable_frames >= 50 { self.target = self.target.saturating_sub(1).max(PRIME); self.stable_frames = 0; }
+            } else { self.stable_frames = 0; }
         }
         self.last_arrival = Some(now);
         self.last_frame = Some(now);
@@ -200,7 +208,7 @@ impl Queue {
             {
                 self.pending.pop_front();
             }
-            if !self.primed && self.pending.len() < self.target && !self.pending.front().is_some_and(|frame| now.duration_since(frame.received) >= Duration::from_millis(60)) {
+            if !self.primed && self.pending.len() < self.target && !self.pending.front().is_some_and(|frame| now.duration_since(frame.received) >= Duration::from_millis((self.target * 20) as u64)) {
                 return self.fade_out();
             }
             self.playing = self.pending.pop_front();
@@ -208,6 +216,7 @@ impl Queue {
             self.primed = self.playing.is_some();
         }
         let Some(frame) = &self.playing else {
+            self.primed = false;
             return self.fade_out();
         };
         let sample = frame.samples[self.offset];
@@ -216,12 +225,12 @@ impl Queue {
             self.playing = None;
         }
         self.last_sample = sample as f32;
-        self.gain = (self.gain + 1.0 / 120.0).min(1.0);
+        self.gain = (self.gain + 1.0 / 192.0).min(1.0);
         (self.last_sample * self.gain) as i16
     }
 
     fn fade_out(&mut self) -> i16 {
-        self.gain = (self.gain - 1.0 / 120.0).max(0.0);
+        self.gain = (self.gain - 1.0 / 192.0).max(0.0);
         (self.last_sample * self.gain) as i16
     }
 }
@@ -1154,7 +1163,7 @@ fn queue_audio(
     samples: &Samples,
     out_tx: &mpsc::Sender<Message>,
 ) -> Result<(), belka_api::Error> {
-    let full = voice_codec::encode(samples, kind, true);
+    let full = voice_codec::encode(samples, kind);
     for &(peer, _) in recipients {
         let Some(key) = keys.get(&peer) else {
             continue;
@@ -1314,7 +1323,7 @@ mod tests {
             });
         }
         assert!((1..=12).contains(&queue.next(start)));
-        for _ in 0..120 { queue.next(start); }
+        for _ in 0..192 { queue.next(start); }
         assert_eq!(queue.next(start), 1200);
         let reconnected = start + Duration::from_secs(6);
         assert_eq!(queue.next(reconnected), 0);
@@ -1325,7 +1334,7 @@ mod tests {
                 samples: [-2300; AUDIO_SAMPLES],
             });
             let actual = queue.next(now);
-            if step + 1 == PRIME { assert!((-20..=-18).contains(&actual)); } else { assert_eq!(actual, 0); }
+            if step + 1 == PRIME { assert!((-13..=-11).contains(&actual)); } else { assert_eq!(actual, 0); }
         }
     }
 

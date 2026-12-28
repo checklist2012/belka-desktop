@@ -935,6 +935,7 @@ pub struct App {
     pub call_notice: Option<(String, Instant)>,
     pub draft: String,
     drafts: HashMap<i64, (String, Option<Reply>)>,
+    message_retries: HashMap<i64, (String, String, Instant)>,
     pub reply: Option<Reply>,
     pub highlight: Option<i64>,
     pub highlight_since: Option<Instant>,
@@ -1069,6 +1070,8 @@ pub struct App {
     generation: u64,
     socket_generation: u64,
     alternate_pending: bool,
+    alternate_task: Option<iced::task::Handle>,
+    control_task: Option<tokio::task::JoinHandle<()>>,
     last_alternate: Option<Instant>,
     revision: u64,
     list_revision: u64,
@@ -1262,6 +1265,7 @@ impl App {
             call_notice: None,
             draft: String::new(),
             drafts: HashMap::new(),
+            message_retries: HashMap::new(),
             reply: None,
             highlight: None,
             highlight_since: None,
@@ -1396,6 +1400,8 @@ impl App {
             generation: 0,
             socket_generation: 0,
             alternate_pending: false,
+            alternate_task: None,
+            control_task: None,
             last_alternate: None,
             revision: 0,
             list_revision: 0,
@@ -1816,7 +1822,7 @@ impl App {
             {
                 self.recovery_task.take();
                 self.watchdog_failures = 0;
-                if let Some(candidate) = candidate.filter(|_| !self.switch_blocked()) {
+                if let Some(candidate) = candidate.filter(|_| !self.connected && !self.switch_blocked()) {
                     return self.use_transport(candidate);
                 }
             }
@@ -2173,6 +2179,7 @@ impl App {
                     self.status = e;
                     return self.mute_time();
                 }
+                self.message_retries.remove(&id);
                 self.message_status.clear();
                 if self.room() == Some(id) {
                     if !self.connected {
@@ -2202,6 +2209,7 @@ impl App {
                 if gen == self.generation && socket == self.socket_generation =>
             {
                 self.alternate_pending = false;
+                self.alternate_task.take();
                 if let Some(prepared) = candidate.filter(|_| !self.connected) {
                     if self.call.is_some() {
                         self.swap_guard = Some(Instant::now());
@@ -4683,13 +4691,15 @@ impl App {
         self.recovery_task.take();
         self.watchdog_pending = false;
         self.alternate_pending = false;
+        self.alternate_task.take();
+        if let Some(task) = self.control_task.take() { task.abort(); }
         self.watchdog_due = Instant::now() + Duration::from_secs(30);
         self.socket_generation = self.socket_generation.wrapping_add(1);
         let socket = self.socket_generation;
         let (commands, rx) = mpsc::unbounded_channel();
         let (updates, events) = mpsc::channel(64);
         self.ctl = Some(commands);
-        tokio::spawn(belka_api::control(api, rx, updates));
+        self.control_task = Some(tokio::spawn(belka_api::control(api, rx, updates)));
         Task::run(receiver_stream(events), move |event| {
             Ui::Ws(gen, socket, Arc::new(event))
         })
@@ -4698,6 +4708,8 @@ impl App {
     fn reset(&mut self) {
         self.connection_task.take();
         self.recovery_task.take();
+        self.alternate_task.take();
+        if let Some(task) = self.control_task.take() { task.abort(); }
         self.watchdog_pending = false;
         self.watchdog_failures = 0;
         self.picker = None;
@@ -4718,6 +4730,7 @@ impl App {
         self.stop_call();
         self.clear_chat();
         self.drafts.clear();
+        self.message_retries.clear();
         self.panel = Panel::Chat;
         self.conversations.clear();
         self.conversation_activity.clear();
@@ -5133,6 +5146,18 @@ impl App {
             self.status = self.language.get("Message is too long").into();
             return Task::none();
         }
+        let now = Instant::now();
+        self.message_retries.retain(|_, (_, _, at)| at.elapsed() < Duration::from_secs(3600));
+        if self.message_retries.len() >= 128 && !self.message_retries.contains_key(&id) { self.message_retries.clear(); }
+        let request_id = if let Some((_previous, key, _)) = self.message_retries.get(&id).filter(|(previous, _, _)| previous == &text) {
+            key.clone()
+        } else {
+            match belka_crypto::message_request_id() {
+                Ok(key) => key,
+                Err(e) => { self.status = e.to_string(); return Task::none(); }
+            }
+        };
+        self.message_retries.insert(id, (text.clone(), request_id.clone(), now));
         self.last_send = Some(Instant::now());
         self.sending = true;
         self.status.clear();
@@ -5146,7 +5171,7 @@ impl App {
                     reply_id,
                     online
                         .api
-                        .send_encrypted(&online.session, online.pins.as_ref(), id, &text)
+                        .send_encrypted_with_id(&online.session, online.pins.as_ref(), id, &text, &request_id)
                         .await
                         .map_err(error),
                 )
@@ -5911,6 +5936,10 @@ impl App {
     fn server_event(&mut self, update: &Update) -> Task<Ui> {
         match update {
             Update::Link(Link::Connected) => {
+                self.alternate_task.take();
+                self.alternate_pending = false;
+                self.recovery_task.take();
+                self.watchdog_failures = 0;
                 self.connected = true;
                 self.swap_guard = None;
                 if let Some(call) = &self.call {
@@ -6675,7 +6704,7 @@ impl App {
         }
         let (gen, socket) = (self.generation, self.socket_generation);
         let proxy = self.settings.proxy.clone();
-        Task::perform(
+        let (task, handle) = Task::perform(
             async move {
                 let (transport, node) = crate::ygg::alternate_prepared(
                     prepared.api.origin(),
@@ -6691,7 +6720,9 @@ impl App {
                 })
             },
             move |candidate| Ui::Alternate(gen, socket, candidate),
-        )
+        ).abortable();
+        self.alternate_task = Some(handle.abort_on_drop());
+        task
     }
 
     fn use_transport(&mut self, prepared: Prepared) -> Task<Ui> {

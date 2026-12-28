@@ -79,6 +79,11 @@ fn key_material(password: &str, fields: &[Value]) -> Result<Zeroizing<[u8; 32]>,
     Ok(key)
 }
 
+/// Random per-send identifier, independent of the encrypted message body.
+pub fn message_request_id() -> Result<String, Error> {
+    Ok(random::<16>()?.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
 fn random<const N: usize>() -> Result<[u8; N], Error> {
     let mut value = [0; N];
     getrandom::fill(&mut value).map_err(|_| Error::Random)?;

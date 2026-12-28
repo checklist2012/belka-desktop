@@ -678,36 +678,36 @@ impl Api {
     }
 
     pub async fn send_encrypted(
-        &self,
-        session: &Session,
-        pins: &dyn Pins,
-        room: i64,
-        text: &str,
+        &self, session: &Session, pins: &dyn Pins, room: i64, text: &str,
     ) -> Result<(), Error> {
-        self.post_encrypted(session, pins, room, text, None).await
+        let request_id = belka_crypto::message_request_id()?;
+        self.send_encrypted_with_id(session, pins, room, text, &request_id).await
+    }
+
+    pub async fn send_encrypted_with_id(
+        &self, session: &Session, pins: &dyn Pins, room: i64, text: &str, request_id: &str,
+    ) -> Result<(), Error> {
+        self.post_encrypted(session, pins, room, text, None, request_id).await
     }
 
     async fn post_encrypted(
-        &self,
-        session: &Session,
-        pins: &dyn Pins,
-        room: i64,
-        text: &str,
-        voice: Option<i64>,
+        &self, session: &Session, pins: &dyn Pins, room: i64, text: &str,
+        voice: Option<i64>, request_id: &str,
     ) -> Result<(), Error> {
-        for retry in [false, true] {
+        for rekey in [false, true] {
             let peers: Vec<Peer> = self.get(&format!("/conversations/{room}/keys")).await?;
             let payload = session.encrypt(pins, room, text, &peers)?;
-            let mut body = json!({ "payload": payload });
-            if let Some(id) = voice {
-                body["voice_id"] = json!(id);
-            }
-            match self
-                .post(&format!("/conversations/{room}/messages"), &body)
-                .await
-            {
-                Err(Error::Conflict) if !retry => continue,
-                result => return result.map(|_| ()),
+            let mut body = json!({ "payload": payload, "request_id": request_id });
+            if let Some(id) = voice { body["voice_id"] = json!(id); }
+            for attempt in 0..2 {
+                match self.post(&format!("/conversations/{room}/messages"), &body).await {
+                    Err(Error::Conflict) if !rekey => break,
+                    Err(error) if attempt == 0 && (matches!(&error, Error::Request(_) | Error::Transport(_))
+                        || matches!(&error, Error::Http(code) if matches!(code.as_u16(), 502 | 503 | 504))) => {
+                        time::sleep(Duration::from_millis(600)).await;
+                    }
+                    result => return result.map(|_| ()),
+                }
             }
         }
         Err(Error::Conflict)
@@ -760,7 +760,7 @@ impl Api {
             .map_err(|_| belka_crypto::Error::Encoding)?,
         );
         let sent = self
-            .post_encrypted(session, pins, room, &marker, Some(id))
+            .post_encrypted(session, pins, room, &marker, Some(id), &belka_crypto::message_request_id()?)
             .await;
         if matches!(&sent, Err(error) if !matches!(error, Error::Request(_) | Error::Transport(_)))
         {
@@ -883,12 +883,14 @@ pub async fn control(
 ) {
     let mut failures = 0u64;
     loop {
+        if commands.is_closed() { return; }
         if failures > 0 {
             tokio::select! {
                 _ = updates.closed() => return,
                 _ = time::sleep(Duration::from_millis((500u64 << failures.min(5)).min(16000))) => {}
             }
         }
+        if commands.is_closed() { return; }
         let result = tokio::select! {
             _ = updates.closed() => return,
             result = api.open_socket("/ws", 2 * 1024 * 1024) => result,

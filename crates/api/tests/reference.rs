@@ -149,10 +149,10 @@ async fn accounts_messages_and_voice_relay() {
     }
 
     let sent = "Привет, 你好, नमस्ते";
-    alice
-        .send_encrypted(&alice_crypto, &TestPins, dm, sent)
-        .await
-        .unwrap();
+    let idempotency_key = belka_crypto::message_request_id().unwrap();
+    alice.send_encrypted_with_id(&alice_crypto, &TestPins, dm, sent, &idempotency_key).await.unwrap();
+    // Simulate loss of the HTTP acknowledgement. New encryption, same operation.
+    alice.send_encrypted_with_id(&alice_crypto, &TestPins, dm, sent, &idempotency_key).await.unwrap();
     let message: Message = wait(&mut bob_events, |event| match event {
         Update::Event(Event::Message(message)) => Some(message),
         _ => None,
@@ -163,7 +163,7 @@ async fn accounts_messages_and_voice_relay() {
         .get_with_headers::<Vec<Message>>(&format!("/conversations/{dm}/messages"))
         .await
         .unwrap();
-    assert!(!history.is_empty(), "conversation history must not be empty");
+    assert_eq!(history.len(), 1, "retry must not insert a duplicate");
     assert!(history.iter().any(|item| {
         item.id == message.id
             && bob_crypto.decrypt(&TestPins, item).ok().as_deref() == Some(sent)
@@ -272,6 +272,9 @@ async fn accounts_messages_and_voice_relay() {
         .pair_key(&TestPins, peer(bob_crypto.id))
         .unwrap();
     let samples = [1_u8; 244];
+    // 12 kHz transition packets are no longer part of the 2.70 relay protocol.
+    let narrow = seal_media(&alice_pair, dm, alice_crypto.id, bob_crypto.id, 0, &[1;124]).unwrap();
+    alice_media.send(tungstenite::Message::binary(narrow)).await.unwrap();
     let packet = seal_media(&alice_pair, dm, alice_crypto.id, bob_crypto.id, 0, &samples).unwrap();
     alice_media
         .send(tungstenite::Message::binary(packet))

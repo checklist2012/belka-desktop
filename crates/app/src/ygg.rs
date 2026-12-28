@@ -128,7 +128,9 @@ pub async fn connect(
             Ok(()) => return Ok((api, reusable)),
             Err(error) if error == TLS => return Err(error),
             Err(_) => {
-                node.stop();
+                // A failed probe need not mean the existing node died.
+                // Keep it alive while checking independent routes.
+                if probe(&api).await.is_ok() { return Ok((api, reusable)); }
             }
         }
     }
@@ -144,7 +146,12 @@ pub async fn connect(
         Err(error) if error == TLS => return Err(error),
         Err(_) => {}
     }
-    embedded(endpoint, ca, progress).await
+    if reusable.is_some() {
+        embedded_with(endpoint, ca, Duration::from_secs(65), Duration::from_secs(14),
+            Duration::from_secs(20), 4, false, progress).await
+    } else {
+        embedded(endpoint, ca, progress).await
+    }
 }
 
 pub async fn embedded(
@@ -349,10 +356,15 @@ pub async fn alternate_prepared(
     ca: &[u8],
     current: &Api,
 ) -> Option<(Api, Option<Arc<Node>>)> {
+    // Explicitly consume a completed future, even when it returns None.
+    // Re-polling a completed async future after both routes fail can panic.
     let mut external = Box::pin(alternate(endpoint, list, ca, current));
     let mut embedded = Box::pin(embedded_fast(endpoint, ca));
     tokio::select! {
-        Some(api) = &mut external => Some((api, None)),
+        result = &mut external => match result {
+            Some(api) => Some((api, None)),
+            None => embedded.await.ok(),
+        },
         result = &mut embedded => match result {
             Ok(pair) => Some(pair),
             Err(_) => external.await.map(|api| (api, None)),

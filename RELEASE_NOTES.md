@@ -1,3 +1,11 @@
+# Belka 2.70 (Desktop 2.70.0)
+
+- Unified release train across all four projects; strict 24 kHz voice transport, no narrowband transition.
+- Request receipts prevent duplicate messages on retry.
+- Cancel superseded Yggdrasil recovery and control tasks; do not re-poll a completed future.
+- Adaptive audio queues, bounded packet age and congestion-aware video.
+- Native Android route and activity lifecycle improvements.
+
 # Belka Desktop 1.12.10
 
 - Always send the full 24 kHz compressed microphone frame, including before the media roster settles.
