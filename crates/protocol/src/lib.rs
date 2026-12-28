@@ -802,6 +802,7 @@ pub enum Event {
 pub enum Command {
     VoiceJoin {
         conversation_id: i64,
+        audio_hq: bool,
         muted: bool,
         deafened: bool,
     },

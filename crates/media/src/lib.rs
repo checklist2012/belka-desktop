@@ -200,7 +200,7 @@ impl Queue {
             {
                 self.pending.pop_front();
             }
-            if !self.primed && self.pending.len() < self.target {
+            if !self.primed && self.pending.len() < self.target && !self.pending.front().is_some_and(|frame| now.duration_since(frame.received) >= Duration::from_millis(60)) {
                 return self.fade_out();
             }
             self.playing = self.pending.pop_front();
@@ -986,6 +986,7 @@ impl Relay {
             Duration::from_secs(2),
         );
         refresh.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+        let mut media_peers: Option<Vec<(i64, bool)>> = None;
         let mut speaking = false;
         let mut last_loud: Option<Instant> = None;
         let mut last_screen_audio: Option<Instant> = None;
@@ -1053,7 +1054,7 @@ impl Relay {
                             });
                         }
                         if gated { continue; }
-                        let recipients = self.recipients.borrow().clone();
+                        let recipients = media_peers.clone().unwrap_or_else(|| self.recipients.borrow().iter().map(|id| (*id,false)).collect());
                         if recipients.is_empty() { continue; }
                         let samples = frame.samples;
                         queue_audio(&self.session, &keys, &recipients, self.room, self.session.id, 0, &samples, &out_tx)?;
@@ -1061,7 +1062,7 @@ impl Relay {
                         if !self.controls.screen_audio.load(Ordering::Relaxed) {
                             continue;
                         }
-                        let recipients = self.recipients.borrow().clone();
+                        let recipients = media_peers.clone().unwrap_or_else(|| self.recipients.borrow().iter().map(|id| (*id,false)).collect());
                         if recipients.is_empty() { continue; }
                         if last_screen_audio.is_some_and(|t| now.duration_since(t) < Duration::from_millis(18)) {
                             continue;
@@ -1073,8 +1074,8 @@ impl Relay {
                 item = self.video.recv() => {
                     let Some(frame) = item else { continue; };
                     if frame.at.elapsed() >= MAX_AGE || !frame.active() { continue; }
-                    let recipients = self.recipients.borrow().clone();
-                    for peer in recipients {
+                    let recipients = media_peers.clone().unwrap_or_else(|| self.recipients.borrow().iter().map(|id| (*id,false)).collect());
+                    for (peer, _) in recipients {
                         let Some(key) = keys.get(&peer) else { continue; };
                         if frame.at.elapsed() >= MAX_AGE || !frame.active() { break; }
                         let packet = seal_media(
@@ -1092,6 +1093,12 @@ impl Relay {
                     }
                 }
                 message = wire_rx.next() => match message {
+                    Some(Ok(Message::Text(text))) if text.starts_with("peers:") => {
+                        media_peers = Some(text[6..].split(',').filter_map(|entry| {
+                            let (id, hq) = entry.split_once(':')?;
+                            Some((id.parse::<i64>().ok()?, hq == "1"))
+                        }).collect());
+                    }
                     Some(Ok(Message::Binary(packet))) => {
                         let received = Instant::now();
                         let Some(id) = packet.get(..8).and_then(|b| <[u8; 8]>::try_from(b).ok()).map(i64::from_be_bytes) else { continue; };
@@ -1140,19 +1147,20 @@ fn send_or_drop(out_tx: &mpsc::Sender<Message>, message: Message) -> Result<(), 
 fn queue_audio(
     _session: &Session,
     keys: &HashMap<i64, Zeroizing<[u8; 32]>>,
-    recipients: &[i64],
+    recipients: &[(i64, bool)],
     room: i64,
     own_id: i64,
     kind: u8,
     samples: &Samples,
     out_tx: &mpsc::Sender<Message>,
 ) -> Result<(), belka_api::Error> {
-    let bytes = voice_codec::encode(samples, kind);
-    for &peer in recipients {
+    let full = voice_codec::encode(samples, kind, true);
+    let narrow = if kind == 0 { voice_codec::encode(samples, kind, false) } else { Vec::new() };
+    for &(peer, hq) in recipients {
         let Some(key) = keys.get(&peer) else {
             continue;
         };
-        let packet = seal_media(key, room, own_id, peer, kind, &bytes)?;
+        let packet = seal_media(key, room, own_id, peer, kind, if hq || kind != 0 { &full } else { &narrow })?;
         send_or_drop(out_tx, Message::binary(packet))?;
     }
     Ok(())
