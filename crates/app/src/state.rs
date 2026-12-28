@@ -587,7 +587,7 @@ pub enum Ui {
     Members(u64, i64, Result<Vec<Member>, String>),
     More,
     Send,
-    SentDraft(u64, i64, String, Option<i64>, Result<(), String>),
+    SentDraft(u64, i64, String, Option<Reply>, Result<(), String>),
     MuteTime(u64, u64),
     Read(u64),
     Ws(u64, u64, Arc<Update>),
@@ -2011,6 +2011,17 @@ impl App {
                     })
                     .collect();
                 self.available_calls = active_calls.into_iter().collect();
+                if let Some(call) = &mut self.call {
+                    if call.phase == CallPhase::Outgoing && lists.active_calls.iter().any(|row|
+                        row.get("id").and_then(Value::as_i64) == Some(call.room)
+                        && row.get("active").and_then(Value::as_bool) == Some(true)
+                        && row.get("participating").and_then(Value::as_bool) == Some(true)) {
+                        call.phase = CallPhase::Active;
+                        let room = call.room;
+                        self.call_notice = None;
+                        self.join(room);
+                    }
+                }
                 self.available_call_members = active_members;
                 self.lists = lists;
                 let admin_task = self.maybe_check_admin_updates();
@@ -2148,16 +2159,16 @@ impl App {
             Ui::SentDraft(gen, id, draft, reply, result) if gen == self.generation => {
                 self.sending = false;
                 if let Err(e) = result {
+                    if self.room() == Some(id) {
+                        self.draft = if self.draft.is_empty() { draft } else { format!("{}\n{}", draft, self.draft) };
+                        if self.reply.is_none() { self.reply = reply; }
+                    }
                     self.message_status = e.clone();
                     self.status = e;
                     return self.mute_time();
                 }
                 self.message_status.clear();
                 if self.room() == Some(id) {
-                    if self.draft == draft && self.reply.as_ref().map(|r| r.id) == reply {
-                        self.draft.clear();
-                        self.reply = None;
-                    }
                     if !self.connected {
                         return self.load_chat(id, false);
                     }
@@ -5111,8 +5122,8 @@ impl App {
         self.last_send = Some(Instant::now());
         self.sending = true;
         self.status.clear();
-        let draft = self.draft.clone();
-        let reply_id = self.reply.as_ref().map(|r| r.id);
+        let draft = std::mem::take(&mut self.draft);
+        let reply_id = self.reply.take();
         let gen = self.generation;
         Task::perform(
             async move {
@@ -6218,6 +6229,13 @@ impl App {
             Update::Event(Event::CallAvailable(call)) => {
                 self.available_calls
                     .insert(call.conversation_id, call.group);
+                if let Some(active) = &mut self.call {
+                    if active.room == call.conversation_id && active.phase == CallPhase::Outgoing {
+                        active.phase = CallPhase::Active;
+                        self.call_notice = None;
+                        self.join(call.conversation_id);
+                    }
+                }
             }
             Update::Event(Event::CallInviteAccepted(call)) => {
                 let task = if self.server.is_some() && self.server == call.server_id {
@@ -6232,7 +6250,7 @@ impl App {
                 let mine = self.mine();
                 if let Some(call) = &self.call {
                     let _ = mine;
-                    if call.phase != CallPhase::Incoming && call.room == room {
+                    if call.phase == CallPhase::Outgoing && call.room == room {
                         self.available_calls.remove(&room);
                         if let Some(call) = &mut self.call {
                             call.phase = CallPhase::Active;
@@ -6519,6 +6537,11 @@ impl App {
                         if !call.rtc_users.contains(&event.user_id) {
                             call.rtc_users.push(event.user_id);
                         }
+                        if let Some(tx) = &call.recipients {
+                            tx.send_modify(|users| {
+                                if !users.contains(&event.user_id) { users.push(event.user_id); }
+                            });
+                        }
                         rtc_roster = Some(call.rtc_users.clone());
                     }
                     if let (Some(rtc), Some(users)) = (&self.rtc, rtc_roster) {
@@ -6538,6 +6561,7 @@ impl App {
                     if let Some(call) = &mut self.call {
                         call.roster.retain(|user| user.user_id != event.user_id);
                         call.rtc_users.retain(|id| *id != event.user_id);
+                        if let Some(tx) = &call.recipients { tx.send_modify(|users| users.retain(|id| *id != event.user_id)); }
                         call.speaking.remove(&event.user_id);
                         call.media_state_sent.remove(&event.user_id);
                         call.screen_watch_sent.remove(&event.user_id);
@@ -7140,20 +7164,7 @@ impl App {
         call.screen_watch_sent.clear();
         let (video_tx, video_rx) = mpsc::channel(4);
         call.video_tx = Some(video_tx);
-        let active_recipients: Vec<i64> = if call.roster.is_empty() {
-            roster
-                .users
-                .iter()
-                .copied()
-                .filter(|id| *id != own)
-                .collect()
-        } else {
-            call.roster
-                .iter()
-                .filter(|user| user.user_id != own && !user.reconnecting)
-                .map(|user| user.user_id)
-                .collect()
-        };
+        let active_recipients: Vec<i64> = roster.users.iter().copied().filter(|id| *id != own).collect();
         let (recipients, peers) = watch::channel(active_recipients);
         call.recipients = Some(recipients);
         self.media_generation = self.media_generation.wrapping_add(1);

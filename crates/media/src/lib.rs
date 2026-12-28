@@ -9,6 +9,7 @@ use std::{
 };
 
 use belka_api::Api;
+mod voice_codec;
 use belka_crypto::{Pins, Session, open_media, seal_media};
 use belka_protocol::{AUDIO_RATE, AUDIO_SAMPLES, Command, MAX_FRAME_AGE_MS, Peer};
 use cpal::{
@@ -412,7 +413,7 @@ struct VoiceLevel {
 
 impl Default for VoiceLevel {
     fn default() -> Self {
-        Self { noise_gain: 1.0, voice_gain: 1.0, applied_gain: 1.0, noise_floor: 30.0, last_rms: 0.0, stationary_frames: 0 }
+        Self { noise_gain: 1.0, voice_gain: 1.0, applied_gain: 1.0, noise_floor: 16.0, last_rms: 0.0, stationary_frames: 0 }
     }
 }
 
@@ -423,15 +424,15 @@ impl VoiceLevel {
             (self.stationary_frames + 1).min(50)
         } else { 0 };
         self.last_rms = rms;
-        if rms < self.noise_floor * 1.8 || rms < 65.0 || self.stationary_frames >= 15 {
-            self.noise_floor += (rms.clamp(15.0, 140.0) - self.noise_floor) * 0.04;
+        if rms < self.noise_floor * 1.8 || rms < 8.0 || self.stationary_frames >= 15 {
+            self.noise_floor += (rms.clamp(4.0, 140.0) - self.noise_floor) * 0.04;
         }
-        let onset = (self.noise_floor * 2.5).max(75.0);
-        let t = ((rms - onset) / 140.0).clamp(0.0, 1.0);
+        let onset = (self.noise_floor * 1.6).max(12.0);
+        let t = ((rms - onset) / (self.noise_floor * 2.0).max(15.0)).clamp(0.0, 1.0);
         let speech = t * t * (3.0 - 2.0 * t);
-        let wanted_noise = if suppress { (rms / 220.0).clamp(0.18, 1.0) } else { 1.0 };
+        let wanted_noise = if suppress { 0.18 + 0.82 * speech } else { 1.0 };
         let next_noise = self.noise_gain + (wanted_noise - self.noise_gain) * if wanted_noise > self.noise_gain { 0.4 } else { 0.04 };
-        let wanted = if speech > 0.0 { (2600.0 / rms.max(1.0)).clamp(0.35, 10.0) } else { 1.0 };
+        let wanted = if speech > 0.0 { (2600.0 / rms.max(1.0)).clamp(0.35, 16.0) } else { 1.0 };
         self.voice_gain += (wanted - self.voice_gain) * if wanted > self.voice_gain { 0.2 } else { 0.35 };
         let next_gain = 1.0 + (self.voice_gain - 1.0) * speech;
         for (i, sample) in samples.iter_mut().enumerate() {
@@ -918,8 +919,8 @@ impl Relay {
         let (socket, mut keys) =
             tokio::try_join!(self.api.media_socket(self.room, &self.ticket), fetch_keys())?;
         let (mut wire_tx, mut wire_rx) = socket.split();
-        let (out_tx, mut out_rx) = mpsc::channel::<Message>(48);
-        let (video_tx, mut video_rx) = mpsc::channel::<Message>(8);
+        let (out_tx, mut out_rx) = mpsc::channel::<Message>(16);
+        let (video_tx, mut video_rx) = mpsc::channel::<Message>(2);
         let writer = tokio::spawn(async move {
             let mut tick = time::interval(Duration::from_millis(100));
             tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
@@ -1041,7 +1042,7 @@ impl Relay {
                         } else {
                             frame.samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0)
                         };
-                        if peak > 1000 { last_loud = Some(now); }
+                        if peak > 220 { last_loud = Some(now); }
                         let speaking_now = !gated
                             && last_loud.is_some_and(|t| now.duration_since(t) < Duration::from_millis(350));
                         if speaking != speaking_now {
@@ -1097,12 +1098,10 @@ impl Relay {
                         let Some(key) = keys.get(&id) else { continue; };
                         let Ok((from, kind, data)) = open_media(key, self.room, self.session.id, &packet) else { continue; };
                         match kind {
-                            0 | 3 if data.len() == AUDIO_SAMPLES * 2 => {
-                                let mut samples = [0; AUDIO_SAMPLES];
-                                for (sample, bytes) in samples.iter_mut().zip(data.chunks_exact(2)) {
-                                    *sample = i16::from_le_bytes([bytes[0], bytes[1]]);
+                            0 | 3 => {
+                                if let Some(samples) = voice_codec::decode(&data, kind) {
+                                    self.playback.push(from, kind, Frame { received, samples });
                                 }
-                                self.playback.push(from, kind, Frame { received, samples });
                             }
                             1 | 2 => {
                                 let _ = image_tx.try_send((from, kind, received, data));
@@ -1148,10 +1147,7 @@ fn queue_audio(
     samples: &Samples,
     out_tx: &mpsc::Sender<Message>,
 ) -> Result<(), belka_api::Error> {
-    let mut bytes = [0u8; AUDIO_SAMPLES * 2];
-    for (index, sample) in samples.iter().enumerate() {
-        bytes[index * 2..index * 2 + 2].copy_from_slice(&sample.to_le_bytes());
-    }
+    let bytes = voice_codec::encode(samples, kind);
     for &peer in recipients {
         let Some(key) = keys.get(&peer) else {
             continue;
