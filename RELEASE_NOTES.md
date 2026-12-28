@@ -1,3 +1,8 @@
+# Belka Desktop 1.12.7
+
+- Normalize quiet microphone speech with bounded smooth gain and peaks; keep noise attenuation and screen audio unchanged.
+- Level the existing ringtone and trim its quiet tail.
+
 # Belka Desktop 1.12.6
 
 - Continuous PCM, soft noise attenuation and dropout fades; avoid dual WebRTC/relay playback in mixed calls.
