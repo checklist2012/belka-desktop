@@ -35,6 +35,22 @@ pub struct Node {
     _child: Mutex<Child>,
 }
 
+impl Node {
+    pub fn stop(&self) {
+        if let Ok(mut child) = self._child.lock() {
+            let _ = child.start_kill();
+        }
+    }
+}
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        if let Ok(child) = self._child.get_mut() {
+            let _ = child.start_kill();
+        }
+    }
+}
+
 pub fn log_path() -> Option<PathBuf> {
     Some(crate::store::directory()?.join("yggstack.log"))
 }
@@ -104,7 +120,9 @@ pub async fn connect(
         match probe(&api).await {
             Ok(()) => return Ok((api, reusable)),
             Err(error) if error == TLS => return Err(error),
-            Err(_) => {}
+            Err(_) => {
+                node.stop();
+            }
         }
     }
     let routes = std::iter::once(direct)
@@ -115,7 +133,7 @@ pub async fn connect(
         )
         .collect();
     match race(routes).await {
-        Ok(api) => return Ok((api, reusable)),
+        Ok(api) => return Ok((api, None)),
         Err(error) if error == TLS => return Err(error),
         Err(_) => {}
     }
@@ -130,18 +148,17 @@ pub async fn embedded(
     embedded_with(
         endpoint,
         ca,
-        Duration::from_secs(180),
-        Duration::from_secs(12),
-        Duration::from_secs(45),
-        15,
+        Duration::from_secs(65),
+        Duration::from_secs(14),
+        Duration::from_secs(20),
+        4,
         progress,
     )
     .await
 }
 
 /// Faster asynchronous rebuild used when the current Yggdrasil branch fails:
-/// rotate peer groups every few seconds while keeping the old child until the
-/// replacement local SOCKS listener is up.
+/// rotate peer groups every few seconds using a distinct temporary identity.
 pub async fn embedded_fast(
     endpoint: &str,
     ca: &[u8],
@@ -176,16 +193,20 @@ async fn embedded_with(
     }
     let mut config = new_config().await?;
     if let Some(key) = config["PrivateKey"].as_str() {
-        let generated = Zeroizing::new(key.to_owned());
-        let failure = "Could not access the Yggdrasil identity in the system keychain";
-        let key = time::timeout(
-            Duration::from_secs(10),
-            tokio::task::spawn_blocking(move || identity(generated)),
-        )
-        .await
-        .map_err(|_| failure)?
-        .map_err(|_| failure)??;
-        config["PrivateKey"] = json!(key.as_str());
+        // Fast failover may run alongside the original node; use its freshly
+        // generated identity rather than announcing the same key twice.
+        if max_duration > Duration::from_secs(30) {
+            let generated = Zeroizing::new(key.to_owned());
+            let failure = "Could not initialize the Yggdrasil identity";
+            let key = time::timeout(
+                Duration::from_secs(10),
+                tokio::task::spawn_blocking(move || identity(generated)),
+            )
+            .await
+            .map_err(|_| failure)?
+            .map_err(|_| failure)??;
+            config["PrivateKey"] = json!(key.as_str());
+        }
     } else {
         return Err("yggstack did not generate a usable configuration");
     }
@@ -194,15 +215,21 @@ async fn embedded_with(
     config["MulticastInterfaces"] = json!([]);
     config["AdminListen"] = json!("none");
     let result = time::timeout_at(deadline, async {
-        let mut previous = None;
         let mut interval = initial_interval;
         for attempt in 1..=attempts {
             progress("Waiting for Yggdrasil peers…", attempt);
             log(&format!("starting peer group {attempt}"));
             // Six peers per attempt gives more independent branches than four
             // and converges faster when one peer/route is down.
-            let group_size = 6.min(peers.len());
-            let offset = NEXT_PEER_GROUP.fetch_add(group_size, Ordering::Relaxed) % peers.len();
+            let group_size = 12.min(peers.len());
+            let offset = if attempt == 1 {
+                let saved = crate::store::directory().and_then(|dir| std::fs::read_to_string(dir.join("ygg-peer-offset")).ok())
+                    .and_then(|text| text.trim().parse::<usize>().ok());
+                saved.unwrap_or_else(|| NEXT_PEER_GROUP.fetch_add(group_size, Ordering::Relaxed)) % peers.len()
+            } else {
+                NEXT_PEER_GROUP.fetch_add(group_size, Ordering::Relaxed) % peers.len()
+            };
+            NEXT_PEER_GROUP.store(offset + group_size, Ordering::Relaxed);
             let group: Vec<_> = peers.iter().cycle().skip(offset).take(group_size).collect();
             config["Peers"] = json!(group);
             let (mut child, api, proxy) = spawn(endpoint, ca, &config).await?;
@@ -217,13 +244,13 @@ async fn embedded_with(
                     time::sleep(Duration::from_millis(400)).await;
                     break;
                 }
-                // Keep the previous child until the replacement's local listener is up.
-                if previous.is_some() && tokio::net::TcpStream::connect(&proxy).await.is_ok() {
-                    previous = None;
-                }
                 match time::timeout_at(retry, probe(&api)).await {
                     Ok(Ok(())) => {
                         log("instance probe succeeded");
+                        if let Some(dir) = crate::store::directory() {
+                            let _ = std::fs::create_dir_all(&dir);
+                            let _ = std::fs::write(dir.join("ygg-peer-offset"), offset.to_string());
+                        }
                         return Ok((
                             api,
                             Some(Arc::new(Node {
@@ -240,7 +267,8 @@ async fn embedded_with(
                 }
                 time::sleep(Duration::from_millis(500)).await;
             }
-            previous = Some(child);
+            // Never run two nodes with the same private key.
+            let _ = child.kill().await;
             interval = interval.mul_f32(1.4).min(max_interval);
         }
         Err(YGG_UNREACHABLE)
@@ -320,6 +348,7 @@ pub async fn alternate_prepared(
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn identity(generated: Zeroizing<String>) -> Result<Zeroizing<String>, &'static str> {
     static IDENTITY: Mutex<()> = Mutex::new(());
     let failure = "Could not access the Yggdrasil identity in the system keychain";
@@ -329,6 +358,23 @@ fn identity(generated: Zeroizing<String>) -> Result<Zeroizing<String>, &'static 
         Ok(key) => Ok(Zeroizing::new(key)),
         Err(keyring::Error::NoEntry) => {
             entry.set_password(&generated).map_err(|_| failure)?;
+            Ok(generated)
+        }
+        Err(_) => Err(failure),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn identity(generated: Zeroizing<String>) -> Result<Zeroizing<String>, &'static str> {
+    static IDENTITY: Mutex<()> = Mutex::new(());
+    let failure = "Could not save the local Yggdrasil identity";
+    let _guard = IDENTITY.lock().map_err(|_| failure)?;
+    let path = crate::store::directory().ok_or(failure)?.join("ygg-identity");
+    match std::fs::read_to_string(&path) {
+        Ok(key) if !key.trim().is_empty() => Ok(Zeroizing::new(key)),
+        Ok(_) => Err(failure),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            crate::store::write_private(&path, generated.as_bytes()).map_err(|_| failure)?;
             Ok(generated)
         }
         Err(_) => Err(failure),
@@ -417,5 +463,6 @@ async fn spawn(
         .write_all(&body)
         .await
         .map_err(|_| "Could not configure yggstack")?;
+    drop(stdin);
     Ok((child, api, proxy))
 }

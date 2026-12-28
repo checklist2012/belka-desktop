@@ -23,12 +23,11 @@ use tokio::sync::mpsc;
 mod mac_camera;
 
 const CAP: usize = 52_000;
-const FRAME_LIMIT: usize = 40 * 1024;
+const FRAME_LIMIT: usize = 50 * 1024;
 /// Per-source video byte budget (bytes/second). FPS can rise to 30 while the
-/// token bucket adapts JPEG quality and drops excess frames, so traffic stays
-/// close to the website/Android relay profile instead of growing with FPS.
-const CAMERA_BUDGET: f32 = 280.0 * 1024.0;
-const SCREEN_BUDGET: f32 = 240.0 * 1024.0;
+/// token bucket adapts JPEG quality and drops excess frames under congestion.
+const CAMERA_BUDGET: f32 = 700.0 * 1024.0;
+const SCREEN_BUDGET: f32 = 900.0 * 1024.0;
 const CAMERA_INTERVAL_MS: u64 = 33;
 const SCREEN_FPS: u32 = 30;
 
@@ -156,7 +155,6 @@ pub fn start_monitor(
                 source,
                 frames,
                 stop: quit.clone(),
-                previous: None,
                 last: None,
                 scaled: Vec::new(),
                 jpeg_scratch: Vec::new(),
@@ -197,7 +195,6 @@ struct Sender {
     source: Source,
     frames: mpsc::Sender<Capture>,
     stop: Arc<AtomicBool>,
-    previous: Option<[u8; 144]>,
     last: Option<Instant>,
     /// Reused RGB buffer for downscaled frames (avoids ~1 MB allocation/frame).
     scaled: Vec<u8>,
@@ -225,19 +222,6 @@ impl Sender {
         let image = input.into_rgb8();
         let (max_width, max_height) = self.source.max_size();
         let (width, height) = fit_rgb_into(&image, max_width, max_height, &mut self.scaled);
-        let signature = frame_signature(&self.scaled, width, height);
-        // Skip JPEG encoding entirely for a static frame inside the keepalive
-        // window; the previous signature still differs once pixels change.
-        let still = self
-            .previous
-            .is_some_and(|previous| signature_similar(&previous, &signature));
-        if still
-            && self
-                .last
-                .is_some_and(|last| last.elapsed() < Duration::from_millis(900))
-        {
-            return;
-        }
         if self.jpeg_scratch.capacity() < FRAME_LIMIT {
             self.jpeg_scratch.reserve(FRAME_LIMIT);
         }
@@ -249,7 +233,7 @@ impl Sender {
         self.budget_at = budget_now;
         // Low token budget => encode at lower JPEG quality first instead of
         // waiting for the shrink path, preserving frame rate at the same bytes/s.
-        let quality = if self.budget_tokens < rate * 0.45 { 32 } else { 50 };
+        let quality = if self.budget_tokens < rate * 0.45 { 40 } else { 60 };
         if !encode_scaled(
             &mut self.scaled,
             width,
@@ -280,7 +264,6 @@ impl Sender {
             Ok(()) => {
                 self.budget_tokens -= frame_len;
                 self.last = Some(now);
-                self.previous = Some(signature);
             }
             Err(mpsc::error::TrySendError::Full(capture)) => {
                 // Recycle the buffer and refund budget; try_send returns the frame.
@@ -507,12 +490,29 @@ fn screen(
         let _ = capture.stop();
         return Ok(());
     }
+    #[cfg(target_os = "macos")]
+    let mut last_capture = Instant::now();
     while frames.active() {
         let frame = match input.recv_timeout(Duration::from_millis(100)) {
             Ok(frame) => frame,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                // ScreenCaptureKit may stop delivering samples when windows
+                // lose focus. Periodic direct capture keeps the stream alive.
+                #[cfg(target_os = "macos")]
+                if last_capture.elapsed() >= Duration::from_millis(500) {
+                    if let Ok(image) = monitor.capture_image() {
+                        if image.width() > 0 && image.height() > 0 {
+                            frames.send(DynamicImage::ImageRgba8(image));
+                            last_capture = Instant::now();
+                        }
+                    }
+                }
+                continue;
+            },
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         };
+        #[cfg(target_os = "macos")]
+        { last_capture = Instant::now(); }
         if !frames.due() {
             continue;
         }

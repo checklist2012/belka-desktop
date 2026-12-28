@@ -136,6 +136,8 @@ struct Queue {
     /// Adaptive prebuffer target (in 20 ms frames): 60 ms on a clean network,
     /// rising up to ~320 ms when inter-arrival jitter is observed.
     target: usize,
+    gain: f32,
+    last_sample: f32,
 }
 
 impl Default for Queue {
@@ -148,6 +150,8 @@ impl Default for Queue {
             last_frame: None,
             last_arrival: None,
             target: PRIME,
+            gain: 0.0,
+            last_sample: 0.0,
         }
     }
 }
@@ -184,6 +188,8 @@ impl Queue {
         {
             self.playing = None;
             self.primed = false;
+            self.gain = 0.0;
+            self.last_sample = 0.0;
         }
         if self.playing.is_none() {
             while self
@@ -194,21 +200,28 @@ impl Queue {
                 self.pending.pop_front();
             }
             if !self.primed && self.pending.len() < self.target {
-                return 0;
+                return self.fade_out();
             }
             self.playing = self.pending.pop_front();
             self.offset = 0;
             self.primed = self.playing.is_some();
         }
         let Some(frame) = &self.playing else {
-            return 0;
+            return self.fade_out();
         };
         let sample = frame.samples[self.offset];
         self.offset += 1;
         if self.offset == AUDIO_SAMPLES {
             self.playing = None;
         }
-        sample
+        self.last_sample = sample as f32;
+        self.gain = (self.gain + 1.0 / 120.0).min(1.0);
+        (self.last_sample * self.gain) as i16
+    }
+
+    fn fade_out(&mut self) -> i16 {
+        self.gain = (self.gain - 1.0 / 120.0).max(0.0);
+        (self.last_sample * self.gain) as i16
     }
 }
 
@@ -404,6 +417,7 @@ where
     let mut resampler = ResampleIn::new(rate);
     let mut buffer = [0i16; AUDIO_SAMPLES];
     let mut index = 0usize;
+    let mut noise_gain = 1.0f32;
     device
         .build_input_stream(
             config,
@@ -420,21 +434,17 @@ where
                         if index == AUDIO_SAMPLES {
                             index = 0;
                             let mut samples = buffer;
-                            // Lightweight native noise gate used when noise
-                            // suppression is enabled in Sound and video.
-                            if noise_suppression
-                                .as_ref()
-                                .is_some_and(|enabled| enabled.load(Ordering::Relaxed))
-                            {
-                                let peak = samples
-                                    .iter()
-                                    .map(|sample| sample.unsigned_abs())
-                                    .max()
-                                    .unwrap_or(0);
-                                if peak < 240 {
-                                    samples.fill(0);
-                                }
+                            // Slow, continuous attenuation rather than chopping 20 ms frames.
+                            let target = if noise_suppression.as_ref().is_some_and(|enabled| enabled.load(Ordering::Relaxed)) {
+                                let rms = (samples.iter().map(|&v| (v as f32).powi(2)).sum::<f32>() / AUDIO_SAMPLES as f32).sqrt();
+                                (rms / 220.0).clamp(0.18, 1.0)
+                            } else { 1.0 };
+                            let next = noise_gain + (target - noise_gain) * if target > noise_gain { 0.4 } else { 0.04 };
+                            for (i, sample) in samples.iter_mut().enumerate() {
+                                let gain = noise_gain + (next - noise_gain) * (i + 1) as f32 / AUDIO_SAMPLES as f32;
+                                *sample = (*sample as f32 * gain) as i16;
                             }
+                            noise_gain = next;
                             if let Some(rtc) = &rtc_audio {
                                 let _ = rtc.send(samples);
                             }
@@ -863,16 +873,24 @@ impl Relay {
             tokio::try_join!(self.api.media_socket(self.room, &self.ticket), fetch_keys())?;
         let (mut wire_tx, mut wire_rx) = socket.split();
         let (out_tx, mut out_rx) = mpsc::channel::<Message>(48);
+        let (video_tx, mut video_rx) = mpsc::channel::<Message>(8);
         let writer = tokio::spawn(async move {
             let mut tick = time::interval(Duration::from_millis(100));
             tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
             loop {
                 tokio::select! {
+                    biased;
                     message = out_rx.recv() => match message {
                         Some(message) => {
                             if wire_tx.send(message).await.is_err() {
                                 break;
                             }
+                        }
+                        None => break,
+                    },
+                    message = video_rx.recv() => match message {
+                        Some(message) => {
+                            if wire_tx.send(message).await.is_err() { break; }
                         }
                         None => break,
                     },
@@ -912,6 +930,7 @@ impl Relay {
         if !matches!(started_rx.await, Ok(true)) {
             drop(audio_lifetime);
             drop(out_tx);
+            drop(video_tx);
             let _ = writer.await;
             return Err(belka_api::Error::Socket);
         }
@@ -922,8 +941,6 @@ impl Relay {
         refresh.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
         let mut speaking = false;
         let mut last_loud: Option<Instant> = None;
-        let mut last_sound: Option<Instant> = None;
-        let mut last_keepalive: Option<Instant> = None;
         let mut last_screen_audio: Option<Instant> = None;
         let mut next_keys = Box::pin(fetch_keys());
         let mut refreshing = true;
@@ -979,7 +996,6 @@ impl Relay {
                             frame.samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0)
                         };
                         if peak > 1000 { last_loud = Some(now); }
-                        if peak > 300 { last_sound = Some(now); }
                         let speaking_now = !gated
                             && last_loud.is_some_and(|t| now.duration_since(t) < Duration::from_millis(350));
                         if speaking != speaking_now {
@@ -992,18 +1008,7 @@ impl Relay {
                         if gated { continue; }
                         let recipients = self.recipients.borrow().clone();
                         if recipients.is_empty() { continue; }
-                        let active = last_sound
-                            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(250));
-                        let samples = if active {
-                            frame.samples
-                        } else if last_keepalive
-                            .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(240))
-                        {
-                            last_keepalive = Some(now);
-                            [0i16; AUDIO_SAMPLES]
-                        } else {
-                            continue;
-                        };
+                        let samples = frame.samples;
                         queue_audio(&self.session, &keys, &recipients, self.room, self.session.id, 0, &samples, &out_tx)?;
                     } else if kind == 3 {
                         if !self.controls.screen_audio.load(Ordering::Relaxed) {
@@ -1018,13 +1023,13 @@ impl Relay {
                         queue_audio(&self.session, &keys, &recipients, self.room, self.session.id, 3, &frame.samples, &out_tx)?;
                     }
                 }
-                item = self.video.recv(), if capture_rx.is_empty() => {
+                item = self.video.recv() => {
                     let Some(frame) = item else { continue; };
                     if frame.at.elapsed() >= MAX_AGE || !frame.active() { continue; }
                     let recipients = self.recipients.borrow().clone();
                     for peer in recipients {
                         let Some(key) = keys.get(&peer) else { continue; };
-                        if frame.at.elapsed() >= MAX_AGE || !frame.active() || !capture_rx.is_empty() { break; }
+                        if frame.at.elapsed() >= MAX_AGE || !frame.active() { break; }
                         let packet = seal_media(
                             key,
                             self.room,
@@ -1033,7 +1038,7 @@ impl Relay {
                             frame.source.wire_kind(),
                             &frame.jpeg,
                         )?;
-                        send_or_drop(&out_tx, Message::binary(packet))?;
+                        send_or_drop(&video_tx, Message::binary(packet))?;
                     }
                     if frame.active() {
                         let _ = image_tx.try_send((self.session.id, frame.source.wire_kind(), frame.at, frame.jpeg));
@@ -1073,6 +1078,7 @@ impl Relay {
         });
         drop(audio_lifetime);
         drop(out_tx);
+        drop(video_tx);
         let _ = writer.await;
         result
     }
@@ -1234,6 +1240,8 @@ mod tests {
                 samples: [1200; AUDIO_SAMPLES],
             });
         }
+        assert!((1..=12).contains(&queue.next(start)));
+        for _ in 0..120 { queue.next(start); }
         assert_eq!(queue.next(start), 1200);
         let reconnected = start + Duration::from_secs(6);
         assert_eq!(queue.next(reconnected), 0);
@@ -1243,8 +1251,8 @@ mod tests {
                 received: now,
                 samples: [-2300; AUDIO_SAMPLES],
             });
-            let expected = if step + 1 == PRIME { -2300 } else { 0 };
-            assert_eq!(queue.next(now), expected);
+            let actual = queue.next(now);
+            if step + 1 == PRIME { assert!((-20..=-18).contains(&actual)); } else { assert_eq!(actual, 0); }
         }
     }
 
@@ -1259,7 +1267,8 @@ mod tests {
             });
         }
         assert_eq!(queue.pending.len(), MAX_QUEUE);
-        assert_eq!(queue.next(now), 3);
+        queue.next(now);
+        assert_eq!(queue.playing.as_ref().unwrap().samples[0], 3);
     }
 
     #[test]

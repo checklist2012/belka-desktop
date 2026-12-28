@@ -1615,7 +1615,7 @@ pub fn view(app: &App) -> Element<'_, Ui> {
     for layer in layers {
         root = root.push(layer);
     }
-    root.into()
+    crate::shortcuts::wrap(root.into())
 }
 
 fn call_action_button<'a>(

@@ -860,6 +860,7 @@ fn cursor_position() -> (f32, f32) {
 
 fn runtime_event(event: iced::Event, handled: event::Status, _window: window::Id) -> Option<Ui> {
     match event {
+        iced::Event::Window(window::Event::CloseRequested) => Some(Ui::WindowClose),
         iced::Event::Window(window::Event::Focused) => Some(Ui::Focus(true)),
         iced::Event::Window(window::Event::Unfocused) => Some(Ui::Focus(false)),
         iced::Event::Window(window::Event::Resized(size)) => {
@@ -2130,6 +2131,12 @@ impl App {
                 }
             }
             Ui::WindowClose => {
+                // Cancel startup/recovery and release the owned Ygg helper before closing.
+                if let Some(node) = self.prepared.as_ref().and_then(|prepared| prepared.node.as_ref()) {
+                    node.stop();
+                }
+                self.reset();
+                self.prepared = None;
                 if let Some(id) = self.window_id {
                     return iced::window::close(id);
                 }
@@ -4639,7 +4646,7 @@ impl App {
         if self.settings.remember && !online.saved {
             self.status = self
                 .language
-                .get("Could not save your session in the system keychain")
+                .get("Could not save your session locally")
                 .into();
         }
         self.online = Some(online.clone());
@@ -7041,6 +7048,13 @@ impl App {
             return;
         }
         let bridge = self.rtc_config.bridge_web_rtc_to_ws.unwrap_or(false);
+        // Mixed web/Android/desktop calls use the same encrypted relay.
+        // Do not race two microphone/playback paths in bridge mode.
+        if bridge {
+            self.stop_rtc();
+            if let Some(call) = &mut self.call { call.rtc_bridge = true; }
+            return;
+        }
         if let Some(call) = &mut self.call {
             call.rtc_bridge = bridge;
         }
