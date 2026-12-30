@@ -6,7 +6,7 @@ trap 'rm -rf "$work"' EXIT
 curl --retry 3 -fsSL "https://codeload.github.com/yggdrasil-network/yggstack/tar.gz/$YGGSTACK_REV" | tar -xz --strip-components=1 -C "$work"
 (
   cd "$work"
-  git apply "$root/scripts/yggstack/main.patch"
+  tr -d '\r' < "$root/scripts/yggstack/main.patch" | git -c core.autocrlf=false -c core.eol=lf apply -
   cp "$root/scripts/yggstack/"*.go cmd/yggstack/
   gofmt -w cmd/yggstack/main.go cmd/yggstack/peer_failover*.go
   go test ./cmd/yggstack

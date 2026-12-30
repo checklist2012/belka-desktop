@@ -1,0 +1,3 @@
+
+scripts/yggstack/* text eol=lf
+scripts/build-yggstack.sh text eol=lf
