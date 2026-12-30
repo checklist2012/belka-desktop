@@ -1,0 +1,73 @@
+--- a/cmd/yggstack/main.go
++++ b/cmd/yggstack/main.go
+@@ -73,7 +73,9 @@
+ 	flag.Var(&localudp, "local-udp", "UDP ports to forward to the remote Yggdrasil node, e.g. 22:[a:b:c:d]:2022, 127.0.0.1:[a:b:c:d]:22")
+ 	flag.Var(&remotetcp, "remote-tcp", "TCP ports to expose to the network, e.g. 22, 2022:22, 22:192.168.1.1:2022")
+ 	flag.Var(&remoteudp, "remote-udp", "UDP ports to expose to the network, e.g. 22, 2022:22, 22:192.168.1.1:2022")
+-	flag.Parse()
++	leafMode := flag.Bool("belka-leaf", false, "Use at most two configured peers with cold standby")
++ peerState := flag.String("belka-peer-state", "", "Remember the last working peer")
++ flag.Parse()
+ 
+ 	// Catch interrupts from the operating system to exit gracefully.
+ 	ctx, _ := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+@@ -207,7 +209,16 @@
+ 		return
+ 	}
+ 
+-	n := &node{}
++	var leafPeers []string
++ if *leafMode {
++  leafPeers=cfg.Peers
++  cfg.Peers=nil
++  cfg.Listen=nil
++  cfg.InterfacePeers=nil
++  cfg.MulticastInterfaces=nil
++  cfg.AdminListen="none"
++ }
++ n := &node{}
+ 
+ 	// Setup the Yggdrasil node itself.
+ 	{
+@@ -287,11 +298,29 @@
+ 		panicOrInterrupt(ctx, err)
+ 	}
+ 
+-	// Create SOCKS server
++	dial := s.DialContext
++ var leafDone chan struct{}
++ if *leafMode {
++  preferred := ""
++  if *peerState!="" { if data,err:=os.ReadFile(*peerState);err==nil {preferred=strings.TrimSpace(string(data))} }
++  leaf,err:=newSinglePeer(n.core,leafPeers,preferred,func(peer string){
++   if *peerState!="" { _=os.WriteFile(*peerState,[]byte(peer),0600) }
++  })
++  if err!=nil {panicOrInterrupt(ctx,err);return}
++  leafDone=make(chan struct{})
++  go func(){defer close(leafDone);leaf.run(ctx)}()
++  dial=func(ctx context.Context,network,address string)(net.Conn,error){
++   generation:=leaf.snapshot()
++   conn,err:=s.DialContext(ctx,network,address)
++   leaf.observe(generation,err)
++   return conn,err
++  }
++ }
++ // Create SOCKS server
+ 	{
+ 		if socks != nil && *socks != "" {
+ 			socksOptions := []socks5.Option{
+-				socks5.WithDial(s.DialContext),
++				socks5.WithDial(dial),
+ 			}
+ 			var resolver *types.NameResolver = nil
+ 			if nameserver != nil && *nameserver != "" {
+@@ -533,7 +562,8 @@
+ 	// Block until we are told to shut down.
+ 	<-ctx.Done()
+ 
+-	// Shut down the node.
++	if leafDone!=nil {<-leafDone}
++ // Shut down the node.
+ 	_ = n.admin.Stop()
+ 	_ = n.multicast.Stop()
+ 	if n.socks5Unix != nil {

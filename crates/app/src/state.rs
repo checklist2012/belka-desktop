@@ -6685,6 +6685,9 @@ impl App {
         let Some(prepared) = self.prepared.clone() else {
             return Task::none();
         };
+        if prepared.node.as_ref().is_some_and(|node| node.is_running()) {
+            return Task::none();
+        }
         if self.settings.network != Network::Ygg
             || self.online.is_none()
             || self.connected
@@ -6711,6 +6714,7 @@ impl App {
                     &proxy,
                     &prepared.ca,
                     &prepared.api,
+                    prepared.node.as_ref(),
                 )
                 .await?;
                 Some(Prepared {
@@ -6777,6 +6781,9 @@ impl App {
         let Some(prepared) = self.prepared.clone() else {
             return Task::none();
         };
+        if prepared.node.as_ref().is_some_and(|node| node.is_running()) {
+            return Task::none();
+        }
         let (gen, socket) = (self.generation, self.socket_generation);
         let (task, handle) = Task::perform(
             async move {

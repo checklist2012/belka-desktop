@@ -1,3 +1,8 @@
+# Belka 2.71 (Desktop 2.71.0)
+
+- Seven Russian TLS peers, with at most two connections and cold standby.
+- Keep one embedded node and SOCKS endpoint through failover.
+
 # Belka 2.70 (Desktop 2.70.0)
 
 - Unified release train across all four projects; strict 24 kHz voice transport, no narrowband transition.

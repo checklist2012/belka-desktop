@@ -14,7 +14,7 @@ env:
   CMAKE_POLICY_VERSION_MINIMUM: '3.5'
   MACOSX_DEPLOYMENT_TARGET: '11.0'
   YGGSTACK_REV: dd5b2b2356da8dd8330ccdf6e9f6a83eef24ff63
-  BELKA_VERSION: '2.70.0'
+  BELKA_VERSION: '2.71.0'
 
 jobs:
   check:
@@ -113,7 +113,7 @@ jobs:
             fonts-noto-cjk fonts-noto-core fonts-noto-color-emoji \
             imagemagick xvfb xauth libegl1 libgl1 libgl1-mesa-dri mesa-vulkan-drivers \
             squashfs-tools
-          go install "github.com/yggdrasil-network/yggstack/cmd/yggstack@$YGGSTACK_REV"
+          bash scripts/build-yggstack.sh
           cargo build --locked --release -p belka-desktop
       - name: Package Linux AppImage
         env:
@@ -129,8 +129,7 @@ jobs:
             sha256sum -c
           chmod +x "$APPIMAGETOOL"
           sh packaging/appimage/build.sh
-          curl --retry 3 -fsSL "https://codeload.github.com/yggdrasil-network/yggstack/tar.gz/$YGGSTACK_REV" \
-            -o dist/yggstack-source-dd5b2b2.tar.gz
+          cp "$RUNNER_TEMP/yggstack-source-dd5b2b2.tar.gz" dist/
       - name: Verify the AppImage discovers its bundled node
         env:
           APPIMAGE_EXTRACT_AND_RUN: '1'
@@ -201,7 +200,7 @@ jobs:
           CGO_ENABLED: '0'
           GOBIN: ${{ runner.temp }}
         shell: bash
-        run: go install "github.com/yggdrasil-network/yggstack/cmd/yggstack@$YGGSTACK_REV"
+        run: bash scripts/build-yggstack.sh
       - if: runner.os == 'Windows'
         run: choco install nasm -y --no-progress
       - run: cargo build --locked --release -p belka-desktop --target ${{ matrix.target }}
